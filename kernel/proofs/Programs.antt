@@ -1,241 +1,1055 @@
 -- Copyright 2026 The kernel-rattle Authors
 -- SPDX-License-Identifier: GPL-3.0-only
 
+-- The programs, their turns, and what they do to each other.
+
 from RattleGenerated.Prelude use ThisTarget
 mod Programs ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use suc, zero
-from RattleGenerated.Prelude use Bool, List, Some, [], cond, drop, eqb, false, inl, inr, length, ltb, refl, take, true, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from RattleGenerated.Prelude use Bool, Err, List, None, Ok, Result, Some, [], cond, drop, eqb, false, inl, inr, leb, length, ltb, refl, take, true, ℕ, ◌%◌, ◌&&◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
-from native.List use get_elem?
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, set
 from std.Path use ap, subst, sym, ◌∙◌
-from native.List use get_or-append, get_or-drop, get_or-take, get_or-set-ne, get_or-set_same, length-set
-from Rattle.kernel.types use Waits, files-File, files-Files, pipes-Pipe, program-Segment, programs-Outcome, programs-Program
+from native.List use
+    drop-take, get_or-append, get_or-drop, get_or-replicate, get_or-set-ne, get_or-set_same, get_or-take, length-drop,
+    length-set, length-take_of_le, take-length
+from Rattle.kernel.types use
+    Ended, Idle, Live, Value, Wait, files-File, files-Files, program-Plan, program-Words, programs-Program,
+    programs-Stage, signals-Action
 from Rattle.kernel.specs use
-    Apart, Blocked, Confined, InArchive, InPlace, Kept, Next, Piped, Put, Same, Sane, at, byte, entry, file, no_program, number, pipe,
-    program, promised, rights, segment
+    Apart, Blank, Chosen, Confined, DoesExecute, DoesFork, DoesGather, DoesInterpret, DoesSay, DoesWait, Healthy, InPlace, Introduced, Kept, LineAt, ListedAt, Loaded, Next, OnlyPending, Others, PathMeans, ReadBy, Ready, Runnable, Same, Sane, Sound,
+    SoundBut, StillLive, Text, WordAt, at, byte, Planned, contents, cut, entry, file, no_action, no_program, own_name, program, resolved, rights, said, segment, spelled, text
 from Rattle.kernel.specs.Files use no_file
-from Rattle.kernel.crate.proofs.Files use item-is, range-is
-from Rattle.kernel.crate.proofs.Calls use put-after, whole-length
-from Rattle.kernel.crate.proofs.Tables use
-    apart-trans, byte-absent, byte-same, confined, kept-same, page-in, promised-even, ran-apart, rights-none, same-refl, same-trans
+from Rattle.kernel.specs.Programs use Awaited
+from Rattle.kernel.crate.proofs.Tables use apart-trans, confined, kept-same, ran-apart, rights-none, same-refl, same-trans
 from Rattle.kernel.crate.needs use
-    program-arrange-returns-clause-apart-goal,
-    program-load-loop-k-preserved-goal,
-    program-load-returns-in-None-clause-apart-goal,
+    programs-change-back-requires-goal,
+    programs-change-execute-outcome-requires-clause-sane-goal,
+    programs-change-returns-then-call-eq15-clause-still-goal,
+    programs-change-returns-then-call-eq59-clause-executes-goal,
+    programs-change-returns-then-call-eq59-clause-still-goal,
+    programs-child-returns-clause-frame-goal,
+    programs-common-answer-answer-requires-clause-sane-goal,
+    programs-common-returns-clause-still-goal,
+    programs-end-returns-clause-sound-goal,
     programs-enter-machine_run-requires-goal,
     programs-enter-returns-clause-apart-goal,
-    programs-launch-index-image-requires-goal,
-    programs-launch-overflow_add-image-goal,
-    programs-launch-returns-clause-apart-goal,
+    programs-execute-returns-clause-does-goal,
+    programs-execute-returns-in-Ok-clause-apart-goal,
+    programs-execute-returns-in-Ok-clause-does-goal,
+    programs-execute-returns-then-not-turn_into-clause-apart-goal,
+    programs-execute-returns-then-not-turn_into-clause-does-goal,
+    programs-finish-returns-in-Value-clause-still-goal,
+    programs-forget-loop-n-preserved-goal,
+    programs-fork-child-programs-requires-goal,
+    programs-fork-returns-clause-does-goal,
+    programs-fork-returns-clause-sound-goal,
+    programs-fork-returns-then-not-copy-clause-does-goal,
+    programs-gather-loop-k-preserved-goal,
+    programs-gather-returns-in_err-n-clause-apart-goal,
+    programs-gather-returns-then-not-say-clause-apart-goal,
+    programs-image_of-index-requires-goal,
+    programs-image_of-overflow_add-result-goal,
+    programs-image_of-returns-goal,
+    programs-interpreted-returns-in-Some-clause-does-goal,
+    programs-interpreter-loop-a-preserved-goal,
+    programs-interpreter-loop-d-preserved-goal,
+    programs-interpreter-loop-end-preserved-goal,
+    programs-interpreter-rest-preserved-goal,
+    programs-interpreter-returns-clause-line-goal,
+    programs-interpreter-word-preserved-goal,
     programs-next-loop-i-preserved-goal,
     programs-next-returns-clause-miss-goal,
     programs-next-returns-then-live-clause-hit-goal,
-    programs-serve-returns-in-None-2-clause-waits-goal,
-    programs-serve-returns-in-None-clause-waits-goal,
-    programs-step-returns-clause-apart-goal,
-    programs-step-returns-clause-freed-goal,
-    programs-step-returns-clause-goes_on-goal
+    programs-orphan-loop-w-preserved-goal,
+    programs-post-returns-clause-only-goal,
+    programs-prepare-returns-clause-apart-goal,
+    programs-prepare-returns-clause-chosen-goal,
+    programs-prepare-returns-clause-hit-goal,
+    programs-prepare-returns-in-None-clause-apart-goal,
+    programs-prepare-returns-in_err-gather-2-clause-apart-goal,
+    programs-prepare-returns-in_err-gather-clause-apart-goal,
+    programs-prepare-returns-in_err-i-2-clause-apart-goal,
+    programs-runnable-returns-clause-runs-goal,
+    programs-serve-returns-clause-executes-goal,
+    programs-serve-returns-clause-sound-goal,
+    programs-serve-returns-in-None-clause-executes-goal,
+    programs-serve-returns-in-Some-clause-executes-goal,
+    programs-serve-returns-then-call-eq231-clause-executes-goal,
+    programs-serve-returns-then-call-eq231-clause-sound-goal,
+    programs-serve-returns-then-call-eq234-clause-executes-goal,
+    programs-serve-returns-then-cause-lt48-clause-executes-goal,
+    programs-step-returns-in-Ends-clause-apart-goal,
+    programs-suspend-returns-clause-still-goal,
+    programs-suspend-returns-in-None-clause-still-goal,
+    programs-turn-react-requires-goal,
+    programs-turn-returns-clause-apart-goal,
+    programs-turn-serve-requires-clause-sound-goal,
+    programs-turn_into-returns-clause-anew-goal,
+    programs-turn_into-returns-clause-apart-goal,
+    programs-turn_into-returns-clause-became-goal,
+    programs-turn_into-returns-in-None-clause-apart-goal,
+    programs-turn_into-returns-then-not-load-clause-apart-goal,
+    programs-vacant-returns-then-matches-goal,
+    programs-wait-loop-w-preserved-goal,
+    programs-wait-returns-clause-does-goal,
+    programs-wait-returns-then-give-ne0-clause-does-goal,
+    programs-wait-returns-then-matches-clause-does-goal,
+    programs-wait-returns-then-matches-clause-sound-goal,
+    programs-wake-returns-goal
 
--- ## Loading
+-- ## Lists of programs
 
--- Promised pages change nothing for the others.
-promise-apart : (tables after user : List ℕ) (who first count : ℕ)
-    → ((w v : ℕ) → w < 8 → v < 262144 → (w ≢ who) ⊎ (v < first) ⊎ (first + count ≤ v) → entry after w v ≡ entry tables w v)
-    → Apart who tables user after user
-promise-apart tables after user who first count h w w< ne = kept-same tables after user w (λ v v<. h w v w< v< (inl ne))
+-- What reading place `i` of a list gives.
+item-of : {A : Type 0} (l : List A) (d : A) (i : ℕ) {v : A} → get_elem? l i ≡ Some v → get_or l i d ≡ v
+item-of l d i {v} is = grind (get_elem?-eq-get_or l d {n = i}, at_bound l i is, is)
 
-pub program-load-returns-in-None-clause-apart {𝓁} : program-load-returns-in-None-clause-apart-goal {𝓁}
-program-load-returns-in-None-clause-apart known =
+pub prog-is : (l : List programs-Program) (i : ℕ) {v : programs-Program} → get_elem? l i ≡ Some v → program l i ≡ v
+prog-is l i is = item-of l no_program i is
+
+pub new-here : (l : List programs-Program) (i : ℕ) {v : programs-Program} (p : programs-Program) → get_elem? l i ≡ Some v
+    → program (set l i p) i ≡ p
+new-here l i p is = get_or-set_same l i p no_program (at_bound l i is)
+
+pub new-there : (l : List programs-Program) (i w : ℕ) (p : programs-Program) → w ≢ i → program (set l i p) w ≡ program l w
+new-there l i w p ne = get_or-set-ne l i w p no_program (λ e. ne (sym e))
+
+same-or-not : (a b : ℕ) → (a ≡ b) ⊎ (a ≢ b)
+same-or-not a b = grind
+
+no-sixteen : (w : ℕ) → w < 16 → w ≢ 16
+no-sixteen w w< e = absurd (omega (w<, e))
+
+not-both : {s : programs-Stage} → s ≡ Idle → s ≡ Live → ⊥
+not-both {s} a b = absurd (grind_qf only (a, b))
+
+ended-not-live : {s : programs-Stage} → s ≡ Ended → s ≡ Live → ⊥
+ended-not-live {s} a b = absurd (grind_qf only (a, b))
+
+ended-not-idle : {s : programs-Stage} → s ≡ Ended → s ≡ Idle → ⊥
+ended-not-idle {s} a b = absurd (grind_qf only (a, b))
+
+-- ## The live programs stay the same
+
+still-refl : (l : List programs-Program) → StillLive l l
+still-refl l = (refl, λ w _. (λ x. x, λ x. x, λ x. x))
+
+still-trans : (a b c : List programs-Program) → StillLive a b → StillLive b c → StillLive a c
+still-trans a b c x y =
+    ( y.0 ∙ x.0
+    , λ w w<.
+        let p : _ = x.1 w w< in
+        let q : _ = y.1 w w< in
+        (λ h. q.0 (p.0 h), λ h. q.1 (p.1 h), λ h. p.2 (q.2 h)) )
+
+still-set-if : (l : List programs-Program) (i : ℕ) {v : programs-Program} (p : programs-Program) → get_elem? l i ≡ Some v
+    → (Healthy v → Healthy p) → (v.stage ≡ Live → p.stage ≡ Live) → (p.stage ≡ Live → v.stage ≡ Live) → StillLive l (set l i p)
+still-set-if l i {v} p is h up down =
+    ( length-set l i p
+    , λ w w<.
+        elim (same-or-not w i) [
+          inl e ↦
+            let new : program (set l i p) w ≡ p = ap (program (set l i p)) e ∙ new-here l i p is in
+            let old : program l w ≡ v = ap (program l) e ∙ prog-is l i is in
+            ( (λ x. subst Healthy (sym new) (h (subst Healthy old x)))
+            , (λ x. ap (λ q. q.stage) new ∙ up (ap (λ q. q.stage) (sym old) ∙ x))
+            , (λ x. ap (λ q. q.stage) old ∙ down (ap (λ q. q.stage) (sym new) ∙ x)) )
+        | inr n ↦
+            let q : program (set l i p) w ≡ program l w = new-there l i w p n in
+            ( (λ x. subst Healthy (sym q) x)
+            , (λ x. ap (λ r. r.stage) q ∙ x)
+            , (λ x. ap (λ r. r.stage) (sym q) ∙ x) ) ] )
+
+still-set : (l : List programs-Program) (i : ℕ) {v : programs-Program} (p : programs-Program) → get_elem? l i ≡ Some v
+    → (Healthy v → Healthy p) → p.stage ≡ v.stage → StillLive l (set l i p)
+still-set l i p is h s = still-set-if l i p is h (λ x. s ∙ x) (λ x. sym s ∙ x)
+
+still-sound : (who : ℕ) (a b : List programs-Program) (t : List ℕ) → StillLive a b → SoundBut who a t → SoundBut who b t
+still-sound who a b t s x =
+    ( s.0 ∙ x.0
+    , λ w w< ne.
+        let q : _ = s.1 w w< in
+        let old : _ = x.1 w w< ne in
+        (q.0 old.0, λ dead. old.1 (λ l. dead (q.1 l))) )
+
+-- ## Only which signals came is different
+
+pending-refl : (l : List programs-Program) → OnlyPending l l
+pending-refl l = (refl, λ w _. refl)
+
+pub pending-trans : (a b c : List programs-Program) → OnlyPending a b → OnlyPending b c → OnlyPending a c
+pending-trans a b c x y =
+    ( y.0 ∙ x.0
+    , λ w w<. y.1 w w< ∙ ap (λ p. record p { pending = (program c w).pending }) (x.1 w w<) )
+
+pub pending-still : (a b : List programs-Program) → OnlyPending a b → StillLive a b
+pending-still a b x =
+    ( x.0
+    , λ w w<.
+        let q : _ = x.1 w w< in
+        ( (λ h. subst Healthy (sym q) h)
+        , (λ h. ap (λ r. r.stage) q ∙ h)
+        , (λ h. ap (λ r. r.stage) (sym q) ∙ h) ) )
+
+pending-set : (l : List programs-Program) (i n : ℕ) {v : programs-Program} → get_elem? l i ≡ Some v
+    → OnlyPending l (set l i (record v { pending = n }))
+pending-set l i n {v} is =
+    ( length-set l i (record v { pending = n })
+    , λ w w<.
+        elim (same-or-not w i) [
+          inl e ↦
+            let new : program (set l i (record v { pending = n })) w ≡ record v { pending = n }
+              = ap (program (set l i (record v { pending = n }))) e ∙ new-here l i (record v { pending = n }) is in
+            let old : program l w ≡ v = ap (program l) e ∙ prog-is l i is in
+            new ∙ ap (λ p. record v { pending = p.pending }) (sym new)
+            ∙ ap (λ p. record p { pending = (program (set l i (record v { pending = n })) w).pending }) (sym old)
+        | inr ne ↦
+            let q : program (set l i (record v { pending = n })) w ≡ program l w = new-there l i w (record v { pending = n }) ne in
+            q ∙ ap (λ p. record (program l w) { pending = p.pending }) (sym q) ] )
+
+-- ## Who sees the same memory
+
+others-of : (who : ℕ) (l : List programs-Program) (t u t' u' : List ℕ) → Apart who t u t' u' → Others who l t u t' u'
+others-of who l t u t' u' a w w< ne _ = a w w< ne
+
+others-then : (who : ℕ) (l : List programs-Program) (t₁ u₁ t₂ u₂ t₃ u₃ : List ℕ)
+    → Others who l t₁ u₁ t₂ u₂ → Apart who t₂ u₂ t₃ u₃ → Others who l t₁ u₁ t₃ u₃
+others-then who l t₁ u₁ t₂ u₂ t₃ u₃ a b w w< ne some = same-trans w t₁ u₁ t₂ u₂ t₃ u₃ (a w w< ne some) (b w w< ne)
+
+-- Program `who` may be another before the rest.
+others-after : (who : ℕ) (l : List programs-Program) (p : programs-Program) (t₁ u₁ t₂ u₂ t₃ u₃ : List ℕ)
+    → Apart who t₁ u₁ t₂ u₂ → Others who (set l who p) t₂ u₂ t₃ u₃ → Others who l t₁ u₁ t₃ u₃
+others-after who l p t₁ u₁ t₂ u₂ t₃ u₃ a b w w< ne some =
+    same-trans w t₁ u₁ t₂ u₂ t₃ u₃ (a w w< ne)
+      (b w w< ne (λ z. some (ap (λ r. r.stage) (sym (new-there l who w p ne)) ∙ z)))
+
+-- A closed page stays closed for who sees the same memory.
+closed-same : (w : ℕ) (t u t' u' : List ℕ) → Same w t u t' u' → (v : ℕ) → v < 262144 → entry t w v ≡ 0 → entry t' w v ≡ 0
+closed-same w t u t' u' s v v< z = rights-none (entry t' w v) (s.0 v v< ∙ ap rights z)
+
+apart-sound : (who : ℕ) (l : List programs-Program) (t u t' u' : List ℕ) → Apart who t u t' u' → (program l who).stage ≡ Live
+    → Sound l t → Sound l t'
+apart-sound who l t u t' u' a live_ s =
+    ( s.0
+    , λ w w< ne.
+        let old : _ = s.1 w w< ne in
+        ( old.0
+        , λ dead v v<.
+            elim (same-or-not w who) [
+              inl e ↦ absurd (dead (ap (λ n. (program l n).stage) e ∙ live_))
+            | inr n ↦ closed-same w t u t' u' (a w w< n) v v< (old.1 dead v v<) ] ) )
+
+-- What a program did is over: the list has the same live programs, and the others saw nothing.
+on : (who : ℕ) (a b : List programs-Program) (t u t' u' : List ℕ) → who < 16 → Sound a t × ((program a who).stage ≡ Live)
+    → Apart who t u t' u' → StillLive a b → Sound b t' × ((program b who).stage ≡ Live)
+on who a b t u t' u' who< s p x =
+    (still-sound 16 a b t' x (apart-sound who a t u t' u' p s.1 s.0), (x.1 who who<).1 s.1)
+
+healthy-who : (l : List programs-Program) (t : List ℕ) (who : ℕ) {v : programs-Program} → Sound l t → who < 16
+    → get_elem? l who ≡ Some v → Healthy v
+healthy-who l t who s who< is = subst Healthy (prog-is l who is) (s.1 who who< (no-sixteen who who<)).0
+
+-- ## The bytes of a file
+
+part-is : (l : List ℕ) (i n : ℕ) → i + n ≤ length l → drop i (take (i + n) l) ≡ take n (drop i l)
+part-is l i n h = drop-take i (i + n) l ∙ ap (λ k. take k (drop i l)) omega
+
+file-fits : (store archive : List ℕ) (f : files-Files) (i : ℕ) {v : files-File} (source : List ℕ) → Ready store archive f → i < 512
+    → get_elem? f.files i ≡ Some v → source ≡ cond v.stored store archive
+    → (v.at + v.length ≤ length source) × (length source ≤ 4294967296)
+file-fits store archive f i {v} source r i< is s =
+    let fit : _ = r.0.3 i i< in
+    let same : file f i ≡ v = item-of f.files no_file i is in
+    go v.stored refl fit.1 fit.2 same
+  where
+    go : (b : Bool) → v.stored ≡ b
+        → ((file f i).stored ≡ false → (file f i).at + (file f i).length ≤ length archive)
+        → ((file f i).stored ≡ true → ((file f i).at + (file f i).space ≤ length store) × ((file f i).length ≤ (file f i).space))
+        → file f i ≡ v → (v.at + v.length ≤ length source) × (length source ≤ 4294967296)
+    go true b in-archive in-store same =
+        let l : source ≡ store = s ∙ ap (λ c. cond c store archive) b in
+        let y : _ = in-store (ap (λ x. x.stored) same ∙ b) in
+        ( omega (y.0, y.1, ap (λ x. x.at) same, ap (λ x. x.length) same, ap length l), omega (ap length l, r.2) )
+    go false b in-archive in-store same =
+        let l : source ≡ archive = s ∙ ap (λ c. cond c store archive) b in
+        let y : _ = in-archive (ap (λ x. x.stored) same ∙ b) in
+        ( omega (y, ap (λ x. x.at) same, ap (λ x. x.length) same, ap length l), omega (ap length l, r.1) )
+
+-- Where `image_of` reads.
+pub programs-image_of-overflow_add-result {𝓁} : programs-image_of-overflow_add-result-goal {𝓁}
+programs-image_of-overflow_add-result known =
+    let from : known.if-stored.source.now ≡ cond known.element-files-files.value.stored known.args.store.now known.args.archive.now
+      = elim known.if-stored.branch [
+          inl way ↦ ap (λ s. s.now) way.source-is ∙ sym (ap (λ b. cond b known.args.store.now known.args.archive.now) way.if-stored.is)
+        | inr way ↦ ap (λ s. s.now) way.source-is ∙ sym (ap (λ b. cond b known.args.store.now known.args.archive.now) way.if-stored.is) ] in
+    let fits_ : _ = file-fits known.args.store.now known.args.archive.now known.args.files.now known.args.i known.if-stored.source.now
+          known.requires.0 known.requires.1 known.element-files-files.is from in
+    omega (fits_.0, fits_.1, known.wide_words.address_space)
+
+pub programs-image_of-index-requires {𝓁} : programs-image_of-index-requires-goal {𝓁}
+programs-image_of-index-requires known =
+    let from : known.if-stored.source.now ≡ cond known.element-files-files.value.stored known.args.store.now known.args.archive.now
+      = elim known.if-stored.branch [
+          inl way ↦ ap (λ s. s.now) way.source-is ∙ sym (ap (λ b. cond b known.args.store.now known.args.archive.now) way.if-stored.is)
+        | inr way ↦ ap (λ s. s.now) way.source-is ∙ sym (ap (λ b. cond b known.args.store.now known.args.archive.now) way.if-stored.is) ] in
+    ( omega
+    , (file-fits known.args.store.now known.args.archive.now known.args.files.now known.args.i known.if-stored.source.now
+        known.requires.0 known.requires.1 known.element-files-files.is from).0 )
+
+pub programs-image_of-returns {𝓁} : programs-image_of-returns-goal {𝓁}
+programs-image_of-returns known =
+    let v : files-File = known.element-files-files.value in
+    let from : known.if-stored.source.now ≡ cond v.stored known.args.store.now known.args.archive.now
+      = elim known.if-stored.branch [
+          inl way ↦ ap (λ s. s.now) way.source-is ∙ sym (ap (λ b. cond b known.args.store.now known.args.archive.now) way.if-stored.is)
+        | inr way ↦ ap (λ s. s.now) way.source-is ∙ sym (ap (λ b. cond b known.args.store.now known.args.archive.now) way.if-stored.is) ] in
+    let fits_ : _ = file-fits known.args.store.now known.args.archive.now known.args.files.now known.args.i known.if-stored.source.now
+          known.requires.0 known.requires.1 known.element-files-files.is from in
+    let is : known.index.result.now ≡ take v.length (drop v.at known.if-stored.source.now)
+      = known.index.ensures.value ∙ part-is known.if-stored.source.now v.at v.length fits_.0 in
+    let long : length known.index.result.now ≡ v.length
+      = ap length is
+        ∙ length-take_of_le v.length (drop v.at known.if-stored.source.now) (omega (length-drop v.at known.if-stored.source.now, fits_.0)) in
+    ( is ∙ ap (λ l. take v.length (drop v.at l)) from
+      ∙ ap (λ x. take x.length (drop x.at (cond x.stored known.args.store.now known.args.archive.now)))
+          (sym (item-of known.args.files.now.files no_file known.args.i known.element-files-files.is))
+    , omega (long, fits_.0, fits_.1) )
+
+-- ## Becoming another program
+
+-- Nothing of a program changes below its stack.
+loaded-stays : (image t u t' u' : List ℕ) (who : ℕ) (p : program-Plan) → Planned image 260095 p → Loaded image t u who p
+    → ((v : ℕ) → v < 260095 → rights (entry t' who v) ≡ rights (entry t who v))
+    → ((a : ℕ) → a < 1065349120 → byte t' u' who a ≡ byte t u who a) → Loaded image t' u' who p
+loaded-stays image t u t' u' who p plan old r b k k< loads =
+    let fit : _ = plan.10 k k< loads in
+    let was : _ = old k k< loads in
+    ( (λ i i<. b (p.shift + (segment image p.table k).address + i) (omega (i<, fit.1, plan.8)) ∙ was.0 i i<)
+    , λ v low high. r v (omega (high, fit.1, plan.8)) ∙ was.1 v low high )
+
+discard-apart : (who : ℕ) (t t' u : List ℕ)
+    → ((w v : ℕ) → w < 16 → v < 262144 → (w ≢ who) ⊎ (v < 0) ⊎ (0 + 262144 ≤ v) → entry t' w v ≡ entry t w v) → Apart who t u t' u
+discard-apart who t t' u h w w< ne = kept-same t t' u w (λ v v<. h w v w< v< (inl ne))
+
+pub programs-turn_into-returns-then-not-load-clause-apart {𝓁} : programs-turn_into-returns-then-not-load-clause-apart-goal {𝓁}
+programs-turn_into-returns-then-not-load-clause-apart known =
     rw (known.end-tables, known.end-user)
-      (apart-trans known.args.who known.args.tables.old known.args.user.old known.loop-k.tables known.loop-k.user _ _
-        known.loop-k.invariant.1
-        (apart-trans known.args.who known.loop-k.tables known.loop-k.user known.borrow-promise.new known.loop-k.user _ _
-          (promise-apart known.loop-k.tables known.borrow-promise.new known.loop-k.user known.args.who _ _ known.promise.ensures.outside)
-          known.reach.ensures.apart))
+      (apart-trans known.args.who known.args.tables.old known.args.user.old known.borrow-discard.new known.args.user.old _ _
+        (discard-apart known.args.who known.args.tables.old known.borrow-discard.new known.args.user.old known.discard.ensures.outside)
+        known.load.ensures.apart)
 
-pub program-load-loop-k-preserved {𝓁} : program-load-loop-k-preserved-goal {𝓁}
-program-load-loop-k-preserved known =
+pub programs-turn_into-returns-in-None-clause-apart {𝓁} : programs-turn_into-returns-in-None-clause-apart-goal {𝓁}
+programs-turn_into-returns-in-None-clause-apart known =
+    rw (known.end-tables, known.end-user)
+      (apart-trans known.args.who known.args.tables.old known.args.user.old known.borrow-discard.new known.args.user.old _ _
+        (discard-apart known.args.who known.args.tables.old known.borrow-discard.new known.args.user.old known.discard.ensures.outside)
+        (apart-trans known.args.who known.borrow-discard.new known.args.user.old known.borrow-load.new known.borrow-load-3.new _ _
+          known.load.ensures.apart known.arrange.ensures.apart))
+
+pub programs-turn_into-returns-clause-apart {𝓁} : programs-turn_into-returns-clause-apart-goal {𝓁}
+programs-turn_into-returns-clause-apart known =
+    rw (known.end-tables, known.end-user)
+      (apart-trans known.args.who known.args.tables.old known.args.user.old known.borrow-discard.new known.args.user.old _ _
+        (discard-apart known.args.who known.args.tables.old known.borrow-discard.new known.args.user.old known.discard.ensures.outside)
+        (apart-trans known.args.who known.borrow-discard.new known.args.user.old known.borrow-load.new known.borrow-load-3.new _ _
+          known.load.ensures.apart known.arrange.ensures.apart))
+
+pub programs-turn_into-returns-clause-became {𝓁} : programs-turn_into-returns-clause-became-goal {𝓁}
+programs-turn_into-returns-clause-became known _ =
+    let image : List ℕ = contents known.args.archive.now known.args.store.now known.args.files.now known.args.i in
+    let there : Loaded image known.borrow-load.new known.borrow-load-3.new known.args.who known.args.plan.now
+      = subst (λ l. Loaded l known.borrow-load.new known.borrow-load-3.new known.args.who known.args.plan.now)
+          known.image_of.ensures.value.0 (known.load.ensures.loaded known.if-not-load.is) in
+    let stack : at known.args.program.new.frame.registers 7 ≡ known.in-Some.field-0
+      = ap (λ p. at p.frame.registers 7) known.end-program
+        ∙ get_or-set_same known.start-frame.result.registers 7 known.in-Some.field-0 0
+            (at_bound known.start-frame.result.registers 7 known.element-program-frame-registers.is) in
+    rw (known.end-tables, known.end-user, stack)
+      ( loaded-stays image known.borrow-load.new known.borrow-load-3.new known.borrow-arrange-2.new known.borrow-arrange.new
+          known.args.who known.args.plan.now known.requires.4 there known.arrange.ensures.below.0 known.arrange.ensures.below.1
+      , known.arrange.ensures.arranged known.in-Some.field-0 known.in-Some.is
+      , ap (λ p. p.frame.next) known.end-program ∙ known.start-frame.ensures.value.0
+      , ap (λ p. p.image) known.end-program )
+
+pub programs-gather-returns-in_err-n-clause-apart {𝓁} : programs-gather-returns-in_err-n-clause-apart-goal {𝓁}
+programs-gather-returns-in_err-n-clause-apart known =
+    rw (known.end-tables, known.end-user)
+      (apart-trans known.args.who known.args.tables.old known.args.user.old known.loop-k.tables known.loop-k.user _ _ known.loop-k.invariant.1
+        (apart-trans known.args.who known.loop-k.tables known.loop-k.user known.borrow-pointer.new known.borrow-pointer-3.new _ _
+          known.pointer.ensures.apart known.text_at-n.ensures.apart))
+
+pub programs-gather-returns-then-not-say-clause-apart {𝓁} : programs-gather-returns-then-not-say-clause-apart-goal {𝓁}
+programs-gather-returns-then-not-say-clause-apart known =
+    rw (known.end-tables, known.end-user)
+      (apart-trans known.args.who known.args.tables.old known.args.user.old known.loop-k.tables known.loop-k.user _ _ known.loop-k.invariant.1
+        (apart-trans known.args.who known.loop-k.tables known.loop-k.user known.borrow-pointer.new known.borrow-pointer-3.new _ _
+          known.pointer.ensures.apart known.text_at-n.ensures.apart))
+
+-- ## Gathering words
+
+-- A word and a text that a program has now, it had before too, if its memory is the same.
+pub word-before : (who : ℕ) (t u t' u' : List ℕ) (a p : ℕ) → Same who t u t' u' → a + 8 ≤ 1073741824 → WordAt t' u' who a p
+    → WordAt t u who a p
+word-before who t u t' u' a p s low w i i< = sym (s.1 (a + i) (omega (low, i<))) ∙ w i i<
+
+pub text-before : (who : ℕ) (t u t' u' : List ℕ) (a : ℕ) (l : List ℕ) → Same who t u t' u' → Text who t' u' a l → Text who t u a l
+text-before who t u t' u' a l s x =
+    ( (λ i i<. ((x.0 i i<).0, sym (s.1 (a + i) (omega (x.2, i<))) ∙ (x.0 i i<).1))
+    , sym (s.1 (a + length l) x.2) ∙ x.1, x.2 )
+
+-- A text without a zero is whole after a cut.
+text-whole : (l : List ℕ) → ((i : ℕ) → i < length l → at l i ≢ 0) → text l ≡ length l
+text-whole [] _ = refl
+text-whole (c ∷ l) h =
+    more c (text l) (h zero omega) ∙ ap suc (text-whole l (λ i i<. h (suc i) (omega (i<))))
+  where
+    more : (c n : ℕ) → c ≢ 0 → cond (eqb c 0) 0 (suc n) ≡ suc n
+    more c n h = grind_qf (h)
+
+pub cut-whole : (l : List ℕ) → ((i : ℕ) → i < length l → at l i ≢ 0) → cut l ≡ l
+cut-whole l h = ap (λ n. take n l) (text-whole l h) ∙ take-length l
+
+pub text-said : (who : ℕ) (t u : List ℕ) (a : ℕ) (l m : List ℕ) → m ≡ cut l → Text who t u a l → Text who t u a m
+text-said who t u a l m e x = subst (Text who t u a) (sym (e ∙ cut-whole l (λ i i<. (x.0 i i<).0))) x
+
+none-more : (b : Bool) (c a : ℕ) → a ≡ cond (b && ltb c c) c a
+none-more b c a = grind_qf
+
+one-more : (b : Bool) (c₀ c a₀ a c' a' : ℕ) → c₀ ≤ c → a ≡ cond (b && ltb c₀ c) c a₀ → c' ≡ c + 1 → a' ≡ cond b (c + 1) a
+    → a' ≡ cond (b && ltb c₀ c') c' a₀
+one-more true c₀ c a₀ a c' a' le old more new = grind_qf (le, old, more, new)
+one-more false c₀ c a₀ a c' a' le old more new = grind_qf (le, old, more, new)
+
+pub programs-gather-loop-k-preserved {𝓁} : programs-gather-loop-k-preserved-goal {𝓁}
+programs-gather-loop-k-preserved known =
     let old : _ = known.loop-k.invariant in
     let who : ℕ = known.args.who in
-    let s : program-Segment = known.segment-s.result in
-    let image : List ℕ = known.args.image.now in
-    let this : segment image known.table.result known.loop-k.k ≡ s = sym known.segment-s.ensures.value in
-    elim known.after-if-kind-eq1.branch [
+    let t₀ : List ℕ = known.args.tables.old in
+    let u₀ : List ℕ = known.args.user.old in
+    let t₁ : List ℕ = known.borrow-pointer.new in
+    let u₁ : List ℕ = known.borrow-pointer-3.new in
+    let c₀ : ℕ = known.args.words.old.count in
+    let k : ℕ = known.loop-k.k in
+    let before : Apart who t₀ u₀ t₁ u₁
+      = apart-trans who t₀ u₀ known.loop-k.tables known.loop-k.user _ _ old.1 known.pointer.ensures.apart in
+    let same_ : Same who t₀ u₀ t₁ u₁
+      = same-trans who t₀ u₀ known.loop-k.tables known.loop-k.user _ _ old.5 known.pointer.ensures.same in
+    let hit : _ = known.pointer.ensures.hit known.in-Some.field-0 known.in-Some.is in
+    let here : WordAt t₀ u₀ who (known.args.address + k * 8) known.in-Some.field-0
+      = word-before who t₀ u₀ known.loop-k.tables known.loop-k.user _ _ old.5 hit.0 hit.1 in
+    let cases : (j : ℕ) → j < known.k.result → (j < k) ⊎ (k ≡ j) = λ j j<. omega (j<, known.k.is) in
+    elim known.if-skip-k.branch [
       inl way ↦
-        let first : ℕ = way.first.result in
-        let last : ℕ = way.last.result in
-        let t₀ : List ℕ = known.loop-k.tables in
-        let u₀ : List ℕ = known.loop-k.user in
-        let t₁ : List ℕ = way.borrow-promise.new in
-        let w : Bool = eqb (s.flags / 2 % 2) 1 in
-        let r : Bool = eqb (s.flags % 2) 1 in
-        let size : 0 < s.size = omega (way.if-size-ne0.is) in
-        let ends : s.address + s.size ≤ known.args.limit * 4096
-          = omega (way.if-top-address.is, way.if-top-size.is, known.top.is) in
-        let last< : last ≤ known.args.limit = omega (ends, way.last.is) in
-        let below : known.loop-k.floor ≤ first = omega (way.if-address-floor.is, way.first.is) in
-        let some : first ≤ last = omega (way.first.is, way.last.is) in
-        let count : first + (last - first) ≡ last = omega (some) in
-        let in_ : (v : ℕ) → first ≤ v → v < last → entry t₁ who v ≡ promised w r
-          = λ v a b. way.promise.ensures.inside v a (omega (b, count)) in
-        let out : (v : ℕ) → v < 262144 → (v < first) ⊎ (last ≤ v) → entry t₁ who v ≡ entry t₀ who v
-          = λ v v< c. way.promise.ensures.outside who v known.requires.1 v<
-              (inr (elim c [ inl a ↦ inl a | inr b ↦ inr (omega (b, count)) ])) in
-        let zero_ : (a : ℕ) → first ≤ a / 4096 → a / 4096 < last → byte t₁ u₀ who a ≡ 0
-          = λ a x y. byte-absent t₁ u₀ who a (ap (λ e. e % 2) (in_ (a / 4096) x y) ∙ promised-even w r) in
-        let calm : (a : ℕ) → a < 1073741824 → (a / 4096 < first) ⊎ (last ≤ a / 4096) → byte t₁ u₀ who a ≡ byte t₀ u₀ who a
-          = λ a a< c. byte-same t₀ u₀ t₁ u₀ who a (out (a / 4096) (page-in a a<) c) (λ _. refl) in
-        let t : List ℕ = way.if-kept-ne0.tables in
-        let u : List ℕ = way.if-kept-ne0.user in
-        let step : Sane known.args.pages t way.if-kept-ne0.owners u × Apart who t₁ u₀ t u
-              × ((v : ℕ) → v < 262144 → rights (entry t who v) ≡ rights (entry t₁ who v))
-              × ((i : ℕ) → i < s.size → byte t u who (s.address + i) ≡ cond (ltb i s.kept) (at image (s.offset + i)) 0)
-              × ((a : ℕ) → a < 1073741824 → (a / 4096 < first) ⊎ (last ≤ a / 4096) → byte t u who a ≡ byte t₁ u₀ who a)
-          = elim way.if-kept-ne0.branch [
-              inl x ↦
-                let hit : _ = (x.reach.ensures.hit x.in-Some.field-0 x.in-Some.is).0 in
-                let place : x.in-Some.field-0 ≡ s.address = omega (hit.0) in
-                let b : List ℕ = x.index-bytes.result.now in
-                let fits : s.offset + s.kept ≤ length image
-                  = omega (way.if-len-kept.is, way.if-len-offset.is, way.len-then-size-ne0.ensures.value, way.len-else-len-offset.ensures.value) in
-                let b-is : b ≡ take s.kept (drop s.offset image)
-                  = x.index-bytes.ensures.value ∙ range-is image s.offset s.kept fits in
-                let b-long : length b ≡ s.kept = ap length b-is ∙ whole-length image s.offset s.kept fits in
-                let put : Put who t₁ u₀ x.borrow-reach.new x.borrow-deliver.new s.address b
-                  = subst (λ n. Put who t₁ u₀ x.borrow-reach.new x.borrow-deliver.new n b) place
-                      (put-after who t₁ u₀ x.borrow-reach.new x.borrow-reach-then-kept-ne0-2.new x.borrow-deliver.new b x.in-Some.field-0
-                        (omega (hit.1, b-long)) x.reach.ensures.same x.deliver.ensures.put) in
-                rw (x.tables-is, x.owners-is, x.user-is)
-                  ( ( x.reach.ensures.sane.0, x.reach.ensures.sane.1, x.deliver.ensures.long ∙ x.reach.ensures.sane.2
-                    , x.reach.ensures.sane.3, x.reach.ensures.sane.4 )
-                  , apart-trans who t₁ u₀ x.borrow-reach.new x.borrow-reach-then-kept-ne0-2.new x.borrow-reach.new x.borrow-deliver.new
-                      x.reach.ensures.apart x.deliver.ensures.apart
-                  , put.0
-                  , (λ i i<.
-                      let cases : (i < s.kept) ⊎ (s.kept ≤ i) = omega in
-                      elim cases [
-                        inl a ↦
-                          put.1 i (omega (a, b-long)) ∙ ap (λ l. at l i) b-is
-                          ∙ get_or-take s.kept (drop s.offset image) i 0 a ∙ get_or-drop s.offset image i 0
-                          ∙ sym (yes_ i s.kept (at image (s.offset + i)) a)
-                      | inr z ↦
-                          put.2 (s.address + i) (omega (i<, ends, known.requires.2)) (inr (omega (z, b-long)))
-                          ∙ zero_ (s.address + i) (omega (way.first.is)) (omega (way.last.is, i<))
-                          ∙ sym (no_ i s.kept (at image (s.offset + i)) z) ])
-                  , λ a a< c.
-                      put.2 a a<
-                        (elim c [
-                          inl l ↦ inl (omega (l, way.first.is))
-                        | inr g ↦ inr (omega (g, way.last.is, b-long, way.if-size-kept.is)) ]) )
-            | inr x ↦
-                rw (x.tables-is, x.owners-is, x.user-is)
-                  ( way.promise.ensures.sane, (λ w _ _. same-refl t₁ u₀ w), (λ _ _. refl)
-                  , (λ i i<.
-                      zero_ (s.address + i) (omega (way.first.is)) (omega (way.last.is, i<))
-                      ∙ sym (no_ i s.kept (at image (s.offset + i)) (omega (x.if-kept-ne0.is))))
-                  , (λ _ _ _. refl) ) ] in
-        rw (way.tables-is, way.owners-is, way.user-is, way.floor-is)
-          ( step.0
-          , apart-trans who known.args.tables.old known.args.user.old t₀ u₀ t u old.1
-              (apart-trans who t₀ u₀ t₁ u₀ t u
-                (promise-apart t₀ t₁ u₀ who first (last - first) way.promise.ensures.outside) step.1)
-          , omega (known.k.is, known.loop-k-test.is)
-          , last<
-          , (λ v low v<.
-              rights-none (entry t who v)
-                (step.2 v v< ∙ ap rights (out v v< (inr low) ∙ old.4 v (omega (low, some, below)) v<)))
-          , λ k k< kind_ some_.
-              let cases : (k < known.loop-k.k) ⊎ (k ≡ known.loop-k.k) = omega (k<, known.k.is) in
-              elim cases [
-                inl before ↦
-                  let was : _ = old.5 k before kind_ some_ in
-                  let g : program-Segment = segment image known.table.result k in
-                  ( omega (was.0, below, some)
-                  , ( (λ i i<.
-                      let a< : g.address + i < 1073741824 = omega (i<, was.0, below, some, last<, known.requires.2) in
-                      let low : (g.address + i) / 4096 < first = omega (i<, was.0, below) in
-                      step.4 (g.address + i) a< (inl low) ∙ calm (g.address + i) a< (inl low) ∙ was.1.0 i i<)
-                  , λ v a b.
-                      let low : v < first = omega (b, was.0, below) in
-                      let v< : v < 262144 = omega (low, some, last<, known.requires.2) in
-                      step.2 v v< ∙ ap rights (out v v< (inl low)) ∙ was.1.1 v a b ) )
-              | inr last_ ↦
-                  subst (λ g. (g.address + g.size ≤ last * 4096) × InPlace image t u who g)
-                    (sym (ap (segment image known.table.result) last_ ∙ this))
-                    ( omega (way.last.is)
-                    , ( step.3
-                    , λ v a b.
-                        let v< : v < last = omega (b, way.last.is) in
-                        step.2 v (omega (v<, last<, known.requires.2)) ∙ ap rights (in_ v (omega (a, way.first.is)) v<) ) ) ] )
+        let w₁ : program-Words = known.loop-k.words in
+        let w₂ : program-Words = way.borrow-say.new in
+        let said_ : _ = elim way.say.ensures.does [ inl nay ↦ absurd (grind_qf only (nay.0, way.if-not-say.is)) | inr yea ↦ yea ] in
+        let count_ : w₂.count ≡ w₁.count + 1 = said_.1 in
+        let there : Text who t₁ u₁ known.in-Some.field-0 (take way.in_ok-n.field-0 way.borrow-text_at.new)
+          = (way.text_at-n.ensures.hit way.in_ok-n.field-0 way.in_ok-n.is).1 in
+        let new : Text who t₀ u₀ known.in-Some.field-0 (said w₂ w₁.count)
+          = text-said who t₀ u₀ known.in-Some.field-0 (take way.in_ok-n.field-0 way.borrow-text_at.new) (said w₂ w₁.count)
+              (said_.3 ∙ ap cut way.index.ensures.value)
+              (text-before who t₀ u₀ t₁ u₁ known.in-Some.field-0 _ same_ there) in
+        rw (way.tables-is, way.owners-is, way.user-is, way.words-is, way.text-is)
+          ( way.text_at-n.ensures.sane
+          , apart-trans who t₀ u₀ t₁ u₁ _ _ before way.text_at-n.ensures.apart
+          , way.say.ensures.spoken, omega (known.k.is, known.loop-k-test.is), way.text_at-n.ensures.long ∙ old.4
+          , same-trans who t₀ u₀ t₁ u₁ _ _ same_ way.text_at-n.ensures.same
+          , omega (count_, old.6, known.k.is, way.if-skip-k.is)
+          , (λ j j<.
+              elim (cases j j<) [
+                inl b ↦
+                  let was : _ = old.7 j b in
+                  ( was.0, was.1, was.2
+                  , λ s≤.
+                      subst (Text who t₀ u₀ was.0) (sym (said_.4 (c₀ + (j - known.args.skip)) (omega (old.6, b, s≤)))) (was.3 s≤) )
+              | inr e ↦
+                  subst (λ n. (p : ℕ) × (p ≢ 0) × WordAt t₀ u₀ who (known.args.address + n * 8) p
+                          × (known.args.skip ≤ n → Text who t₀ u₀ p (said w₂ (c₀ + (n - known.args.skip))))) e
+                    ( known.in-Some.field-0, known.if-at-eq0.is, here
+                    , λ s≤. subst (λ n. Text who t₀ u₀ known.in-Some.field-0 (said w₂ n)) old.6 new ) ])
+          , (λ j j<. said_.4 j (omega (j<, old.6)) ∙ old.8 j j<)
+          , one-more known.args.argument c₀ w₁.count known.args.words.old.arguments w₁.arguments w₂.count w₂.arguments
+              (omega (old.6)) old.9 count_ said_.2 )
     | inr way ↦
-        rw (way.tables-is, way.owners-is, way.user-is, way.floor-is)
-          ( old.0, old.1, omega (known.k.is, known.loop-k-test.is), old.3, old.4
-          , λ k k< kind_ some_.
-              let cases : (k < known.loop-k.k) ⊎ (k ≡ known.loop-k.k) = omega (k<, known.k.is) in
-              elim cases [
-                inl before ↦ old.5 k before kind_ some_
-              | inr last_ ↦
-                  let g : segment image known.table.result k ≡ s = ap (segment image known.table.result) last_ ∙ this in
-                  absurd (elim way.not-then-kind-eq1.branch [
-                      inl n ↦ n.if-kind-eq1.is (ap (λ x. x.kind) (sym g) ∙ kind_)
-                    | inr n ↦ some_ (ap (λ x. x.size) g ∙ n.if-size-ne0.is) ]) ] ) ]
+        rw (way.tables-is, way.owners-is, way.user-is, way.words-is, way.text-is)
+          ( known.pointer.ensures.sane, before, old.2, omega (known.k.is, known.loop-k-test.is), old.4, same_
+          , omega (old.6, known.k.is, way.if-skip-k.is)
+          , (λ j j<.
+              elim (cases j j<) [
+                inl b ↦ old.7 j b
+              | inr e ↦
+                  subst (λ n. (p : ℕ) × (p ≢ 0) × WordAt t₀ u₀ who (known.args.address + n * 8) p
+                          × (known.args.skip ≤ n → Text who t₀ u₀ p (said known.loop-k.words (c₀ + (n - known.args.skip))))) e
+                    (known.in-Some.field-0, known.if-at-eq0.is, here, λ s≤. absurd (omega (s≤, way.if-skip-k.is))) ])
+          , old.8, old.9 ) ]
+
+pub programs-execute-returns-in-Ok-clause-apart {𝓁} : programs-execute-returns-in-Ok-clause-apart-goal {𝓁}
+programs-execute-returns-in-Ok-clause-apart known =
+    rw (known.end-tables, known.end-user)
+      (apart-trans known.args.who known.args.tables.old known.args.user.old known.borrow-prepare-2.new known.borrow-prepare-4.new _ _
+        known.prepare.ensures.apart known.turn_into.ensures.apart)
+
+pub programs-prepare-returns-in_err-i-2-clause-apart {𝓁} : programs-prepare-returns-in_err-i-2-clause-apart-goal {𝓁}
+programs-prepare-returns-in_err-i-2-clause-apart known =
+    rw (known.end-tables, known.end-user)
+      (apart-trans known.args.who known.args.tables.old known.args.user.old known.borrow-path_name.new known.borrow-path_name-3.new _ _
+        known.path_name-name.ensures.apart known.interpreted-i.ensures.apart)
+
+pub programs-prepare-returns-in-None-clause-apart {𝓁} : programs-prepare-returns-in-None-clause-apart-goal {𝓁}
+programs-prepare-returns-in-None-clause-apart known =
+    rw (known.end-tables, known.end-user)
+      (apart-trans known.args.who known.args.tables.old known.args.user.old known.borrow-path_name.new known.borrow-path_name-3.new _ _
+        known.path_name-name.ensures.apart known.interpreted-i.ensures.apart)
+
+pub programs-prepare-returns-in_err-gather-clause-apart {𝓁} : programs-prepare-returns-in_err-gather-clause-apart-goal {𝓁}
+programs-prepare-returns-in_err-gather-clause-apart known =
+    rw (known.end-tables, known.end-user)
+      (apart-trans known.args.who known.args.tables.old known.args.user.old known.borrow-path_name.new known.borrow-path_name-3.new _ _
+        known.path_name-name.ensures.apart
+        (apart-trans known.args.who known.borrow-path_name.new known.borrow-path_name-3.new known.borrow-interpreted-2.new
+          known.borrow-interpreted-4.new _ _ known.interpreted-i.ensures.apart known.gather.ensures.apart))
+
+pub programs-prepare-returns-in_err-gather-2-clause-apart {𝓁} : programs-prepare-returns-in_err-gather-2-clause-apart-goal {𝓁}
+programs-prepare-returns-in_err-gather-2-clause-apart known =
+    rw (known.end-tables, known.end-user)
+      (apart-trans known.args.who known.args.tables.old known.args.user.old known.borrow-path_name.new known.borrow-path_name-3.new _ _
+        known.path_name-name.ensures.apart
+        (apart-trans known.args.who known.borrow-path_name.new known.borrow-path_name-3.new known.borrow-interpreted-2.new
+          known.borrow-interpreted-4.new _ _ known.interpreted-i.ensures.apart
+          (apart-trans known.args.who known.borrow-interpreted-2.new known.borrow-interpreted-4.new known.borrow-gather-2.new
+            known.borrow-gather-4.new _ _ known.gather.ensures.apart known.gather-2.ensures.apart)))
+
+pub programs-prepare-returns-clause-apart {𝓁} : programs-prepare-returns-clause-apart-goal {𝓁}
+programs-prepare-returns-clause-apart known =
+    rw (known.end-tables, known.end-user)
+      (apart-trans known.args.who known.args.tables.old known.args.user.old known.borrow-path_name.new known.borrow-path_name-3.new _ _
+        known.path_name-name.ensures.apart
+        (apart-trans known.args.who known.borrow-path_name.new known.borrow-path_name-3.new known.borrow-interpreted-2.new
+          known.borrow-interpreted-4.new _ _ known.interpreted-i.ensures.apart
+          (apart-trans known.args.who known.borrow-interpreted-2.new known.borrow-interpreted-4.new known.borrow-gather-2.new
+            known.borrow-gather-4.new _ _ known.gather.ensures.apart known.gather-2.ensures.apart)))
+
+-- ## The first line of a text
+
+one-further : {P : ℕ → Type 0} (a k k' : ℕ) → k' ≡ k + 1 → ((i : ℕ) → a ≤ i → i < k → P i) → P k → (i : ℕ) → a ≤ i → i < k' → P i
+one-further {P} a k k' next before here i low i< =
+    let cases : (i < k) ⊎ (k ≡ i) = omega (i<, next) in
+    elim cases [ inl b ↦ before i low b | inr e ↦ subst P e here ]
+
+one-back : {P : ℕ → Type 0} (d d' end : ℕ) → d' ≡ d - 1 → ((i : ℕ) → d ≤ i → i < end → P i) → P (d - 1) → (i : ℕ) → d' ≤ i → i < end → P i
+one-back {P} d d' end next after_ here i low i< =
+    let cases : (d ≤ i) ⊎ (d - 1 ≡ i) = omega (low, next) in
+    elim cases [ inl b ↦ after_ i b i< | inr e ↦ subst P e here ]
+
+not-blank : (c v : ℕ) → c ≡ v → v ≢ 32 → v ≢ 9 → Blank c → ⊥
+not-blank c v e a b h = elim h [ inl x ↦ a (sym e ∙ x) | inr x ↦ b (sym e ∙ x) ]
+
+pub programs-interpreter-loop-end-preserved {𝓁} : programs-interpreter-loop-end-preserved-goal {𝓁}
+programs-interpreter-loop-end-preserved known =
+    let old : _ = known.loop-end.invariant in
+    let l : List ℕ = known.args.image.now in
+    let k : ℕ = known.loop-end.end in
+    ( omega (old.0, known.end.is), omega (known.end.is, known.if-end-len.is, known.len-2.ensures.value), omega (known.end.is, known.if-end-lt256.is)
+    , one-further {P = λ i. at l i ≢ 10} 2 k known.end.result known.end.is old.3
+        (λ e. known.if-image-ne10.is (sym (item-of l 0 k known.element-image-3.is) ∙ e)) )
+
+pub programs-interpreter-loop-a-preserved {𝓁} : programs-interpreter-loop-a-preserved-goal {𝓁}
+programs-interpreter-loop-a-preserved known =
+    let old : _ = known.loop-a.invariant in
+    let l : List ℕ = known.args.image.now in
+    let k : ℕ = known.loop-a.a in
+    let v : at l k ≡ known.element-image-3.value = item-of l 0 k known.element-image-3.is in
+    ( omega (known.a.is, known.if-a-end.is), old.1, omega (old.2, known.a.is)
+    , one-further {P = λ i. Blank (at l i)} 2 k known.a.result known.a.is old.3
+        (elim known.after-if-image-eq32.branch [ inl x ↦ inl (v ∙ x.if-image-eq32.is) | inr x ↦ inr (v ∙ x.if-image-eq9.is) ]) )
+
+pub programs-interpreter-word-preserved {𝓁} : programs-interpreter-word-preserved-goal {𝓁}
+programs-interpreter-word-preserved known =
+    let old : _ = known.word.invariant in
+    let l : List ℕ = known.args.image.now in
+    let k : ℕ = known.word.b in
+    ( omega (old.0, known.b.is), omega (known.b.is, known.if-b-end.is), old.2
+    , one-further {P = λ i. Blank (at l i) → ⊥} known.loop-a.a k known.b.result known.b.is old.3
+        (not-blank (at l k) known.element-image-3.value (item-of l 0 k known.element-image-3.is) known.if-image-ne32.is known.if-image-ne9.is) )
+
+pub programs-interpreter-rest-preserved {𝓁} : programs-interpreter-rest-preserved-goal {𝓁}
+programs-interpreter-rest-preserved known =
+    let old : _ = known.rest.invariant in
+    let l : List ℕ = known.args.image.now in
+    let k : ℕ = known.rest.c in
+    let v : at l k ≡ known.element-image-3.value = item-of l 0 k known.element-image-3.is in
+    ( omega (old.0, known.c.is), omega (known.c.is, known.if-c-end.is), old.2
+    , one-further {P = λ i. Blank (at l i)} known.word.b k known.c.result known.c.is old.3
+        (elim known.after-if-image-eq32-then-c-end.branch [
+            inl x ↦ inl (v ∙ x.if-image-eq32-then-c-end.is)
+          | inr x ↦ inr (v ∙ x.if-image-eq9-else-image-eq32.is) ]) )
+
+pub programs-interpreter-loop-d-preserved {𝓁} : programs-interpreter-loop-d-preserved-goal {𝓁}
+programs-interpreter-loop-d-preserved known =
+    let old : _ = known.loop-d.invariant in
+    let l : List ℕ = known.args.image.now in
+    let k : ℕ = known.loop-d.d in
+    let v : at l (k - 1) ≡ known.element-image-3.value = item-of l 0 (k - 1) known.element-image-3.is in
+    ( omega (known.if-d-c.is, known.d.is), omega (known.d.is, old.1), old.2
+    , one-back {P = λ i. Blank (at l i)} k known.d.result known.loop-end.end known.d.is old.3
+        (elim known.after-if-image-eq32-then-d-c.branch [
+            inl x ↦ inl (v ∙ x.if-image-eq32-then-d-c.is)
+          | inr x ↦ inr (v ∙ x.if-image-eq9-else-image-eq32-2.is) ]) )
+
+some-same : {A : Type 0} {x y : A} → Some x ≡ Some y → x ≡ y
+some-same {x = x} e = ap (λ r. elim r [ Some z ↦ z | None ↦ x ]) e
+
+ok-same : {A B : Type 0} {x y : A} → ◌≡◌ {A = Result A B} (Ok x) (Ok y) → x ≡ y
+ok-same {x = x} e = ap (λ r. elim r [ Ok z ↦ z | Err _ ↦ x ]) e
+
+pub programs-interpreter-returns-clause-line {𝓁} : programs-interpreter-returns-clause-line-goal {𝓁}
+programs-interpreter-returns-clause-line known a b c d is =
+    let l : List ℕ = known.args.image.now in
+    let end : ℕ = known.loop-end.end in
+    let a₁ : ℕ = known.loop-a.a in
+    let b₁ : ℕ = known.word.b in
+    let c₁ : ℕ = known.rest.c in
+    let d₁ : ℕ = known.loop-d.d in
+    let long : known.len-2.result ≡ length l = known.len-2.ensures.value in
+    elim known.if-a-b.branch [
+      inl way ↦ absurd (grind_qf only (is, way.value-is))
+    | inr way ↦
+        let same_ : ◌≡◌ {A = ℕ × ℕ × ℕ × ℕ} (a₁, b₁, c₁, d₁) (a, b, c, d) = some-same (sym way.value-is ∙ is) in
+        let b-end : (b₁ ≡ end) ⊎ Blank (at l b₁)
+          = elim known.not-then-b-end.branch [
+              inl x ↦ inl (omega (x.if-b-end.is, known.word.invariant.1))
+            | inr r ↦ elim r [
+                inl x ↦ inr (inl (item-of l 0 b₁ x.element-image-3.is ∙ x.if-image-ne32.is))
+              | inr x ↦ inr (inr (item-of l 0 b₁ x.element-image-3.is ∙ x.if-image-ne9.is)) ] ] in
+        let c-end : (c₁ ≡ end) ⊎ (Blank (at l c₁) → ⊥)
+          = elim known.not-then-c-end.branch [
+              inl x ↦ inl (omega (x.if-c-end.is, known.rest.invariant.1))
+            | inr x ↦
+                inr (not-blank (at l c₁) x.element-image-3.value (item-of l 0 c₁ x.element-image-3.is) x.if-image-eq32-then-c-end.is
+                      x.if-image-eq9-else-image-eq32.is) ] in
+        let d-end : (d₁ ≡ c₁) ⊎ (Blank (at l (d₁ - 1)) → ⊥)
+          = elim known.not-then-d-c.branch [
+              inl x ↦ inl (omega (x.if-d-c.is, known.loop-d.invariant.0))
+            | inr x ↦
+                inr (not-blank (at l (d₁ - 1)) x.element-image-3.value (item-of l 0 (d₁ - 1) x.element-image-3.is)
+                      x.if-image-eq32-then-d-c.is x.if-image-eq9-else-image-eq32-2.is) ] in
+        subst (λ q. LineAt l q.0 q.1 q.2 q.3) same_
+          ( item-of l 0 0 known.element-image.is ∙ known.if-image-ne35.is
+          , item-of l 0 1 known.element-image-2.is ∙ known.if-image-ne33.is
+          , known.loop-a.invariant.2
+          , (let le : a₁ ≤ b₁ = known.word.invariant.0 in let ne : a₁ ≢ b₁ = way.if-a-b.is in grind only (le, ne))
+          , known.rest.invariant.0, known.loop-d.invariant.0
+          , known.loop-a.invariant.3, known.word.invariant.3, known.rest.invariant.3
+          , (λ c<d.
+              let first_ : Blank (at l c₁) → ⊥
+                = elim c-end [ inl e ↦ absurd (omega (e, c<d, known.loop-d.invariant.1)) | inr n ↦ n ] in
+              ( elim b-end [
+                  inl e ↦ absurd (omega (e, c<d, known.loop-d.invariant.1, known.rest.invariant.0))
+                | inr blank_ ↦
+                    let cases : (b₁ < c₁) ⊎ (b₁ ≡ c₁) = omega (known.rest.invariant.0) in
+                    elim cases [ inl lt ↦ lt | inr e ↦ absurd (first_ (subst (λ n. Blank (at l n)) e blank_)) ] ]
+              , first_
+              , elim d-end [ inl e ↦ absurd (omega (e, c<d)) | inr n ↦ n ] ))
+          , ( end, known.loop-d.invariant.1, known.loop-end.invariant.1, known.loop-end.invariant.2, known.loop-end.invariant.3
+            , elim known.not-then-end-len.branch [
+                inl x ↦ inl (omega (x.if-end-len.is, long, known.loop-end.invariant.1))
+              | inr r ↦ elim r [
+                  inl x ↦ inr (inl (omega (x.if-end-lt256.is, known.loop-end.invariant.2)))
+                | inr x ↦ inr (inr (item-of l 0 end x.element-image-3.is ∙ x.if-image-ne10.is)) ] ]
+            , known.loop-d.invariant.3
+            , λ c≡d.
+                elim c-end [
+                  inl e ↦ e
+                | inr n ↦
+                    let cases : (c₁ < end) ⊎ (c₁ ≡ end) = omega (known.rest.invariant.1) in
+                    elim cases [ inl lt ↦ absurd (n (known.loop-d.invariant.3 c₁ (omega (c≡d)) lt)) | inr e ↦ e ] ] ) ) ]
+
+-- ## Which file to run
+
+pub programs-runnable-returns-clause-runs {𝓁} : programs-runnable-returns-clause-runs-goal {𝓁}
+programs-runnable-returns-clause-runs known i is =
+    let n : List ℕ = known.index-2.result.now in
+    let other : spelled known.args.name.now ≢ own_name
+      = λ e.
+          let yes_ : known.same.result ≡ true = known.same.ensures.value.1 (known.index.ensures.value ∙ e) in
+          absurd (grind_qf only (yes_, known.if-same.is)) in
+    elim known.match-find.branch [
+      inl way ↦ absurd (grind_qf only (is, way.value-is))
+    | inr way ↦
+        elim way.after-if-not-folder.branch [
+          inl w ↦
+            let j : ℕ = way.in-Some.field-0 in
+            let v : files-File = way.element-files-files.value in
+            let same_ : j ≡ i = ok-same (sym w.value-is ∙ sym way.value-is ∙ is) in
+            let named_ : _ = known.find.ensures.hit j way.in-Some.is in
+            let f : file known.borrow-bring.new j ≡ v = item-of known.borrow-bring.new.files no_file j way.element-files-files.is in
+            rw known.end-files
+              (subst (Runnable known.borrow-bring.new known.args.own (spelled known.args.name.now)) same_
+                (inr
+                  ( other, (named_.1.0, named_.1.1 ∙ known.index-2.ensures.value)
+                  , ap (λ x. x.folder) f ∙ w.if-not-folder.is
+                  , elim w.after-if-mode-eq1.branch [
+                      inl r ↦ elim r.after-if-mode-eq1-then-not-folder.branch [
+                          inl x ↦ inl (ap (λ y. y.mode % 2) f ∙ x.if-mode-eq1.is)
+                        | inr x ↦ inr (inl (ap (λ y. y.mode / 8 % 2) f ∙ x.if-mode-eq1-else-mode-eq1.is)) ]
+                    | inr x ↦ inr (inr (ap (λ y. y.mode / 64 % 2) f ∙ x.if-mode-eq1-else-mode-eq1-2.is)) ] )))
+        | inr w ↦ absurd (grind_qf only (is, way.value-is, w.value-is)) ] ]
+
+-- ## The words for the new program
+
+-- What was listed in a memory that is the same was listed before, and the words may have more texts now.
+pub listed-before : (who : ℕ) (t u t' u' : List ℕ) (a skip : ℕ) (w w' : program-Words) (from_ to : ℕ) → Same who t u t' u'
+    → ((k : ℕ) → k < to → said w' k ≡ said w k) → ListedAt who t' u' a skip w from_ to → ListedAt who t u a skip w' from_ to
+listed-before who t u t' u' a skip w w' from_ to s more l =
+    elim l [
+      inl z ↦ inl z
+    | inr y ↦
+        inr
+          ( y.0, y.1, word-before who t u t' u' (a + y.0 * 8) 0 s y.1 y.2, y.3
+          , λ k k<.
+              let p : _ = y.4 k k< in
+              ( p.0, p.1, word-before who t u t' u' (a + k * 8) p.0 s (omega (y.1, k<)) p.2
+              , λ s≤.
+                  subst (Text who t u p.0) (sym (more (from_ + (k - skip)) (omega (y.3, k<, s≤))))
+                    (text-before who t u t' u' p.0 _ s (p.3 s≤)) ) ) ]
+
+listed-more : (who : ℕ) (t u : List ℕ) (a skip : ℕ) (w : program-Words) (from_ to : ℕ) → ListedAt who t u a skip w from_ to → from_ ≤ to
+listed-more who t u a skip w from_ to l = elim l [ inl z ↦ omega (z.1) | inr y ↦ omega (y.3) ]
+
+all-in : (c a c' a' : ℕ) → c ≤ c' → a ≡ c → a' ≡ cond (true && ltb c c') c' a → a' ≡ c'
+all-in c a c' a' le e h = grind_qf (le, e, h)
+
+-- The arguments come after the words that were there, and then the environment.
+gathered : (who : ℕ) (t u t₁ u₁ t₂ u₂ : List ℕ) (a b skip : ℕ) (w₁ w₂ w₃ : program-Words) → Same who t u t₁ u₁ → Same who t u t₂ u₂
+    → w₁.arguments ≡ w₁.count → DoesGather who t₁ u₁ a true skip w₁ w₂ → DoesGather who t₂ u₂ b false 0 w₂ w₃
+    → ListedAt who t u a skip w₃ w₁.count w₃.arguments × ListedAt who t u b 0 w₃ w₃.arguments w₃.count
+      × ((k : ℕ) → k < w₁.count → said w₃ k ≡ said w₁ k)
+gathered who t u t₁ u₁ t₂ u₂ a b skip w₁ w₂ w₃ s₁ s₂ all_ g h =
+    let le : w₁.count ≤ w₂.count = listed-more who t₁ u₁ a skip w₂ w₁.count w₂.count g.0 in
+    let e : w₂.count ≡ w₃.arguments = sym (h.2 ∙ all-in w₁.count w₁.arguments w₂.count w₂.arguments le all_ g.2) in
+    ( subst (ListedAt who t u a skip w₃ w₁.count) e (listed-before who t u t₁ u₁ a skip w₂ w₃ w₁.count w₂.count s₁ h.1 g.0)
+    , subst (λ n. ListedAt who t u b 0 w₃ n w₃.count) e
+        (listed-before who t u t₂ u₂ b 0 w₃ w₃ w₂.count w₃.count s₂ (λ _ _. refl) h.0)
+    , λ k k<. h.1 k (omega (k<, le)) ∙ g.1 k k< )
+
+introduced-before : (who : ℕ) (t u t' u' : List ℕ) (path : ℕ) (reader argument : List ℕ) (w w' : program-Words) (m : ℕ)
+    → Same who t u t' u' → ((k : ℕ) → k < m → said w' k ≡ said w k) → Introduced who t' u' path reader argument w m
+    → Introduced who t u path reader argument w' m
+introduced-before who t u t' u' path reader argument w w' m s more x =
+    let some : 2 ≤ m = elim x.1 [ inl y ↦ omega (y.1) | inr y ↦ omega (y.2) ] in
+    ( more 0 (omega (some)) ∙ x.0
+    , elim x.1 [ inl y ↦ inl y | inr y ↦ inr (y.0, more 1 (omega (some)) ∙ y.1, y.2) ]
+    , subst (Text who t u path) (sym (more (m - 1) (omega (some)))) (text-before who t u t' u' path _ s x.2) )
+
+chosen : (who : ℕ) (archive : List ℕ) (p : programs-Program) (t u t₁ u₁ t₂ u₂ t₃ u₃ store : List ℕ) (before files : files-Files)
+    (path arguments environment h i skip : ℕ) (w₁ w₂ w₃ : program-Words) (name : List ℕ)
+    → PathMeans who t u p.folder path name → Runnable before p.image name h → w₁.arguments ≤ w₁.count
+    → DoesInterpret who archive p t₁ u₁ store before files path h w₁ i skip → Same who t u t₁ u₁ → Same who t u t₂ u₂ → Same who t u t₃ u₃
+    → DoesGather who t₂ u₂ arguments true skip w₁ w₂ → DoesGather who t₃ u₃ environment false 0 w₂ w₃
+    → Chosen who archive p t u files path arguments environment w₃ i
+chosen who archive p t u t₁ u₁ t₂ u₂ t₃ u₃ store before files path arguments environment h i skip w₁ w₂ w₃ name means runs le did s₁ s₂ s₃ g₁ g₂ =
+    elim did [
+      inl x ↦
+        let y : _ = gathered who t u t₂ u₂ t₃ u₃ arguments environment 0 w₁ w₂ w₃ s₂ s₃ (omega (le, x.3))
+              (subst (λ n. DoesGather who t₂ u₂ arguments true n w₁ w₂) x.0 g₁) g₂ in
+        ( ( name, means
+          , inl
+              ( rw (x.1, x.2) runs
+              , subst (λ n. ListedAt who t u arguments 0 w₃ n w₃.arguments) x.3 y.0 ) )
+        , y.1 )
+    | inr x ↦
+        let r : _ = x.1 in
+        let y : _ = gathered who t u t₂ u₂ t₃ u₃ arguments environment 1 w₁ w₂ w₃ s₂ s₃ r.5
+              (subst (λ n. DoesGather who t₂ u₂ arguments true n w₁ w₂) x.0 g₁) g₂ in
+        ( ( name, means
+          , inr
+              ( store, before, h, w₁.count, r.0, r.1, runs, r.2, r.3
+              , introduced-before who t u t₁ u₁ path r.0 r.1 w₁ w₃ w₁.count s₁ y.2 r.4
+              , y.0 ) )
+        , y.1 ) ]
+
+pub programs-prepare-returns-clause-hit {𝓁} : programs-prepare-returns-clause-hit-goal {𝓁}
+programs-prepare-returns-clause-hit known i p is =
+    let same_ : ◌≡◌ {A = ℕ × program-Plan} (known.in_ok-i-2.field-0.0, known.in-Some.field-0) (i, p) = ok-same is in
+    rw (known.end-store, known.end-files)
+      (subst (λ q. (q.0 < 512)
+                × Planned (contents known.args.archive.now known.borrow-interpreted-5.new known.borrow-interpreted-6.new q.0) 260095 q.1) same_
+        ( known.interpreted-i.ensures.hit known.in_ok-i-2.field-0.0 known.in_ok-i-2.field-0.1 known.in_ok-i-2.is
+        , subst (λ l. Planned l 260095 known.in-Some.field-0) known.image_of-image.ensures.value.0
+            (known.check.ensures.value known.in-Some.field-0 known.in-Some.is) ))
+
+pub programs-prepare-returns-clause-chosen {𝓁} : programs-prepare-returns-clause-chosen-goal {𝓁}
+programs-prepare-returns-clause-chosen known i p is =
+    let same_ : ◌≡◌ {A = ℕ × program-Plan} (known.in_ok-i-2.field-0.0, known.in-Some.field-0) (i, p) = ok-same is in
+    let who : ℕ = known.args.who in
+    let t : List ℕ = known.args.tables.old in
+    let u : List ℕ = known.args.user.old in
+    let t₁ : List ℕ = known.borrow-path_name.new in
+    let u₁ : List ℕ = known.borrow-path_name-3.new in
+    let t₂ : List ℕ = known.borrow-interpreted-2.new in
+    let u₂ : List ℕ = known.borrow-interpreted-4.new in
+    let t₃ : List ℕ = known.borrow-gather-2.new in
+    let u₃ : List ℕ = known.borrow-gather-4.new in
+    let s₁ : Same who t u t₁ u₁ = known.path_name-name.ensures.same in
+    let s₂ : Same who t u t₂ u₂ = same-trans who t u t₁ u₁ t₂ u₂ s₁ known.interpreted-i.ensures.same in
+    let s₃ : Same who t u t₃ u₃ = same-trans who t u t₂ u₂ t₃ u₃ s₂ known.gather.ensures.same in
+    rw known.end-files
+      (subst (λ q. Chosen who known.args.archive.now known.args.program.now t u known.borrow-interpreted-6.new known.args.path known.args.arguments
+                    known.args.environment known.args.words.new q.0) same_
+        (chosen who known.args.archive.now known.args.program.now t u t₁ u₁ t₂ u₂ t₃ u₃ known.borrow-runnable-2.new known.borrow-runnable.new
+          known.borrow-interpreted-6.new known.args.path known.args.arguments known.args.environment known.in_ok-i.field-0
+          known.in_ok-i-2.field-0.0 known.in_ok-i-2.field-0.1 known.borrow-interpreted.new known.borrow-gather.new known.args.words.new
+          (spelled known.in_ok-name.field-0)
+          (known.path_name-name.ensures.means known.in_ok-name.field-0 known.in_ok-name.is)
+          (known.runnable-i.ensures.runs known.in_ok-i.field-0 known.in_ok-i.is)
+          known.interpreted-i.ensures.spoken.4
+          (known.interpreted-i.ensures.does known.in_ok-i-2.field-0.0 known.in_ok-i-2.field-0.1 known.in_ok-i-2.is)
+          s₁ s₂ s₃ (known.gather.ensures.does known.in_ok-gather.is) (known.gather-2.ensures.does known.in_ok-gather-2.is)))
+
+-- One more argument at the end.
+one-said : (w w' : program-Words) (l : List ℕ) (r : Bool) → r ≡ true → DoesSay w w' l true r
+    → (w'.count ≡ w.count + 1) × (w'.arguments ≡ w'.count) × (said w' w.count ≡ cut l) × ((k : ℕ) → k < w.count → said w' k ≡ said w k)
+one-said w w' l r yes_ d =
+    elim d [ inl x ↦ absurd (grind_qf only (x.0, yes_)) | inr x ↦ (x.1, x.2 ∙ sym x.1, x.3, x.4) ]
+
+pub programs-interpreted-returns-in-Some-clause-does {𝓁} : programs-interpreted-returns-in-Some-clause-does-goal {𝓁}
+programs-interpreted-returns-in-Some-clause-does known j k is =
+    let same_ : ◌≡◌ {A = ℕ × ℕ} (known.in_ok-j.field-0, 1) (j, k) = ok-same is in
+    let who : ℕ = known.args.who in
+    let t : List ℕ = known.args.tables.old in
+    let u : List ℕ = known.args.user.old in
+    let image : List ℕ = contents known.args.archive.now known.args.store.old known.args.files.old known.args.i in
+    let whole_ : known.image_of-image.result.now ≡ image = known.image_of-image.ensures.value.0 in
+    let q : ℕ × ℕ × ℕ × ℕ = known.in-Some.field-0 in
+    let line : LineAt known.image_of-image.result.now q.0 q.1 q.2 q.3 = known.interpreter.ensures.line q.0 q.1 q.2 q.3 known.in-Some.is in
+    let fits_ : _ = known.interpreter.ensures.value q.0 q.1 q.2 q.3 known.in-Some.is in
+    let piece : (a b : ℕ) → a ≤ b → b ≤ length known.image_of-image.result.now
+          → drop a (take b known.image_of-image.result.now) ≡ take (b - a) (drop a image)
+      = λ a b le low.
+          let whole_b : a + (b - a) ≡ b = omega (le) in
+          ap (λ n. drop a (take n known.image_of-image.result.now)) (sym whole_b)
+          ∙ part-is known.image_of-image.result.now a (b - a) (omega (le, low)) ∙ ap (λ l. take (b - a) (drop a l)) whole_ in
+    let reader : List ℕ = take (q.1 - q.0) (drop q.0 image) in
+    let argument : List ℕ = take (q.3 - q.2) (drop q.2 image) in
+    let w₁ : program-Words = known.borrow-say.new in
+    let w₂ : program-Words = known.not-then-c-d.words in
+    let w₃ : program-Words = known.args.words.new in
+    let first_ : _ = one-said known.args.words.old w₁ known.index-2.result.now known.say.result known.if-not-say.is known.say.ensures.does in
+    let one_ : w₁.count ≡ 1 = first_.0 ∙ ap (λ n. n + 1) known.requires.empty in
+    let name₁ : said w₁ 0 ≡ cut reader
+      = ap (said w₁) (sym known.requires.empty) ∙ first_.2
+        ∙ ap cut (known.index-2.ensures.value ∙ piece q.0 q.1 fits_.0 fits_.1) in
+    let last_ : _ = one-said w₂ w₃ known.index-3.result.now known.say-2.result known.if-not-say-2.is known.say-2.ensures.does in
+    let there : Text who t u known.args.path (said w₃ w₂.count)
+      = text-said who t u known.args.path (take known.in_ok-n.field-0 known.borrow-text_at.new) (said w₃ w₂.count)
+          (last_.2 ∙ ap cut known.index-3.ensures.value) (known.text_at-n.ensures.hit known.in_ok-n.field-0 known.in_ok-n.is).1 in
+    let there' : (m : ℕ) → m ≡ w₂.count + 1 → Text who t u known.args.path (said w₃ (m - 1))
+      = λ m e. subst (λ n. Text who t u known.args.path (said w₃ n)) (omega (e)) there in
+    let words : Introduced who t u known.args.path reader argument w₃ w₃.count
+      = elim known.not-then-c-d.branch [
+          inl way ↦
+            let two : w₂.count ≡ 1 = ap (λ w. w.count) way.words-is ∙ one_ in
+            ( last_.3 0 (omega (two)) ∙ ap (λ w. said w 0) way.words-is ∙ name₁
+            , inl (ap (λ n. take n (drop q.2 image)) (none-left way.if-c-d.is), omega (last_.0, two))
+            , there' w₃.count last_.0 )
+        | inr way ↦
+            let more : _ = one-said w₁ way.borrow-say-then-c-d.new way.index-then-c-d.result.now way.say-then-c-d.result
+                  way.if-not-say-then-c-d.is way.say-then-c-d.ensures.does in
+            let two : w₂.count ≡ 2 = ap (λ w. w.count) way.words-is ∙ more.0 ∙ ap (λ n. n + 1) one_ in
+            let long : length argument ≡ q.3 - q.2
+              = ap length (sym (piece q.2 q.3 fits_.2 fits_.3)) ∙ long-part known.image_of-image.result.now q.2 q.3 fits_.3 in
+            ( last_.3 0 (omega (two)) ∙ ap (λ w. said w 0) way.words-is ∙ more.3 0 (omega (one_)) ∙ name₁
+            , inr
+                ( (λ e. absurd (omega (ap length e, long, way.if-c-d.is)))
+                , last_.3 1 (omega (two)) ∙ ap (λ w. said w 1) way.words-is ∙ ap (said way.borrow-say-then-c-d.new) (sym one_) ∙ more.2
+                  ∙ ap cut (way.index-then-c-d.ensures.value ∙ piece q.2 q.3 fits_.2 fits_.3)
+                , omega (last_.0, two) )
+            , there' w₃.count last_.0 ) ] in
+    let other : _ = known.resolve-other.ensures.value known.in-Some-other.field-0 known.in-Some-other.is in
+    subst (λ r. DoesInterpret who known.args.archive.now known.args.program.now t u known.args.store.old known.args.files.old known.args.files.new
+                  known.args.path known.args.i w₃ r.0 r.1) same_
+      (inr
+        ( refl
+        , ( reader, argument
+          , (q.0, q.1, q.2, q.3, subst (λ l. LineAt l q.0 q.1 q.2 q.3) whole_ line, refl, refl)
+          , subst (λ n. Runnable known.args.files.new known.args.program.now.image n known.in_ok-j.field-0)
+              (other.1
+               ∙ ap (resolved (spelled known.args.program.now.folder)) (known.index.ensures.value ∙ piece q.0 q.1 fits_.0 fits_.1))
+              (known.runnable-j.ensures.runs known.in_ok-j.field-0 known.in_ok-j.is)
+          , words, last_.1 ) ))
   where
-    yes_ : (i k x : ℕ) → i < k → cond (ltb i k) x 0 ≡ x
-    yes_ i k x h = grind_qf (h)
-    no_ : (i k x : ℕ) → k ≤ i → cond (ltb i k) x 0 ≡ 0
-    no_ i k x h = grind_qf (h)
+    none-left : {c d : ℕ} → d ≤ c → d - c ≡ 0
+    none-left h = omega (h)
+    long-part : (l : List ℕ) (a b : ℕ) → b ≤ length l → length (drop a (take b l)) ≡ b - a
+    long-part l a b h = length-drop a (take b l) ∙ ap (λ n. n - a) (length-take_of_le b l h)
 
-pub program-arrange-returns-clause-apart {𝓁} : program-arrange-returns-clause-apart-goal {𝓁}
-program-arrange-returns-clause-apart known =
+-- ## The call execve
+
+pub programs-forget-loop-n-preserved {𝓁} : programs-forget-loop-n-preserved-goal {𝓁}
+programs-forget-loop-n-preserved known =
+    let old : _ = known.loop-n.invariant in
+    let n : ℕ = known.loop-n.n in
+    let l : List signals-Action = known.loop-n.actions in
+    let first_ : List signals-Action = known.args.actions.old in
+    let is : get_or l n no_action ≡ known.element-actions.value = item-of l no_action n known.element-actions.is in
+    let was : get_or first_ n no_action ≡ known.element-actions.value = sym (old.3 n omega) ∙ is in
+    let cases : (j : ℕ) → j < known.n.result → (j < n) ⊎ (n ≡ j) = λ j j<. omega (j<, known.n.is) in
+    let forgets : ℕ → signals-Action
+      = λ j. cond (eqb (get_or first_ j no_action).handler 1) (get_or first_ j no_action) no_action in
+    elim known.if-handler-ne1.branch [
+      inl way ↦
+        rw way.actions-is
+          ( length-set l n no_action ∙ old.0, omega (known.n.is, known.loop-n-test.is)
+          , (λ j j<.
+              elim (cases j j<) [
+                inl b ↦ get_or-set-ne l n j no_action no_action (λ e. absurd (omega (b, e))) ∙ old.2 j b
+              | inr e ↦
+                  subst (λ m. get_or (set l n no_action) m no_action ≡ forgets m) e
+                    (get_or-set_same l n no_action no_action (at_bound l n known.element-actions.is)
+                     ∙ sym (usual (get_or first_ n no_action) (λ z. way.if-handler-ne1.is (ap (λ x. x.handler) (sym was) ∙ z)))) ])
+          , λ j j≥. get_or-set-ne l n j no_action no_action (λ e. absurd (omega (j≥, known.n.is, e))) ∙ old.3 j (omega (j≥, known.n.is)) )
+    | inr way ↦
+        rw way.actions-is
+          ( old.0, omega (known.n.is, known.loop-n-test.is)
+          , (λ j j<.
+              elim (cases j j<) [
+                inl b ↦ old.2 j b
+              | inr e ↦
+                  subst (λ m. get_or l m no_action ≡ forgets m) e
+                    (is ∙ sym was ∙ sym (nothing_ (get_or first_ n no_action) (ap (λ x. x.handler) was ∙ way.if-handler-ne1.is))) ])
+          , λ j j≥. old.3 j (omega (j≥, known.n.is)) ) ]
+  where
+    usual : (x : signals-Action) → x.handler ≢ 1 → cond (eqb x.handler 1) x no_action ≡ no_action
+    usual x ne = ap (λ b. cond b x no_action) (let t : (h : ℕ) → h ≢ 1 → eqb h 1 ≡ false = λ h g. grind_qf (g) in t x.handler ne)
+    nothing_ : (x : signals-Action) → x.handler ≡ 1 → cond (eqb x.handler 1) x no_action ≡ x
+    nothing_ x e = ap (λ h. cond (eqb h 1) x no_action) e
+
+pub programs-turn_into-returns-clause-anew {𝓁} : programs-turn_into-returns-clause-anew-goal {𝓁}
+programs-turn_into-returns-clause-anew known _ = rw known.end-program (known.forget.ensures.value, refl)
+
+called : (who : ℕ) (archive : List ℕ) (p : programs-Program) (t u : List ℕ) (files : files-Files) (a b c a' b' c' : ℕ) (w : program-Words)
+    (i : ℕ) → a' ≡ a → b' ≡ b → c' ≡ c → Chosen who archive p t u files a b c w i → Chosen who archive p t u files a' b' c' w i
+called who archive p t u files a b c a' b' c' w i ea eb ec x =
+    subst (λ n. Chosen who archive p t u files n b' c' w i) (sym ea)
+      (subst (λ n. Chosen who archive p t u files a n c' w i) (sym eb)
+        (subst (λ n. Chosen who archive p t u files a b n w i) (sym ec) x))
+
+pub programs-execute-returns-clause-does {𝓁} : programs-execute-returns-clause-does-goal {𝓁}
+programs-execute-returns-clause-does known =
+    let e : ℕ = known.in-Err.field-0 in
+    let small : _ = known.prepare.ensures.failed e known.in-Err.is in
     rw (known.end-tables, known.end-user)
-      (apart-trans known.args.who known.args.tables.old known.args.user.old known.borrow-promise.new known.args.user.old _ _
-        (promise-apart known.args.tables.old known.borrow-promise.new known.args.user.old known.args.who 260096 2048 known.promise.ensures.outside)
-        (elim known.match-reach.branch [
-            inl way ↦ rw way.user-is known.reach.ensures.apart
-          | inr way ↦
-              rw way.user-is
-                (apart-trans known.args.who known.borrow-promise.new known.args.user.old known.borrow-reach.new known.borrow-reach-3.new _ _
-                  known.reach.ensures.apart way.deliver.ensures.apart) ]))
+      (inl
+        ( refl, known.prepare.ensures.same
+        , ( e, small.0, small.1
+          , known.end-program
+            ∙ ap (λ x. record known.args.program.old
+                    { frame = record known.args.program.old.frame { registers = set known.args.program.old.frame.registers 0 x } })
+                known.error-registers.ensures.value ) ))
 
--- ## Launching
-
--- The program's file lies in the archive.
-within : (archive : List ℕ) (room : ℕ) (f : files-Files) (i : ℕ) {v : files-File} → Kept (length archive) room f
-    → ((i : ℕ) → i < f.count → InArchive archive (file f i)) → i < f.count → get_elem? f.files i ≡ Some v
-    → v.at + v.length ≤ length archive
-within archive room f i {v} k from i< is =
-    subst (λ x. x.at + x.length ≤ length archive) (item-is f.files no_file i is) (k.6 i i< (from i i<).1)
-
-pub programs-launch-overflow_add-image {𝓁} : programs-launch-overflow_add-image-goal {𝓁}
-programs-launch-overflow_add-image known =
-    omega ( within known.args.archive.now known.args.room known.args.files.now known.in-Some.field-0 known.requires.2 known.requires.3
-              (known.find.ensures.hit known.in-Some.field-0 known.in-Some.is).0 known.element-files-files.is
-          , known.ranges.archive-length )
-
-pub programs-launch-index-image-requires {𝓁} : programs-launch-index-image-requires-goal {𝓁}
-programs-launch-index-image-requires known =
-    ( omega
-    , within known.args.archive.now known.args.room known.args.files.now known.in-Some.field-0 known.requires.2 known.requires.3
-        (known.find.ensures.hit known.in-Some.field-0 known.in-Some.is).0 known.element-files-files.is )
-
-pub programs-launch-returns-clause-apart {𝓁} : programs-launch-returns-clause-apart-goal {𝓁}
-programs-launch-returns-clause-apart known =
+pub programs-execute-returns-then-not-turn_into-clause-apart {𝓁} : programs-execute-returns-then-not-turn_into-clause-apart-goal {𝓁}
+programs-execute-returns-then-not-turn_into-clause-apart known =
     rw (known.end-tables, known.end-user)
-      (apart-trans known.args.who known.args.tables.old known.args.user.old known.borrow-load.new known.borrow-load-3.new _ _
-        known.load.ensures.apart known.arrange.ensures.apart)
+      (apart-trans known.args.who known.args.tables.old known.args.user.old known.borrow-prepare-2.new known.borrow-prepare-4.new _ _
+        known.prepare.ensures.apart known.turn_into.ensures.apart)
 
--- ## Turns
+pub programs-execute-returns-then-not-turn_into-clause-does {𝓁} : programs-execute-returns-then-not-turn_into-clause-does-goal {𝓁}
+programs-execute-returns-then-not-turn_into-clause-does known =
+    let r : List ℕ = known.args.program.old.frame.registers in
+    let i : ℕ = known.in-Ok.field-0.0 in
+    let plan : program-Plan = known.in-Ok.field-0.1 in
+    inr
+      ( i, plan, known.borrow-prepare.new, known.borrow-prepare-6.new
+      , called known.args.who known.args.archive.now known.args.program.old known.args.tables.old known.args.user.old known.borrow-prepare-6.new
+          _ _ _ (at r 5) (at r 4) (at r 3) known.borrow-prepare.new i
+          (item-of r 0 5 known.element-program-frame-registers.is) (item-of r 0 4 known.element-program-frame-registers-2.is)
+          (item-of r 0 3 known.element-program-frame-registers-3.is) (known.prepare.ensures.chosen i plan known.in-Ok.is)
+      , rw known.end-store (known.prepare.ensures.hit i plan known.in-Ok.is).1
+      , inr refl )
 
-prog-is : (l : List programs-Program) (i : ℕ) {v : programs-Program} → get_elem? l i ≡ Some v → program l i ≡ v
-prog-is l i is = item-is l no_program i is
+pub programs-execute-returns-in-Ok-clause-does {𝓁} : programs-execute-returns-in-Ok-clause-does-goal {𝓁}
+programs-execute-returns-in-Ok-clause-does known =
+    let r : List ℕ = known.args.program.old.frame.registers in
+    let i : ℕ = known.in-Ok.field-0.0 in
+    let plan : program-Plan = known.in-Ok.field-0.1 in
+    let became : _ = known.turn_into.ensures.became known.if-not-turn_into.is in
+    inr
+      ( i, plan, known.borrow-prepare.new, known.borrow-prepare-6.new
+      , called known.args.who known.args.archive.now known.args.program.old known.args.tables.old known.args.user.old known.borrow-prepare-6.new
+          _ _ _ (at r 5) (at r 4) (at r 3) known.borrow-prepare.new i
+          (item-of r 0 5 known.element-program-frame-registers.is) (item-of r 0 4 known.element-program-frame-registers-2.is)
+          (item-of r 0 3 known.element-program-frame-registers-3.is) (known.prepare.ensures.chosen i plan known.in-Ok.is)
+      , rw known.end-store (known.prepare.ensures.hit i plan known.in-Ok.is).1
+      , inl
+          ( refl
+          , rw (known.end-store, known.end-tables, known.end-user) became.0
+          , rw (known.end-tables, known.end-user) became.1
+          , became.2, known.turn_into.ensures.anew known.if-not-turn_into.is, known.leave.ensures.does ) )
+
+pub programs-change-returns-then-call-eq59-clause-executes {𝓁} : programs-change-returns-then-call-eq59-clause-executes-goal {𝓁}
+programs-change-returns-then-call-eq59-clause-executes known _ =
+    let who : ℕ = known.args.who in
+    let old : program known.args.programs.old who ≡ known.element-programs.value = prog-is known.args.programs.old who known.element-programs.is in
+    let new : program known.args.programs.new who ≡ known.borrow-execute.new
+      = ap (λ l. program l who) known.end-programs ∙ new-here known.args.programs.old who known.borrow-execute.new known.element-programs.is in
+    rw (known.end-tables, known.end-user, known.end-store)
+      (subst (λ p. DoesExecute who known.args.archive.now p (program known.args.programs.new who) known.args.tables.old known.args.user.old
+                    known.borrow-execute-then-call-eq59-2.new known.borrow-execute-then-call-eq59-4.new known.borrow-execute-then-call-eq59-5.new
+                    known.args.files.new known.execute-outcome.result) (sym old)
+        (subst (λ p. DoesExecute who known.args.archive.now known.element-programs.value p known.args.tables.old known.args.user.old
+                    known.borrow-execute-then-call-eq59-2.new known.borrow-execute-then-call-eq59-4.new known.borrow-execute-then-call-eq59-5.new
+                    known.args.files.new known.execute-outcome.result) (sym new)
+          known.execute-outcome.ensures.does))
+
+-- The registers of the program say which call it is.
+which-cause : (l : List programs-Program) (w n : ℕ) {v : programs-Program} → get_elem? l w ≡ Some v → (program l w).frame.cause ≡ n
+    → v.frame.cause ≡ n
+which-cause l w n is e = ap (λ p. p.frame.cause) (sym (prog-is l w is)) ∙ e
+
+which-call : (l : List programs-Program) (w n : ℕ) {v : programs-Program} {c : ℕ} → get_elem? l w ≡ Some v
+    → get_elem? v.frame.registers 0 ≡ Some c → at (program l w).frame.registers 0 ≡ n → c ≡ n
+which-call l w n {v} is cs e = sym (item-of v.frame.registers 0 0 cs) ∙ ap (λ p. at p.frame.registers 0) (sym (prog-is l w is)) ∙ e
+
+pub programs-serve-returns-then-cause-lt48-clause-executes {𝓁} : programs-serve-returns-then-cause-lt48-clause-executes-goal {𝓁}
+programs-serve-returns-then-cause-lt48-clause-executes known c _ =
+    absurd (omega (which-cause known.args.programs.old known.args.who 256 known.element-programs.is c, known.if-cause-lt48.is))
+
+pub programs-serve-returns-in-None-clause-executes {𝓁} : programs-serve-returns-in-None-clause-executes-goal {𝓁}
+programs-serve-returns-in-None-clause-executes known c _ =
+    absurd (known.if-cause-ne256.is (which-cause known.args.programs.old known.args.who 256 known.element-programs.is c))
+
+pub programs-serve-returns-in-Some-clause-executes {𝓁} : programs-serve-returns-in-Some-clause-executes-goal {𝓁}
+programs-serve-returns-in-Some-clause-executes known c _ =
+    absurd (known.if-cause-ne256.is (which-cause known.args.programs.old known.args.who 256 known.element-programs.is c))
+
+pub programs-serve-returns-then-call-eq231-clause-executes {𝓁} : programs-serve-returns-then-call-eq231-clause-executes-goal {𝓁}
+programs-serve-returns-then-call-eq231-clause-executes known _ c =
+    rw (known.end-tables, known.end-user, known.end-store)
+      (known.change.ensures.executes
+        (which-call known.args.programs.old known.args.who 59 known.element-programs.is known.element-frame-registers.is c))
+
+pub programs-serve-returns-then-call-eq234-clause-executes {𝓁} : programs-serve-returns-then-call-eq234-clause-executes-goal {𝓁}
+programs-serve-returns-then-call-eq234-clause-executes known _ c =
+    absurd (known.if-call-eq59.is
+      (which-call known.args.programs.old known.args.who 59 known.element-programs.is known.element-frame-registers.is c))
+
+pub programs-serve-returns-clause-executes {𝓁} : programs-serve-returns-clause-executes-goal {𝓁}
+programs-serve-returns-clause-executes known _ c =
+    absurd (known.if-call-eq59.is
+      (which-call known.args.programs.old known.args.who 59 known.element-programs.is known.element-frame-registers.is c))
+
+-- ## The next program
 
 pub programs-next-returns-then-live-clause-hit {𝓁} : programs-next-returns-then-live-clause-hit-goal {𝓁}
 programs-next-returns-then-live-clause-hit known w is =
     let same : w ≡ known.w.result = grind_qf only (is) in
     let old : _ = known.loop-i.invariant in
     rw same
-      ( omega (known.w.is), ap (λ p. p.live) (prog-is known.args.programs.now known.w.result known.element-programs.is) ∙ known.if-live.is
+      ( omega (known.w.is)
+      , ap (λ p. p.stage) (prog-is known.args.programs.now known.w.result known.element-programs.is)
+        ∙ known.live.ensures.value.0 known.if-live.is
       , ( known.loop-i.i, omega (old.0), known.loop-i-test.is, known.w.is, old.2 ) )
 
 pub programs-next-loop-i-preserved {𝓁} : programs-next-loop-i-preserved-goal {𝓁}
@@ -246,20 +1060,35 @@ programs-next-loop-i-preserved known =
         let cases : (j < known.loop-i.i) ⊎ (j ≡ known.loop-i.i) = omega (j<, known.i.is) in
         elim cases [
           inl before ↦ old.2 j j> before
-        | inr last ↦
-            ap (λ n. (program known.args.programs.now ((known.args.who + n) % 8)).live) last
-            ∙ ap (λ n. (program known.args.programs.now n).live) (sym known.w.is)
-            ∙ ap (λ p. p.live) (prog-is known.args.programs.now known.w.result known.element-programs.is) ∙ known.if-live.is ] )
+        | inr last ↦ λ lives.
+            let this : (program known.args.programs.now ((known.args.who + j) % 16)).stage ≡ known.element-programs.value.stage
+              = ap (λ n. (program known.args.programs.now ((known.args.who + n) % 16)).stage) last
+                ∙ ap (λ n. (program known.args.programs.now n).stage) (sym known.w.is)
+                ∙ ap (λ p. p.stage) (prog-is known.args.programs.now known.w.result known.element-programs.is) in
+            let yes_ : known.live.result ≡ true = known.live.ensures.value.1 (sym this ∙ lives) in
+            absurd (grind_qf only (yes_, known.if-live.is)) ] )
 
 pub programs-next-returns-clause-miss {𝓁} : programs-next-returns-clause-miss-goal {𝓁}
 programs-next-returns-clause-miss known _ w w< =
     let old : _ = known.loop-i.invariant in
-    let far : (j : ℕ) × (0 < j) × (j ≤ 8) × ((known.args.who + j) % 8 ≡ w)
+    let far : (j : ℕ) × (0 < j) × (j ≤ 16) × ((known.args.who + j) % 16 ≡ w)
       = (let cases : (known.args.who < w) ⊎ (w ≤ known.args.who) = omega in
          elim cases [
            inl l ↦ (w - known.args.who, omega l, omega (w<), omega (l, w<))
-         | inr g ↦ (w + 8 - known.args.who, omega (known.requires), omega (g), omega (g, w<, known.requires)) ]) in
-    ap (λ n. (program known.args.programs.now n).live) (sym far.3) ∙ old.2 far.0 far.1 (omega (far.2, known.loop-i-test.is))
+         | inr g ↦ (w + 16 - known.args.who, omega (known.requires), omega (g), omega (g, w<, known.requires)) ]) in
+    λ lives. old.2 far.0 far.1 (omega (far.2, known.loop-i-test.is)) (ap (λ n. (program known.args.programs.now n).stage) far.3 ∙ lives)
+
+pub programs-vacant-returns-then-matches {𝓁} : programs-vacant-returns-then-matches-goal {𝓁}
+programs-vacant-returns-then-matches known w is =
+    let same : w ≡ known.loop-w.w = grind_qf only (is) in
+    rw same
+      ( known.loop-w-test.is
+      , ap (λ p. p.stage) (prog-is known.args.programs.now known.loop-w.w known.element-programs.is)
+        ∙ elim known.matches!match-stage.branch [
+            inl way ↦ way.matches!in-Idle.is
+          | inr way ↦ absurd (grind_qf only (way.value-is, known.if-matches.is)) ] )
+
+-- ## A program runs
 
 -- Each time a program runs, its page tables lead only to its own frames.
 pub programs-enter-machine_run-requires {𝓁} : programs-enter-machine_run-requires-goal {𝓁}
@@ -269,7 +1098,7 @@ programs-enter-machine_run-requires known =
     ( known.requires.1
     , subst (λ n. Confined known.args.who n known.args.tables.now) (sym pages)
         (confined known.args.pages known.args.tables.now known.args.who s.0 known.requires.1)
-    , known.requires.2 )
+    , known.requires.2, known.requires.3 )
 
 pub programs-enter-returns-clause-apart {𝓁} : programs-enter-returns-clause-apart-goal {𝓁}
 programs-enter-returns-clause-apart known =
@@ -277,126 +1106,497 @@ programs-enter-returns-clause-apart known =
       (ran-apart known.args.pages known.args.tables.now known.args.owners.now known.args.user.old known.borrow-machine_run.new
         known.args.who known.requires.0 known.requires.1 known.machine_run.ensures.value)
 
-pub programs-serve-returns-in-None-clause-waits {𝓁} : programs-serve-returns-in-None-clause-waits-goal {𝓁}
-programs-serve-returns-in-None-clause-waits known _ =
-    let live_ : (program known.args.programs.now (known.args.who - 1)).live ≡ known.element-programs-2.value.live
-      = ap (λ p. p.live) (prog-is known.args.programs.now (known.args.who - 1) known.element-programs-2.is) in
-    elim known.pull.ensures.does [
-      inl same ↦
-        elim same.2 [
-          inl w ↦
-            inl ( known.if-who.is, live_ ∙ w.3
-                , ap (λ l. (pipe l (known.args.who - 1)).start) same.1 ∙ w.2 ∙ sym (ap (λ l. (pipe l (known.args.who - 1)).end) same.1) )
-        | inr x ↦ elim x [
-            inl z ↦ absurd (grind_qf only (z.0, known.in-None.is))
-          | inr e ↦ absurd (grind_qf only (e.0, known.in-None.is)) ] ]
-    | inr did ↦ absurd (grind_qf only (did.1, known.in-None.is)) ]
+-- ## Signals
 
-pub programs-serve-returns-in-None-2-clause-waits {𝓁} : programs-serve-returns-in-None-2-clause-waits-goal {𝓁}
-programs-serve-returns-in-None-2-clause-waits known _ =
-    let live_ : (program known.args.programs.now (known.args.who + 1)).live ≡ known.element-programs.value.live
-      = ap (λ p. p.live) (prog-is known.args.programs.now (known.args.who + 1) known.element-programs.is) in
-    elim known.push.ensures.does [
-      inl same ↦
-        elim same.2 [
-          inl w ↦ inr (known.if-who-lt7.is, live_ ∙ w.2, ap (λ l. (pipe l known.args.who).end) same.1 ∙ w.1)
-        | inr x ↦ elim x [
-            inl z ↦ absurd (grind_qf only (z.0, known.in-None-push.is))
-          | inr y ↦ elim y [
-              inl z ↦ absurd (grind_qf only (z.0, known.in-None-push.is))
-            | inr e ↦ absurd (grind_qf only (e.0, known.in-None-push.is)) ] ] ]
-    | inr did ↦ absurd (grind_qf only (did.1, known.in-None-push.is)) ]
+pub programs-post-returns-clause-only {𝓁} : programs-post-returns-clause-only-goal {𝓁}
+programs-post-returns-clause-only known =
+    rw known.end-programs
+      (elim known.after-if-handler-ne1.branch [
+          inl way ↦ rw way.programs-is (pending-set known.args.programs.old known.args.w way.with-pending.result known.element-programs.is)
+        | inr way ↦ rw way.programs-is (pending-refl known.args.programs.old) ])
 
--- Whatever one program does, and whatever the kernel does for it, the others see the same memory as before.
-pub programs-step-returns-clause-apart {𝓁} : programs-step-returns-clause-apart-goal {𝓁}
-programs-step-returns-clause-apart known =
+pub programs-wake-returns {𝓁} : programs-wake-returns-goal {𝓁}
+programs-wake-returns known =
+    rw known.end-programs (still-set known.args.programs.old known.args.who _ known.element-programs.is (λ h. h) refl)
+
+pub programs-finish-returns-in-Value-clause-still {𝓁} : programs-finish-returns-in-Value-clause-still-goal {𝓁}
+programs-finish-returns-in-Value-clause-still known =
+    let l : List programs-Program = known.if-value-error.programs in
+    let before : StillLive known.args.programs.old l
+      = elim known.if-value-error.branch [
+          inl way ↦ rw way.programs-is (pending-still known.args.programs.old way.borrow-post.new way.post.ensures.only)
+        | inr way ↦ rw way.programs-is (still-refl known.args.programs.old) ] in
+    rw known.end-programs
+      (still-trans known.args.programs.old l _ before
+        (still-set l known.args.who _ known.element-programs.is
+          (λ h. (length-set _ 0 _ ∙ h.0, h.1, h.2, h.3, h.4, h.5, h.6, h.7, h.8)) refl))
+
+pub programs-suspend-returns-in-None-clause-still {𝓁} : programs-suspend-returns-in-None-clause-still-goal {𝓁}
+programs-suspend-returns-in-None-clause-still known =
+    rw known.end-programs
+      (still-set known.args.programs.old known.args.who _ known.element-programs.is
+        (λ h. (length-set _ 0 _ ∙ h.0, h.1, h.2, h.3, h.4, h.5, h.6, h.7, h.8)) refl)
+
+pub programs-suspend-returns-clause-still {𝓁} : programs-suspend-returns-clause-still-goal {𝓁}
+programs-suspend-returns-clause-still known =
+    rw known.end-programs (still-set known.args.programs.old known.args.who _ known.element-programs.is (λ h. h) refl)
+
+-- ## Calls about one program
+
+pub programs-common-answer-answer-requires-clause-sane {𝓁} : programs-common-answer-answer-requires-clause-sane-goal {𝓁}
+programs-common-answer-answer-requires-clause-sane known =
+    ( known.requires.sane.0, known.requires.sane.1
+    , subst Healthy (prog-is known.args.programs.old known.args.who known.element-programs.is) known.requires.sane.2 )
+
+pub programs-common-returns-clause-still {𝓁} : programs-common-returns-clause-still-goal {𝓁}
+programs-common-returns-clause-still known =
+    let h : _ = known.answer-answer.ensures.healthy in
+    rw known.end-programs
+      (still-set known.args.programs.old known.args.who known.borrow-answer.new known.element-programs.is (λ _. h.0) h.1.0)
+
+pub programs-change-back-requires {𝓁} : programs-change-back-requires-goal {𝓁}
+programs-change-back-requires known =
+    ( known.requires.sane.0, known.requires.sane.1
+    , subst Healthy (prog-is known.args.programs.old known.args.who known.element-programs.is) known.requires.sane.2 )
+
+pub programs-change-returns-then-call-eq15-clause-still {𝓁} : programs-change-returns-then-call-eq15-clause-still-goal {𝓁}
+programs-change-returns-then-call-eq15-clause-still known =
+    let h : _ = known.back.ensures.healthy known.if-not-back.is in
+    rw known.end-programs
+      (still-set known.args.programs.old known.args.who known.borrow-back.new known.element-programs.is (λ _. h.0) h.1.0)
+
+pub programs-change-execute-outcome-requires-clause-sane {𝓁} : programs-change-execute-outcome-requires-clause-sane-goal {𝓁}
+programs-change-execute-outcome-requires-clause-sane known =
+    ( known.requires.sane.0, known.requires.sane.1
+    , subst Healthy (prog-is known.args.programs.old known.args.who known.element-programs.is) known.requires.sane.2 )
+
+pub programs-change-returns-then-call-eq59-clause-still {𝓁} : programs-change-returns-then-call-eq59-clause-still-goal {𝓁}
+programs-change-returns-then-call-eq59-clause-still known =
+    let h : _ = known.execute-outcome.ensures.healthy in
+    rw known.end-programs
+      (still-set known.args.programs.old known.args.who known.borrow-execute.new known.element-programs.is (λ _. h.0) h.1.0)
+
+-- ## fork
+
+pub programs-child-returns-clause-frame {𝓁} : programs-child-returns-clause-frame-goal {𝓁}
+programs-child-returns-clause-frame known =
+    let r : List ℕ = known.args.program.now.frame.registers in
+    let own : known.if-stack-ne0.own ≡ cond (eqb known.args.stack 0) (at r 7) known.args.stack
+      = elim known.if-stack-ne0.branch [
+          inl way ↦ way.own-is ∙ sym (no_ known.args.stack (at r 7) way.if-stack-ne0.is)
+        | inr way ↦
+            way.own-is ∙ sym (item-of r 0 7 way.element-program-frame-registers.is)
+            ∙ sym (yes_ known.args.stack (at r 7) way.if-stack-ne0.is) ] in
+    ap (λ s. record known.args.program.now.frame { registers = set (set r 0 0) 7 s }) own
+  where
+    no_ : (s x : ℕ) → (s ≡ 0 → ⊥) → cond (eqb s 0) x s ≡ s
+    no_ s x ne = grind_qf (ne)
+    yes_ : (s x : ℕ) → s ≡ 0 → cond (eqb s 0) x s ≡ x
+    yes_ s x e = grind_qf (e)
+
+pub programs-fork-child-programs-requires {𝓁} : programs-fork-child-programs-requires-goal {𝓁}
+programs-fork-child-programs-requires known =
+    healthy-who known.args.programs.old known.args.tables.old known.args.who known.requires.sound.0 known.requires.sane.1
+      known.element-programs.is
+
+-- A new live program at a place that was idle.
+pub born-sound : (w : ℕ) (l : List programs-Program) (p : programs-Program) (t u t' u' : List ℕ) {v : programs-Program}
+    → get_elem? l w ≡ Some v → Sound l t → Apart w t u t' u' → Healthy p → p.stage ≡ Live → Sound (set l w p) t'
+born-sound w l p t u t' u' is s a h live_ =
+    ( length-set l w p ∙ s.0
+    , λ x x< ne.
+        elim (same-or-not x w) [
+          inl e ↦
+            let new : program (set l w p) x ≡ p = ap (program (set l w p)) e ∙ new-here l w p is in
+            (subst Healthy (sym new) h, λ dead. absurd (dead (ap (λ q. q.stage) new ∙ live_)))
+        | inr n ↦
+            let q : program (set l w p) x ≡ program l x = new-there l w x p n in
+            let old : _ = s.1 x x< ne in
+            ( subst Healthy (sym q) old.0
+            , λ dead v v<. closed-same x t u t' u' (a x x< n) v v< (old.1 (λ z. dead (ap (λ r. r.stage) q ∙ z)) v v<) ) ] )
+
+pub programs-fork-returns-clause-sound {𝓁} : programs-fork-returns-clause-sound-goal {𝓁}
+programs-fork-returns-clause-sound known =
+    let w : ℕ = known.in-Some.field-0 in
+    let c : _ = known.child-programs.ensures in
+    let was : known.element-programs.value.stage ≡ Live
+      = ap (λ p. p.stage) (sym (prog-is known.args.programs.old known.args.who known.element-programs.is)) ∙ known.requires.sound.1 in
+    rw (known.end-programs, known.end-tables)
+      (born-sound w known.args.programs.old known.child-programs.result known.args.tables.old known.args.user.old
+        known.borrow-tell-2.new known.borrow-tell.new known.element-programs-2.is known.requires.sound.0
+        (apart-trans w known.args.tables.old known.args.user.old known.borrow-copy-2.new known.borrow-copy.new
+          known.borrow-tell-2.new known.borrow-tell.new known.copy.ensures.apart known.tell.ensures.apart)
+        c.healthy (c.life.0 ∙ was))
+
+pub programs-fork-returns-then-not-copy-clause-does {𝓁} : programs-fork-returns-then-not-copy-clause-does-goal {𝓁}
+programs-fork-returns-then-not-copy-clause-does known =
+    let w : ℕ = known.in-Some.field-0 in
+    let idle : _ = known.vacant.ensures.value w known.in-Some.is in
+    ( (λ x x< _ some.
+        let ne : x ≢ w = λ e. some (ap (λ n. (program known.args.programs.old n).stage) e ∙ idle.1) in
+        rw (known.end-tables, known.end-user)
+          (same-trans x known.args.tables.old known.args.user.old known.borrow-copy-2.new known.borrow-copy.new
+            known.borrow-discard.new known.borrow-copy.new
+            (known.copy.ensures.apart x x< ne)
+            (kept-same known.borrow-copy-2.new known.borrow-discard.new known.borrow-copy.new x
+              (λ v v<. known.discard.ensures.outside x v x< v< (inl ne)))))
+    , inl (known.end-programs, known.end-files, inr known.error-then-not-copy.ensures.value) )
+
+pub programs-fork-returns-clause-does {𝓁} : programs-fork-returns-clause-does-goal {𝓁}
+programs-fork-returns-clause-does known =
+    let w : ℕ = known.in-Some.field-0 in
     let who : ℕ = known.args.who in
-    let ran : Apart who known.args.tables.old known.args.user.old known.args.tables.old known.if-not-waits.user
+    let l : List programs-Program = known.args.programs.old in
+    let p : programs-Program = known.child-programs.result in
+    let t₀ : List ℕ = known.args.tables.old in
+    let u₀ : List ℕ = known.args.user.old in
+    let t₁ : List ℕ = known.borrow-copy-2.new in
+    let u₁ : List ℕ = known.borrow-copy.new in
+    let t₂ : List ℕ = known.borrow-tell-2.new in
+    let u₂ : List ℕ = known.borrow-tell.new in
+    let idle : _ = known.vacant.ensures.value w known.in-Some.is in
+    let c : _ = known.child-programs.ensures in
+    let was : known.element-programs.value ≡ program l who = sym (prog-is l who known.element-programs.is) in
+    let ne : who ≢ w = λ e. not-both (ap (λ n. (program l n).stage) e ∙ idle.1) known.requires.sound.1 in
+    let mine : Same who t₀ u₀ t₁ u₁ = known.copy.ensures.apart who known.requires.sane.1 ne in
+    let copied : _ = known.copy.ensures.copied known.if-not-copy.is in
+    let new : program (set l w p) w ≡ p = new-here l w p known.element-programs-2.is in
+    rw (known.end-programs, known.end-tables, known.end-user)
+      ( (λ x x< _ some.
+          let far : x ≢ w = λ e. some (ap (λ n. (program l n).stage) e ∙ idle.1) in
+          same-trans x t₀ u₀ t₁ u₁ t₂ u₂ (known.copy.ensures.apart x x< far) (known.tell.ensures.apart x x< far))
+      , inr
+          ( w, idle.0, idle.1, known.inherit.ensures.does
+          , (λ v v<. known.tell.ensures.rights v v< ∙ copied.0 v v< ∙ mine.0 v v<)
+          , (λ a a< out. known.tell.ensures.bytes a a< out ∙ copied.1 a a< ∙ mine.1 a a<)
+          , ap (set l w) (sym new)
+          , ap (λ q. q.stage) new ∙ c.life.0 ∙ ap (λ q. q.stage) was ∙ known.requires.sound.1
+          , ap (λ q. q.parent) new ∙ c.life.1
+          , ap (λ q. q.number) new ∙ c.life.2
+          , ap (λ q. q.frame) new ∙ c.frame
+            ∙ ap (λ q. record q.frame
+                    { registers = set (set q.frame.registers 0 0) 7 (cond (eqb known.args.stack 0) (at q.frame.registers 7) known.args.stack) }) was ) )
+
+-- ## The end of a program
+
+pub programs-orphan-loop-w-preserved {𝓁} : programs-orphan-loop-w-preserved-goal {𝓁}
+programs-orphan-loop-w-preserved known =
+    let old : _ = known.loop-w.invariant in
+    let l : List programs-Program = known.loop-w.programs in
+    let v : programs-Program = known.element-programs.value in
+    ( still-trans known.args.programs.old l known.if-parent-who.programs old.0
+        (elim known.if-parent-who.branch [
+            inl way ↦
+              let same : (v.stage ≡ Live → way.if-matches.program-stage ≡ Live) × (way.if-matches.program-stage ≡ Live → v.stage ≡ Live)
+                = elim way.if-matches.branch [
+                    inl gone ↦
+                      let ended : v.stage ≡ Ended
+                        = elim way.matches!match-stage.branch [
+                            inl e ↦ e.matches!in-Ended.is
+                          | inr n ↦ absurd (grind_qf only (n.value-is, gone.if-matches.is)) ] in
+                      ( (λ x. absurd (ended-not-live ended x)), (λ x. absurd (not-both gone.program-stage-is x)) )
+                  | inr kept ↦ ( (λ x. kept.program-stage-is ∙ x), (λ x. sym kept.program-stage-is ∙ x) ) ] in
+              rw way.programs-is (still-set-if l known.loop-w.w _ known.element-programs.is (λ h. h) same.0 same.1)
+          | inr way ↦ rw way.programs-is (still-refl l) ])
+    , omega (known.w.is, known.loop-w-test.is) )
+
+-- Program `who` ended: nothing of its memory is left, and the others are as before.
+ended-sound : (who : ℕ) (a b c : List programs-Program) (new : programs-Program) {v : programs-Program} (t t' : List ℕ)
+    → SoundBut who a t → Healthy (program a who) → who < 16 → StillLive a b → get_elem? b who ≡ Some v → (Healthy v → Healthy new)
+    → StillLive (set b who new) c
+    → ((w v : ℕ) → w < 16 → v < 262144 → w ≢ who → entry t' w v ≡ entry t w v)
+    → ((v : ℕ) → v < 262144 → entry t' who v ≡ 0) → Sound c t'
+ended-sound who a b c new t t' s h who< ab is hn bc out in_ =
+    ( bc.0 ∙ length-set b who new ∙ ab.0 ∙ s.0
+    , λ w w< _.
+        let z : _ = bc.1 w w< in
+        elim (same-or-not w who) [
+          inl e ↦
+            let n : program (set b who new) w ≡ new = ap (program (set b who new)) e ∙ new-here b who new is in
+            ( z.0 (subst Healthy (sym n) (hn (subst Healthy (prog-is b who is) ((ab.1 who who<).0 h))))
+            , λ _ v v<. ap (λ m. entry t' m v) e ∙ in_ v v< )
+        | inr ne ↦
+            let q : program (set b who new) w ≡ program b w = new-there b who w new ne in
+            let old : _ = s.1 w w< ne in
+            ( z.0 (subst Healthy (sym q) ((ab.1 w w<).0 old.0))
+            , λ dead v v<.
+                out w v w< v< ne
+                ∙ old.1 (λ x. dead (z.1 (ap (λ r. r.stage) q ∙ (ab.1 w w<).1 x))) v v< ) ] )
+
+pub programs-end-returns-clause-sound {𝓁} : programs-end-returns-clause-sound-goal {𝓁}
+programs-end-returns-clause-sound known =
+    let who : ℕ = known.args.who in
+    let new : programs-Program
+      = record known.element-programs.value { stage = known.after-if-parent-eq17.value; waits = false; status = known.args.status } in
+    let l : List programs-Program = set known.borrow-orphan.new who new in
+    let last_ : StillLive l known.args.programs.new
+      = elim known.after-if-parent-lt16-2.branch [
+          inl way ↦ pending-still l known.args.programs.new way.post.ensures.only
+        | inr way ↦ rw way.end-programs (still-refl l) ] in
+    rw known.end-tables
+      (ended-sound who known.args.programs.old known.borrow-orphan.new known.args.programs.new new known.args.tables.old known.borrow-discard.new
+        known.requires.sound.0 known.requires.sound.1 known.requires.sane.1 known.orphan.ensures.value known.element-programs.is (λ h. h) last_
+        (λ w v w< v< ne. known.discard.ensures.outside w v w< v< (inl ne))
+        (λ v v<. rights-none (entry known.borrow-discard.new who v) (known.discard.ensures.inside v omega v<).1))
+
+-- ## wait4
+
+rights-sound : (l : List programs-Program) (t t' : List ℕ)
+    → ((w v : ℕ) → w < 16 → v < 262144 → rights (entry t' w v) ≡ rights (entry t w v)) → Sound l t → Sound l t'
+rights-sound l t t' h s =
+    ( s.0
+    , λ w w< ne. ((s.1 w w< ne).0, λ dead v v<. rights-none (entry t' w v) (h w v w< v< ∙ ap rights ((s.1 w w< ne).1 dead v v<))) )
+
+asks : (n x : ℕ) → (x ≡ 0) ⊎ (2147483648 ≤ x) ⊎ (n ≡ x) → (eqb x 0 || leb 2147483648 x || eqb n x) ≡ true
+asks n x h = grind_qf (h)
+
+asked : (n x : ℕ) → (eqb x 0 || leb 2147483648 x || eqb n x) ≡ true → (x ≡ 0) ⊎ (2147483648 ≤ x) ⊎ (n ≡ x)
+asked n x h = grind_qf (h)
+
+awaited-is : (l : List programs-Program) (who wanted w x : ℕ) {v : programs-Program} → get_elem? l w ≡ Some v → w < 16
+    → v.parent ≡ who → v.stage ≢ Idle → x ≡ wanted % 4294967296 → (x ≡ 0) ⊎ (2147483648 ≤ x) ⊎ (v.number ≡ x) → Awaited l who wanted w
+awaited-is l who wanted w x {v} is w< mine some x-is which =
+    let p : program l w ≡ v = prog-is l w is in
+    ( w<, ap (λ q. q.parent) p ∙ mine, (λ z. some (ap (λ q. q.stage) (sym p) ∙ z))
+    , ap (λ q. eqb (wanted % 4294967296) 0 || leb 2147483648 (wanted % 4294967296) || eqb q.number (wanted % 4294967296)) p
+      ∙ ap (λ y. eqb y 0 || leb 2147483648 y || eqb v.number y) (sym x-is) ∙ asks v.number x which )
+
+awaited-asks : (l : List programs-Program) (who wanted w x : ℕ) {v : programs-Program} → get_elem? l w ≡ Some v
+    → x ≡ wanted % 4294967296 → Awaited l who wanted w
+    → (v.parent ≡ who) × (v.stage ≢ Idle) × ((x ≡ 0) ⊎ (2147483648 ≤ x) ⊎ (v.number ≡ x))
+awaited-asks l who wanted w x {v} is x-is a =
+    let p : program l w ≡ v = prog-is l w is in
+    ( ap (λ q. q.parent) (sym p) ∙ a.1, (λ z. a.2 (ap (λ q. q.stage) p ∙ z))
+    , asked v.number x
+        (ap (λ y. eqb y 0 || leb 2147483648 y || eqb v.number y) x-is
+         ∙ ap (λ q. eqb (wanted % 4294967296) 0 || leb 2147483648 (wanted % 4294967296) || eqb q.number (wanted % 4294967296)) (sym p)
+         ∙ a.3) )
+
+pub programs-wait-returns-then-matches-clause-sound {𝓁} : programs-wait-returns-then-matches-clause-sound-goal {𝓁}
+programs-wait-returns-then-matches-clause-sound known =
+    let who : ℕ = known.args.who in
+    let l : List programs-Program = known.args.programs.old in
+    let ended : known.element-programs.value.stage ≡ Ended
+      = elim known.matches!match-stage-then-number-wanted.branch [
+          inl way ↦ way.matches!in-Ended.is
+        | inr way ↦ absurd (grind_qf only (way.value-is, known.if-matches.is)) ] in
+    let kept : (w v : ℕ) → w < 16 → v < 262144
+          → rights (entry known.if-address-ne0.tables w v) ≡ rights (entry known.args.tables.old w v)
+      = λ w v w< v<.
+          elim known.if-address-ne0.branch [
+            inl way ↦
+              ap (λ t. rights (entry t w v)) way.tables-is
+              ∙ elim (same-or-not w who) [
+                  inl e ↦
+                    ap (λ n. rights (entry way.borrow-give.new n v)) e
+                    ∙ elim way.give.ensures.does [ inl a ↦ a.0.0 v v< | inr b ↦ b.2.0 v v< ]
+                    ∙ ap (λ n. rights (entry known.args.tables.old n v)) (sym e)
+                | inr ne ↦ (way.give.ensures.apart w w< ne).0 v v< ]
+          | inr way ↦ ap (λ t. rights (entry t w v)) way.tables-is ] in
+    rw (known.end-programs, known.end-tables)
+      (still-sound 16 l _ known.if-address-ne0.tables
+        (still-set-if l known.loop-w.w _ known.element-programs.is (λ h. h)
+          (λ x. absurd (ended-not-live ended x)) (λ x. absurd (not-both refl x)))
+        (rights-sound l known.args.tables.old known.if-address-ne0.tables kept known.requires.sound))
+
+pub programs-wait-returns-then-matches-clause-does {𝓁} : programs-wait-returns-then-matches-clause-does-goal {𝓁}
+programs-wait-returns-then-matches-clause-does known =
+    let l : List programs-Program = known.args.programs.old in
+    let v : programs-Program = known.element-programs.value in
+    let p : program l known.loop-w.w ≡ v = prog-is l known.loop-w.w known.element-programs.is in
+    let ended : v.stage ≡ Ended
+      = elim known.matches!match-stage-then-number-wanted.branch [
+          inl way ↦ way.matches!in-Ended.is
+        | inr way ↦ absurd (grind_qf only (way.value-is, known.if-matches.is)) ] in
+    let which : (known.wanted.result ≡ 0) ⊎ (2147483648 ≤ known.wanted.result) ⊎ (v.number ≡ known.wanted.result)
+      = elim known.after-if-wanted-eq0.branch [
+          inl way ↦
+            elim way.after-if-wanted-eq0-then-not-matches.branch [
+              inl z ↦ inl z.if-wanted-eq0.is
+            | inr m ↦ inr (inl m.if-wanted.is) ]
+        | inr way ↦ inr (inr way.if-number-wanted.is) ] in
+    inr
+      ( known.loop-w.w
+      , awaited-is l known.args.who known.args.wanted known.loop-w.w known.wanted.result known.element-programs.is known.loop-w-test.is
+          known.if-parent-who.is (ended-not-idle ended) known.wanted.is which
+      , ap (λ q. q.stage) p ∙ ended
+      , ap (λ q. Value q.number) (sym p)
+      , known.end-programs ∙ ap (λ q. set l known.loop-w.w (record q { stage = Idle })) (sym p)
+      , elim known.if-address-ne0.branch [
+          inl way ↦ inr
+            ( way.if-address-ne0.is
+            , elim way.give.ensures.does [
+                inl bad ↦ absurd (omega (bad.2, way.if-give-ne0.is))
+              | inr good ↦ rw (known.end-tables ∙ way.tables-is, known.end-user ∙ way.user-is, p) (good.0, good.1, good.2) ] )
+        | inr way ↦ inl (way.if-address-ne0.is, rw (known.end-tables ∙ way.tables-is, known.end-user ∙ way.user-is) (same-refl known.args.tables.old known.args.user.old known.args.who)) ] )
+
+pub programs-wait-returns-clause-does {𝓁} : programs-wait-returns-clause-does-goal {𝓁}
+programs-wait-returns-clause-does known =
+    let old : _ = known.loop-w.invariant in
+    let all : (w : ℕ) → w < 16 → w < known.loop-w.w = λ w w<. omega (w<, known.loop-w-test.is) in
+    let still : Same known.args.who known.args.tables.old known.args.user.old known.args.tables.new known.args.user.new
+      = rw (known.end-tables, known.end-user) (same-refl known.args.tables.old known.args.user.old known.args.who) in
+    inl
+      ( known.end-programs, still
+      , elim known.if-not-some.branch [
+          inl y ↦
+            inr (inl (y.value-is ∙ ap Value y.error-then-not-some.ensures.value, λ w a. old.6 y.if-not-some.is w (all w a.0) a))
+        | inr y ↦
+            let alive : _ = (old.5 y.if-not-some.is, λ w a. old.7 w (all w a.0) a) in
+            elim y.if-options-eq1.branch [
+              inl z ↦ inr (inr (inl (y.value-is ∙ z.value-is, alive, z.if-options-eq1.is)))
+            | inr z ↦ inl (y.value-is ∙ z.value-is, alive, omega (z.if-options-eq1.is)) ] ] )
+
+pub programs-wait-returns-then-give-ne0-clause-does {𝓁} : programs-wait-returns-then-give-ne0-clause-does-goal {𝓁}
+programs-wait-returns-then-give-ne0-clause-does known =
+    let l : List programs-Program = known.args.programs.old in
+    let v : programs-Program = known.element-programs.value in
+    let p : program l known.loop-w.w ≡ v = prog-is l known.loop-w.w known.element-programs.is in
+    let ended : v.stage ≡ Ended
+      = elim known.matches!match-stage-then-number-wanted.branch [
+          inl way ↦ way.matches!in-Ended.is
+        | inr way ↦ absurd (grind_qf only (way.value-is, known.if-matches.is)) ] in
+    let which : (known.wanted.result ≡ 0) ⊎ (2147483648 ≤ known.wanted.result) ⊎ (v.number ≡ known.wanted.result)
+      = elim known.after-if-wanted-eq0.branch [
+          inl way ↦
+            elim way.after-if-wanted-eq0-then-not-matches.branch [
+              inl z ↦ inl z.if-wanted-eq0.is
+            | inr m ↦ inr (inl m.if-wanted.is) ]
+        | inr way ↦ inr (inr way.if-number-wanted.is) ] in
+    inl
+      ( known.end-programs
+      , elim known.give.ensures.does [
+          inl bad ↦ rw (known.end-tables, known.end-user) bad.0
+        | inr good ↦ absurd (known.if-give-ne0.is good.3) ]
+      , inr (inr (inr
+          ( ap Value known.error.ensures.value, known.if-address-ne0.is
+          , elim known.give.ensures.does [
+              inl bad ↦ rw known.end-owners bad.1
+            | inr good ↦ absurd (known.if-give-ne0.is good.3) ]
+          , ( known.loop-w.w
+            , awaited-is l known.args.who known.args.wanted known.loop-w.w known.wanted.result known.element-programs.is known.loop-w-test.is
+                known.if-parent-who.is (ended-not-idle ended) known.wanted.is which
+            , ap (λ q. q.stage) p ∙ ended ) ))) )
+
+pub programs-wait-loop-w-preserved {𝓁} : programs-wait-loop-w-preserved-goal {𝓁}
+programs-wait-loop-w-preserved known =
+    let old : _ = known.loop-w.invariant in
+    let l : List programs-Program = known.args.programs.old in
+    let who : ℕ = known.args.who in
+    let x : ℕ = known.args.wanted in
+    let w : ℕ = known.loop-w.w in
+    let v : programs-Program = known.element-programs.value in
+    let p : program l w ≡ v = prog-is l w known.element-programs.is in
+    let cases : (n : ℕ) → n < known.w.result → (n < w) ⊎ (n ≡ w) = λ n n<. omega (n<, known.w.is) in
+    elim known.after-if-parent-who.branch [
+      inl way ↦
+        let live_ : v.stage ≡ Live
+          = elim way.matches!match-stage-then-number-wanted.branch [
+              inl e ↦ absurd (grind_qf only (e.value-is, way.if-matches.is))
+            | inr n ↦ elim n.matches!in_default-stage.is [
+                inl i ↦
+                  elim way.matches!match-stage.branch [
+                    inl a ↦ absurd (grind_qf only (a.value-is, way.if-not-matches.is))
+                  | inr b ↦ elim b.matches!in_default.is [
+                      inl y ↦ y.is
+                    | inr z ↦ absurd (ended-not-idle z.is i.is) ] ]
+              | inr y ↦ y.is ] ] in
+        let which : (known.wanted.result ≡ 0) ⊎ (2147483648 ≤ known.wanted.result) ⊎ (v.number ≡ known.wanted.result)
+          = elim way.after-if-wanted-eq0.branch [
+              inl a ↦
+                elim a.after-if-wanted-eq0-then-not-matches.branch [
+                  inl z ↦ inl z.if-wanted-eq0.is
+                | inr m ↦ inr (inl m.if-wanted.is) ]
+            | inr a ↦ inr (inr a.if-number-wanted.is) ] in
+        let this : Awaited l who x w
+          = awaited-is l who x w known.wanted.result known.element-programs.is known.loop-w-test.is way.if-parent-who.is
+              (λ i. not-both i live_) known.wanted.is which in
+        ( refl, refl, refl, refl, omega (known.w.is, known.loop-w-test.is)
+        , (λ _. (w, this))
+        , (λ no. absurd (grind_qf only (no, way.some-is)))
+        , λ n n< a.
+            elim (cases n n<) [
+              inl before ↦ old.7 n before a
+            | inr last ↦ ap (λ m. (program l m).stage) last ∙ ap (λ q. q.stage) p ∙ live_ ] )
+    | inr way ↦
+        let not_this : Awaited l who x w → ⊥
+          = λ a.
+              let b : (v.parent ≡ who) × (v.stage ≢ Idle)
+                  × ((known.wanted.result ≡ 0) ⊎ (2147483648 ≤ known.wanted.result) ⊎ (v.number ≡ known.wanted.result))
+                = awaited-asks l who x w known.wanted.result known.element-programs.is known.wanted.is a in
+              elim way.not-then-parent-who.branch [
+                inl n ↦ n.if-parent-who.is b.0
+              | inr r ↦ elim r [
+                  inl n ↦
+                    elim n.matches!match-stage.branch [
+                      inl i ↦ b.1 i.matches!in-Idle.is
+                    | inr o ↦ absurd (grind_qf only (o.value-is, n.if-not-matches.is)) ]
+                | inr n ↦
+                    elim b.2 [
+                      inl z ↦ n.if-wanted-eq0.is z
+                    | inr r ↦ elim r [ inl m ↦ absurd (omega (m, n.if-wanted.is)) | inr m ↦ n.if-number-wanted.is m ] ] ] ] in
+        ( refl, refl, refl, refl, omega (known.w.is, known.loop-w-test.is)
+        , (λ yes_. old.5 (sym way.some-is ∙ yes_))
+        , (λ no n n< a.
+            elim (cases n n<) [
+              inl before ↦ old.6 (sym way.some-is ∙ no) n before a
+            | inr last ↦ not_this (subst (Awaited l who x) last a) ])
+        , λ n n< a.
+            elim (cases n n<) [
+              inl before ↦ old.7 n before a
+            | inr last ↦ absurd (not_this (subst (Awaited l who x) last a)) ] ) ]
+
+-- ## Whole turns
+
+pub programs-turn-react-requires {𝓁} : programs-turn-react-requires-goal {𝓁}
+programs-turn-react-requires known =
+    ( known.requires.sane.0, known.requires.sane.1
+    , healthy-who known.args.programs.old known.args.tables.old known.args.who known.requires.sound.0 known.requires.sane.1
+        known.element-programs.is )
+
+pub programs-turn-serve-requires-clause-sound {𝓁} : programs-turn-serve-requires-clause-sound-goal {𝓁}
+programs-turn-serve-requires-clause-sound known =
+    let h : _ = known.react.ensures.healthy in
+    let p : programs-Program = record known.borrow-react.new { frame = known.if-not-waits.program-frame } in
+    on known.args.who known.args.programs.old (set known.args.programs.old known.args.who p) known.args.tables.old known.args.user.old
+      known.borrow-react-3.new known.borrow-react-2.new known.requires.sane.1 known.requires.sound known.react.ensures.apart
+      (still-set known.args.programs.old known.args.who p known.element-programs.is
+        (λ _.
+          ( known.ranges-if-not-waits.program-frame-registers-length, h.0.1, h.0.2, h.0.3, h.0.4, h.0.5, h.0.6
+          , known.if-next.is, known.if-base.is ))
+        h.1.0)
+
+pub programs-turn-returns-clause-apart {𝓁} : programs-turn-returns-clause-apart-goal {𝓁}
+programs-turn-returns-clause-apart known =
+    let who : ℕ = known.args.who in
+    let ran : Apart who known.borrow-react-3.new known.borrow-react-2.new known.borrow-react-3.new known.if-not-waits.user
       = elim known.if-not-waits.branch [
           inl way ↦ rw way.user-is way.enter.ensures.apart
-        | inr way ↦ rw way.user-is (λ w _ _. same-refl known.args.tables.old known.args.user.old w) ] in
-    let after : Apart who known.borrow-serve-3.new known.borrow-serve-5.new known.match-outcome.tables known.borrow-serve-5.new
-      = elim known.match-outcome.branch [
-          inl way ↦ rw way.tables-is (λ w _ _. same-refl known.borrow-serve-3.new known.borrow-serve-5.new w)
-        | inr r ↦ elim r [
-            inl way ↦ rw way.tables-is (λ w _ _. same-refl known.borrow-serve-3.new known.borrow-serve-5.new w)
-          | inr r ↦ elim r [
-              inl way ↦ rw way.tables-is (λ w _ _. same-refl known.borrow-serve-3.new known.borrow-serve-5.new w)
-            | inr way ↦
-                rw way.tables-is
-                  (promise-apart known.borrow-serve-3.new way.borrow-discard.new known.borrow-serve-5.new who 0 262144
-                    way.discard.ensures.outside) ] ] ] in
+        | inr way ↦ rw way.user-is (λ w _ _. same-refl known.borrow-react-3.new known.borrow-react-2.new w) ] in
     rw (known.end-tables, known.end-user)
-      (apart-trans who known.args.tables.old known.args.user.old known.args.tables.old known.if-not-waits.user _ _ ran
-        (apart-trans who known.args.tables.old known.if-not-waits.user known.borrow-serve-3.new known.borrow-serve-5.new _ _
-          known.serve-outcome.ensures.apart after))
+      (others-after who known.args.programs.old (record known.borrow-react.new { frame = known.if-not-waits.program-frame })
+        known.args.tables.old known.args.user.old known.borrow-react-3.new known.if-not-waits.user _ _
+        (apart-trans who known.args.tables.old known.args.user.old known.borrow-react-3.new known.borrow-react-2.new _ _
+          known.react.ensures.apart ran)
+        known.serve.ensures.apart)
 
-pub programs-step-returns-clause-goes_on {𝓁} : programs-step-returns-clause-goes_on-goal {𝓁}
-programs-step-returns-clause-goes_on known going =
-    let p : program known.args.programs.new known.args.who
-          ≡ record { frame = known.borrow-serve.new; live = known.match-outcome.program-live; waits = known.match-outcome.program-waits
-                   ; joined = known.element-programs.value.joined; status = known.match-outcome.program-status }
-      = ap (λ l. program l known.args.who) known.end-programs
-        ∙ get_or-set_same known.args.programs.old known.args.who _ no_program
-            (at_bound known.args.programs.old known.args.who known.element-programs.is) in
-    ap (λ x. x.live) p
-    ∙ elim known.match-outcome.branch [
-        inl way ↦
-          way.program-live-is ∙ ap (λ x. x.live) (sym (prog-is known.args.programs.old known.args.who known.element-programs.is))
-          ∙ known.requires.sound.1
-      | inr r ↦ elim r [
-          inl way ↦ absurd (grind_qf only (going, way.over-is))
-        | inr r ↦ elim r [
-            inl way ↦ absurd (grind_qf only (going, way.over-is))
-          | inr way ↦ absurd (grind_qf only (going, way.over-is)) ] ] ]
+pub programs-serve-returns-then-call-eq231-clause-sound {𝓁} : programs-serve-returns-then-call-eq231-clause-sound-goal {𝓁}
+programs-serve-returns-then-call-eq231-clause-sound known =
+    rw known.end-tables
+      (on known.args.who known.args.programs.old known.args.programs.new known.args.tables.old known.args.user.old
+        known.borrow-change-then-call-eq231.new known.borrow-change-then-call-eq231-3.new known.requires.sane.1 known.requires.sound
+        known.change.ensures.apart known.change.ensures.still)
 
-pub programs-step-returns-clause-freed {𝓁} : programs-step-returns-clause-freed-goal {𝓁}
-programs-step-returns-clause-freed known gone v v< =
-    let p : program known.args.programs.new known.args.who
-          ≡ record { frame = known.borrow-serve.new; live = known.match-outcome.program-live; waits = known.match-outcome.program-waits
-                   ; joined = known.element-programs.value.joined; status = known.match-outcome.program-status }
-      = ap (λ l. program l known.args.who) known.end-programs
-        ∙ get_or-set_same known.args.programs.old known.args.who _ no_program
-            (at_bound known.args.programs.old known.args.who known.element-programs.is) in
-    let was : known.element-programs.value.live ≡ true
-      = ap (λ x. x.live) (sym (prog-is known.args.programs.old known.args.who known.element-programs.is)) ∙ known.requires.sound.1 in
-    let dead : known.match-outcome.program-live ≡ false = ap (λ x. x.live) (sym p) ∙ gone in
-    elim known.match-outcome.branch [
-      inl way ↦ absurd (grind_qf only (dead, way.program-live-is, was))
-    | inr r ↦ elim r [
-        inl way ↦ absurd (grind_qf only (dead, way.program-live-is, was))
-      | inr r ↦ elim r [
-          inl way ↦ absurd (grind_qf only (dead, way.program-live-is, was))
-        | inr way ↦
-            ap (λ t. rights (entry t known.args.who v)) (known.end-tables ∙ way.tables-is) ∙ (way.discard.ensures.inside v omega v<).1 ] ] ]
+pub programs-serve-returns-clause-sound {𝓁} : programs-serve-returns-clause-sound-goal {𝓁}
+programs-serve-returns-clause-sound known =
+    rw known.end-tables
+      (on known.args.who known.args.programs.old known.args.programs.new known.args.tables.old known.args.user.old
+        known.borrow-common-3.new known.borrow-common-5.new known.requires.sane.1 known.requires.sound known.common-answer.ensures.apart
+        (still-trans known.args.programs.old known.borrow-common-2.new known.args.programs.new known.common-answer.ensures.still
+          known.finish-2.ensures.still))
 
--- ## Nobody waits for ever
-
--- If a program is live, then some live program doesn't have to wait. So the pipes can't bring all of them to a stop.
-pub awake : (room : List ℕ) (programs : List programs-Program) (pipes : List pipes-Pipe) → Piped room pipes
-    → (w : ℕ) → w < 8 → (program programs w).live ≡ true
-    → ((v : ℕ) → v < 8 → (program programs v).live ≡ true → Blocked programs pipes v) → ⊥
-awake room programs pipes ok w w< live_ all = first w w< live_
-  where
-    -- A full pipe isn't empty.
-    full : (k : ℕ) → k < 8 → (pipe pipes k).end ≡ 65536 → (pipe pipes k).start ≡ (pipe pipes k).end → ⊥
-    full k k< e s = absurd (omega (e, (ok.2 k k<).2 s))
-    -- Whoever reads from a full pipe waits for the next reader, and the last one has none.
-    on : (fuel k : ℕ) → 7 ≤ k + fuel → k < 7 → (pipe pipes k).end ≡ 65536 → (program programs (k + 1)).live ≡ true → ⊥
-    on zero k f k< e l = absurd (omega (f, k<))
-    on (suc fuel) k f k< e l =
-        elim (all (k + 1) (omega k<) l) [
-          inl reads ↦
-            full k (omega k<) e
-              (subst (λ n. (pipe pipes n).start ≡ (pipe pipes n).end) (let one : k + 1 - 1 ≡ k = omega in one) reads.2)
-        | inr writes ↦ on fuel (k + 1) (omega f) writes.0 writes.2 writes.1 ]
-    first : (v : ℕ) → v < 8 → (program programs v).live ≡ true → ⊥
-    first zero v< l =
-        elim (all zero v< l) [
-          inl reads ↦ absurd (omega (reads.0))
-        | inr writes ↦ on 8 zero omega writes.0 writes.2 writes.1 ]
-    first (suc v) v< l =
-        elim (all (suc v) v< l) [
-          inl reads ↦
-            first v (omega v<) (subst (λ n. (program programs n).live ≡ true) (let one : suc v - 1 ≡ v = omega in one) reads.1)
-        | inr writes ↦ on 8 (suc v) omega writes.0 writes.2 writes.1 ]
+pub programs-step-returns-in-Ends-clause-apart {𝓁} : programs-step-returns-in-Ends-clause-apart-goal {𝓁}
+programs-step-returns-in-Ends-clause-apart known =
+    rw (known.end-tables, known.end-user)
+      (others-then known.args.who known.args.programs.old known.args.tables.old known.args.user.old known.borrow-turn-4.new
+        known.borrow-turn-6.new _ _ known.turn-outcome.ensures.apart known.end.ensures.apart)

@@ -1,11 +1,11 @@
 // Copyright 2026 The kernel-rattle Authors
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Loading a program: a static, position-independent ELF file, which goes to the start of its window.
+//! Loading a program: a static ELF file, for fixed addresses or for any.
 
 use crate::machine::Frame;
-use crate::memory::{number, put_word};
-use crate::paging::{deliver, promise, reach, BASE};
+use crate::memory::{number, put, put_word};
+use crate::paging::{deliver, promise, reach};
 
 ghost { from native.List use drop, take };
 
@@ -37,37 +37,57 @@ fn segment(image: &[u8], table: usize, k: usize) -> Segment
     }
 }
 
-/// Loads the file as program `who`. Its pages from `limit` on stay closed. Gives the address to start at, from the
-/// window's start.
+/// What the file's headers say, once `check` has seen that they make sense.
+#[derive(Clone, Copy)]
+pub struct Plan {
+    /// Where the program headers lie in the file, and how many there are.
+    pub table: usize,
+    pub count: usize,
+    /// What to add to each address: 0, or 4 MiB if the program can lie anywhere.
+    pub shift: usize,
+    /// The address to start at.
+    pub start: usize,
+    /// Where the program headers lie in memory, or 0.
+    pub headers: usize,
+    /// Where the last page ends that the file asks for.
+    pub end: usize,
+}
+
+/// The first page that a program can have: nothing lies at the lowest addresses, so that a null pointer leads nowhere.
+pub const LOWEST: usize = 16;
+
+/// Whether this is a static program for this processor, whose segments lie one after another below page `limit`, and each
+/// in the file. Gives where everything goes.
 #[total]
-pub fn load(image: &[u8], tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize, limit: usize) -> Option<u64>
-    requires {
-        specs.Sane pages tables.old owners.old user.old × (who < 8) × (limit ≤ 262144)
-        × ((v : ℕ) → v < 262144 → specs.entry tables.old who v ≡ 0)
-    }
-    ensures sane { specs.Sane pages tables.new owners.new user.new }
-    ensures apart { specs.Apart who tables.old user.old tables.new user.new }
-    ensures above { (v : ℕ) → limit ≤ v → v < 262144 → specs.entry tables.new who v ≡ 0 }
-    ensures loaded {
-        (e : ℕ) → result ≡ Some e
-        → specs.Loaded image.now tables.new user.new who × (e ≡ specs.number image.now 24 8) × (e < limit * 4096)
-    }
+pub fn check(image: &[u8], limit: usize) -> Option<Plan>
+    requires { (limit ≤ 262144) × (length image.now ≤ 4294967296) }
+    ensures { (p : _) → result ≡ Some p → specs.Planned image.now limit p }
 {
-    if image.len() < 64 || number(image, 0, 4) != 1179403647 || number(image, 4, 1) != 2 || number(image, 16, 4) != 4063235 {
+    // The tests below need room for a program that lies at 4 MiB.
+    if limit < 1024 {
         return None;
     }
+    if image.len() < 64 || number(image, 0, 4) != 1179403647 || number(image, 4, 1) != 2 || number(image, 18, 2) != 62 {
+        return None;
+    }
+    let kind = number(image, 16, 2);
+    if kind != 2 && kind != 3 {
+        return None;
+    }
+    let shift = if kind == 3 { 4194304 } else { 0 };
     let table = number(image, 32, 8);
     let count = number(image, 56, 2) as usize;
-    if number(image, 54, 2) != 56 || image.len() as u64 <= table || image.len() - (table as usize) < count * 56 || 65535 < count {
+    if number(image, 54, 2) != 56 || image.len() as u64 <= table || image.len() - (table as usize) < count * 56 {
         return None;
     }
     let table = table as usize;
-    let top = limit as u64 * 4096;
+    let top = limit * 4096 - shift;
     let start = number(image, 24, 8);
-    if top <= start {
+    if top as u64 <= start {
         return None;
     }
-    let mut floor = 0;
+    let mut floor = LOWEST;
+    let mut headers = 0;
     let mut k = 0;
     while k < count {
         let s = segment(image, table, k);
@@ -76,42 +96,153 @@ pub fn load(image: &[u8], tables: &mut [u64], owners: &mut [u64], user: &mut [u8
             return None;
         }
         if s.kind == 1 && s.size != 0 {
-            if top < s.address || top - s.address < s.size || s.size < s.kept || s.address < floor as u64 * 4096 {
+            if (top as u64) < s.address || top as u64 - s.address < s.size || s.size < s.kept
+                || s.address + (shift as u64) < floor as u64 * 4096 {
                 return None;
             }
             if image.len() as u64 <= s.offset || image.len() as u64 - s.offset < s.kept {
                 return None;
             }
-            let first = s.address as usize / 4096;
-            let last = (s.address as usize + s.size as usize + 4095) / 4096;
+            if s.offset <= table as u64 && (table + count * 56) as u64 <= s.offset + s.kept {
+                headers = shift + s.address as usize + (table - s.offset as usize);
+            }
+            floor = (shift + s.address as usize + s.size as usize + 4095) / 4096;
+        }
+        k += 1;
+    }
+    Some(Plan { table, count, shift, start: shift + start as usize, headers, end: floor * 4096 })
+}
+
+/// Loads the file as program `who`, which has no page yet. Gives whether there was memory enough.
+#[total]
+pub fn load(image: &[u8], plan: &Plan, tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize,
+    limit: usize) -> bool
+    requires {
+        specs.Sane pages tables.old owners.old user.old × (who < 16) × (limit ≤ 262144) × (length image.now ≤ 4294967296)
+        × specs.Planned image.now limit plan.now × ((v : ℕ) → v < 262144 → specs.entry tables.old who v ≡ 0)
+    }
+    ensures sane { specs.Sane pages tables.new owners.new user.new }
+    ensures apart { specs.Apart who tables.old user.old tables.new user.new }
+    ensures above { (v : ℕ) → plan.now.end ≤ v * 4096 → v < 262144 → specs.entry tables.new who v ≡ 0 }
+    ensures loaded { result ≡ true → specs.Loaded image.now tables.new user.new who plan.now }
+{
+    let mut k = 0;
+    while k < plan.count {
+        let s = segment(image, plan.table, k);
+        if s.kind == 1 && s.size != 0 {
+            let address = plan.shift + s.address as usize;
+            let first = address / 4096;
+            let last = (address + s.size as usize + 4095) / 4096;
             promise(tables, owners, user, pages, who, first, last - first, s.flags / 2 % 2 == 1, s.flags % 2 == 1);
             // The rest are zeros, as promised pages are.
             if s.kept != 0 {
-                match reach(tables, owners, user, pages, who, BASE + s.address, s.kept as usize, false) {
-                    None => return None,
+                match reach(tables, owners, user, pages, who, address as u64, s.kept as usize, false) {
+                    None => return false,
                     Some(at) => {
                         let bytes = &image[s.offset as usize..s.offset as usize + s.kept as usize];
                         deliver(tables, owners, user, pages, who, at, bytes);
                     }
                 }
             }
-            floor = last;
         }
         k += 1;
     }
-    Some(start)
+    true
 }
 
-/// How many pages of the window lie below the stack's. The one before the stack stays closed, so an overflow is an
-/// exception.
+/// How many pages lie below the stack's. The one before the stack stays closed, so an overflow is an exception.
 pub const LIMIT: usize = 260095;
+/// Where memory that a program asks for begins, unless its own image goes on there.
+pub const MIDDLE: usize = 81920;
 
-/// Promises the stack of program `who`, 8 MiB at the end of its window, and puts the arguments there as Linux does: their
-/// number, their addresses, and the texts. Gives where they begin.
+/// How many bytes the arguments and the environment have at most.
+pub const TEXTS: usize = 65536;
+/// And how many texts there are.
+pub const WORDS: usize = 2048;
+
+/// The arguments of a program, and then its environment. Each text ends with a zero.
+#[derive(Drop)]
+pub struct Words {
+    pub bytes: [u8; 65536],
+    pub length: usize,
+    /// Where each begins.
+    pub starts: [usize; 2048],
+    pub arguments: usize,
+    pub count: usize,
+}
+
+/// No texts.
 #[total]
-pub fn arrange(command: &[u8], tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize) -> Option<u64>
+pub fn wordless() -> Words
+    ensures { specs.Spoken result × (result.count ≡ 0) }
+{
+    Words { bytes: [0; 65536], length: 0, starts: [0; 2048], arguments: 0, count: 0 }
+}
+
+/// Puts another text at the end. Gives whether there was room.
+#[total]
+pub fn say(words: &mut Words, text: &[u8], argument: bool) -> bool
+    requires { specs.Spoken words.old }
+    ensures spoken { specs.Spoken words.new }
+    ensures does { specs.DoesSay words.old words.new text.now argument result }
+{
+    if words.count == WORDS || TEXTS - words.length <= text.len() {
+        return false;
+    }
+    put(&mut words.bytes, words.length, text);
+    words.bytes[words.length + text.len()] = 0;
+    words.starts[words.count] = words.length;
+    words.length += text.len() + 1;
+    words.count += 1;
+    if argument {
+        words.arguments = words.count;
+    }
+    true
+}
+
+/// The first part of what `arrange` puts on the stack, whose first byte will be at `base`: the words before the random bytes.
+#[total]
+fn list(words: &Words, plan: &Plan, base: usize, block: &mut [u8])
     requires {
-        specs.Sane pages tables.old owners.old user.old × (who < 8)
+        specs.Spoken words.now × (base ≤ 1073741824) × (length block.old ≡ 82432) × ((i : ℕ) → specs.at block.old i ≡ 0)
+    }
+    ensures { (length block.new ≡ 82432) × specs.Listed words.now base block.new }
+{
+    let middle = 8 * (words.count + 34);
+    put_word(block, 0, words.arguments as u64);
+    let mut i = 0;
+    let mut at = 8;
+    while i < words.count {
+        if i == words.arguments {
+            at += 8;
+        }
+        put_word(block, at, (base + middle + 16 + words.starts[i]) as u64);
+        at += 8;
+        i += 1;
+    }
+    if words.count == words.arguments {
+        at += 8;
+    }
+    at += 8;
+    let told = [
+        3, plan.headers as u64, 4, 56, 5, plan.count as u64, 6, 4096, 7, 0, 8, 0, 9, plan.start as u64, 11, 0, 12, 0, 13, 0, 14, 0, 17, 100, 23, 0,
+        25, (base + middle) as u64,
+    ];
+    let mut i = 0;
+    'told: while i < 28 {
+        put_word(block, at + i * 8, told[i]);
+        i += 1;
+    }
+}
+
+/// Promises the stack of program `who`, the last 8 MiB of its addresses, and puts there what Linux does: the number of the
+/// arguments, their addresses, those of the environment, what the program can want to know, and the texts. Gives where
+/// that begins.
+#[total]
+pub fn arrange(words: &Words, plan: &Plan, random: &[u8; 16], tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize,
+    who: usize) -> Option<u64>
+    requires {
+        specs.Sane pages tables.old owners.old user.old × (who < 16) × specs.Spoken words.now
         × ((v : ℕ) → 260095 ≤ v → v < 262144 → specs.entry tables.old who v ≡ 0)
     }
     ensures sane { specs.Sane pages tables.new owners.new user.new }
@@ -120,40 +251,23 @@ pub fn arrange(command: &[u8], tables: &mut [u64], owners: &mut [u64], user: &mu
         ((v : ℕ) → v < 260095 → specs.rights (specs.entry tables.new who v) ≡ specs.rights (specs.entry tables.old who v))
         × ((a : ℕ) → a < 1065349120 → specs.byte tables.new user.new who a ≡ specs.byte tables.old user.old who a)
     }
-    ensures { (s : ℕ) → result ≡ Some s → s < 1073741824 }
+    ensures arranged { (s : ℕ) → result ≡ Some s → specs.Arranged words.now tables.new user.new who s }
 {
-    if 4096 < command.len() {
-        return None;
-    }
     promise(tables, owners, user, pages, who, LIMIT + 1, 2048, true, false);
 
-    // The last six pages: a word for the number and for each text, and from 20464 on the texts, with a zero for each space.
-    let mut block = [0; 24576];
-    let mut count = 0;
-    let mut fresh = true;
-    let mut i = 0;
-    while i < command.len() {
-        if command[i] == 32 {
-            fresh = true;
-        } else {
-            block[20464 + i] = command[i];
-            if fresh {
-                put_word(&mut block, 8 + count * 8, BASE + 1073741824 - 24576 + 20464 + i as u64);
-                count += 1;
-                fresh = false;
-            }
-        }
-        i += 1;
-    }
-    put_word(&mut block, 0, count as u64);
-    // After the texts' addresses: a zero, no environment, and the size of a page.
-    put_word(&mut block, 24 + count * 8, 6);
-    put_word(&mut block, 32 + count * 8, 4096);
-    match reach(tables, owners, user, pages, who, BASE + 1073741824 - 24576, 24576, true) {
+    // First the words, then 16 random bytes, and then the texts.
+    let mut block = [0; 82432];
+    let middle = 8 * (words.count + 34);
+    let size = (middle + 16 + words.length + 15) / 16 * 16;
+    let base = 1073741824 - size;
+    list(words, plan, base, &mut block);
+    put(&mut block, middle, random);
+    put(&mut block, middle + 16, &words.bytes[..words.length]);
+    match reach(tables, owners, user, pages, who, base as u64, size, true) {
         None => None,
-        Some(at) => {
-            deliver(tables, owners, user, pages, who, at, &block);
-            Some(at as u64)
+        Some(to) => {
+            deliver(tables, owners, user, pages, who, to, &block[..size]);
+            Some(base as u64)
         }
     }
 }
@@ -161,9 +275,9 @@ pub fn arrange(command: &[u8], tables: &mut [u64], owners: &mut [u64], user: &mu
 /// The registers of a program that starts at `next` with its stack at `stack`.
 #[total]
 pub fn start(next: u64, stack: u64) -> Frame
-    ensures { result.next ≡ next }
+    ensures { (result.next ≡ next) × (result.base ≡ 0) }
 {
     let mut registers = [0; 16];
     registers[7] = stack;
-    Frame { registers, next, flags: 0, cause: 0, code: 0, address: 0 }
+    Frame { registers, next, flags: 0, cause: 0, code: 0, address: 0, base: 0 }
 }

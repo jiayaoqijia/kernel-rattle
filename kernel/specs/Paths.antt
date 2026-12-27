@@ -1,0 +1,57 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Names of files, and what a path means.
+
+from RattleGenerated.Prelude use Bool, List, [], cond, eqb, false, leb, length, take, true, ℕ, ◌&&◌, ◌++◌, ◌+◌, ◌<◌, ◌||◌, ◌≡◌, ◌≤◌, ◌∷◌
+from Rattle.kernel.specs.Bytes use at
+from Rattle.kernel.types use names-Name
+
+abbrev pub spelled : names-Name → List ℕ
+spelled n = take n.length n.bytes
+
+abbrev pub Sized : names-Name → Type 0
+Sized n = (length n.bytes ≡ 200) × (n.length ≤ 200)
+
+-- A capital letter's small one, and any other byte as it is.
+abbrev pub small : ℕ → ℕ
+small c = cond (leb 65 c && leb c 90) (c + 32) c
+
+-- The texts have the same length, and differ only in capitals.
+abbrev pub SameLetters : List ℕ → List ℕ → Type 0
+SameLetters a b = (length a ≡ length b) × ((i : ℕ) → i < length a → small (at a i) ≡ small (at b i))
+
+abbrev pub has : ℕ → List ℕ → Bool
+has c [] = false
+has c (d ∷ rest) = eqb d c || has c rest
+
+abbrev pub same_text : List ℕ → List ℕ → Bool
+same_text [] [] = true
+same_text [] (_ ∷ _) = false
+same_text (_ ∷ _) [] = false
+same_text (c ∷ a) (d ∷ b) = eqb c d && same_text a b
+
+-- A name up to its last slash: that of the folder. For the root, which is empty, it is the root.
+abbrev pub above : List ℕ → List ℕ
+above [] = []
+above (c ∷ rest) = cond (has 47 rest) (c ∷ above rest) []
+
+-- From a folder, one part of a path leads here: `.` and an empty part nowhere, `..` one up, and others down.
+abbrev pub enter : List ℕ → List ℕ → List ℕ
+enter folder part =
+    cond (same_text part [] || same_text part [ 46 ]) folder
+        (cond (same_text part [ 46, 46 ]) (above folder) (folder ++ (47 ∷ part)))
+
+-- The parts one after another. `part` is what was read of the next one.
+abbrev pub walk : List ℕ → List ℕ → List ℕ → List ℕ
+walk folder part [] = enter folder part
+walk folder part (c ∷ rest) = cond (eqb c 47) (walk (enter folder part) [] rest) (walk folder (part ++ [ c ]) rest)
+
+-- A path that begins with a slash begins at the root.
+abbrev pub resolved : List ℕ → List ℕ → List ℕ
+resolved base [] = base
+resolved base (c ∷ rest) = walk (cond (eqb c 47) [] base) [] (c ∷ rest)
+
+-- `name` lies in the folder, or in one within it.
+abbrev pub Within : List ℕ → List ℕ → Type 0
+Within name folder = (rest : List ℕ) × (name ≡ folder ++ (47 ∷ rest))

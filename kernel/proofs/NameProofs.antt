@@ -1,0 +1,335 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Names of files: the code that builds a name in place does what a path means.
+
+from RattleGenerated.Prelude use ThisTarget
+mod NameProofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Bool, List, [], drop, eqb, false, inl, inr, length, refl, take, true, ℕ, ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.List use get_elem?, get_elem?-eq-none, set
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use same_elements
+from native.List use
+    drop-append_of_le, drop-eq-get_or-cons, drop_of_length-le, get_or-append_right, get_or-drop, get_or-set-ne, get_or-set_same, length-append,
+    length-drop, length-set, length-take, length-take_of_le, take-append-drop, take-length, take-set_of_le, take-suc, take-take, take_left
+from Rattle.kernel.types use names-Name
+from Rattle.kernel.specs.Paths use has, same_text, walk
+from Rattle.kernel.specs use Sized, above, at, enter, resolved, spelled
+from Rattle.kernel.crate.proofs.Memory use at-is
+from Rattle.kernel.crate.needs use
+    names-finish-returns-clause-unnamed-2-goal,
+    names-parent-loop-i-preserved-goal,
+    names-parent-returns-then-name-eq47-goal,
+    names-resolve-loop-i-preserved-goal,
+    names-resolve-returns-goal,
+    names-same-returns-goal,
+    names-within-returns-goal
+
+-- ## Texts
+
+pub names-same-returns {𝓁} : names-same-returns-goal {𝓁}
+names-same-returns known =
+    let old : _ = known.loop-i.invariant in
+    let all : (j : ℕ) → get_elem? known.args.a.now j ≡ get_elem? known.args.b.now j
+      = λ j.
+          let cases : (j < known.loop-i.i) ⊎ (length known.args.a.now ≤ j)
+            = omega (known.loop-i-test.is, known.len-3.ensures.value) in
+          elim cases [
+            inl in_ ↦ old.2 j in_
+          | inr out ↦
+              get_elem?-eq-none known.args.a.now out
+              ∙ sym (get_elem?-eq-none known.args.b.now (omega (out, old.0))) ] in
+    (λ _. same_elements known.args.a.now known.args.b.now all, λ _. refl)
+
+nothing : (l : List ℕ) → length l ≡ 0 → l ≡ []
+nothing [] _ = refl
+nothing (_ ∷ _) z = absurd (omega z)
+
+one-byte : (l : List ℕ) (a : ℕ) → length l ≡ 1 → at l 0 ≡ a → l ≡ [ a ]
+one-byte [] a z _ = absurd (omega z)
+one-byte (x ∷ l) a z e = rw (e, nothing l (omega z)) refl
+
+two-bytes : (l : List ℕ) (a b : ℕ) → length l ≡ 2 → at l 0 ≡ a → at l 1 ≡ b → l ≡ [ a, b ]
+two-bytes [] a b z _ _ = absurd (omega z)
+two-bytes (x ∷ l) a b z e f = rw (e, one-byte l b (omega z) f) refl
+
+pub other_text : (a b : List ℕ) → a ≢ b → same_text a b ≡ false
+other_text [] [] ne = absurd (ne refl)
+other_text [] (_ ∷ _) _ = refl
+other_text (_ ∷ _) [] _ = refl
+other_text (c ∷ a) (d ∷ b) ne = go (eqb c d) refl (other_text a b)
+  where
+    go : (t : Bool) → eqb c d ≡ t → (a ≢ b → same_text a b ≡ false) → (eqb c d && same_text a b) ≡ false
+    go false e _ = rw e refl
+    go true e more =
+        let first : c ≡ d = grind (e) in
+        rw e (more (λ rest. ne (rw (first, rest) refl)))
+
+-- The first `m` of the first `n`.
+shorter : (l : List ℕ) (m n : ℕ) → m ≤ n → take m (take n l) ≡ take m l
+shorter l m n h = take-take m n l ∙ ap (λ k. take k l) (grind (h))
+
+-- ## The last slash
+
+above-none : (l : List ℕ) → has 47 l ≡ false → above l ≡ []
+above-none [] _ = refl
+above-none (c ∷ l) none = grind_qf (none)
+
+has-at : (l : List ℕ) (i : ℕ) → i < length l → at l i ≡ 47 → has 47 l ≡ true
+has-at [] i h _ = absurd (omega h)
+has-at (c ∷ l) zero _ e = rw e refl
+has-at (c ∷ l) (suc i) h e = grind_qf (has-at l i (omega h) e)
+
+above-last : (l : List ℕ) (i : ℕ) → i < length l → at l i ≡ 47 → has 47 (drop (suc i) l) ≡ false → above l ≡ take i l
+above-last [] i h _ _ = absurd (omega h)
+above-last (c ∷ l) zero _ _ none = rw none refl
+above-last (c ∷ l) (suc i) h e none =
+    rw (has-at l i (omega h) e) (ap (λ r. c ∷ r) (above-last l i (omega h) e none))
+
+no-slash : (l : List ℕ) (i : ℕ) → i < length l → at l i ≢ 47 → has 47 (drop (suc i) l) ≡ false → has 47 (drop i l) ≡ false
+no-slash l i h ne none = ap (has 47) (drop-eq-get_or-cons l i 0 h) ∙ go (at l i) ne
+  where
+    go : (x : ℕ) → x ≢ 47 → (eqb x 47 || has 47 (drop (suc i) l)) ≡ false
+    go x n = let no : eqb x 47 ≡ false = grind (n) in rw (no, none) refl
+
+pub names-parent-returns-then-name-eq47 {𝓁} : names-parent-returns-then-name-eq47-goal {𝓁}
+names-parent-returns-then-name-eq47 known =
+    let old : _ = known.loop-i.invariant in
+    let next : known.loop-i.i ≡ suc known.i.result = omega (known.i.is, known.loop-i-test.is) in
+    let low : known.i.result < length known.args.name.now = omega (next, old.0) in
+    ( omega low
+    , sym (above-last known.args.name.now known.i.result low
+            (at-is known.args.name.now known.i.result known.element-name.is ∙ known.if-name-eq47.is)
+            (ap (λ k. has 47 (drop k known.args.name.now)) (sym next) ∙ old.1)) )
+
+pub names-parent-loop-i-preserved {𝓁} : names-parent-loop-i-preserved-goal {𝓁}
+names-parent-loop-i-preserved known =
+    let old : _ = known.loop-i.invariant in
+    let next : known.loop-i.i ≡ suc known.i.result = omega (known.i.is, known.loop-i-test.is) in
+    let low : known.i.result < length known.args.name.now = omega (next, old.0) in
+    ( omega low
+    , no-slash known.args.name.now known.i.result low
+        (λ e. known.if-name-eq47.is (sym (at-is known.args.name.now known.i.result known.element-name.is) ∙ e))
+        (ap (λ k. has 47 (drop k known.args.name.now)) (sym next) ∙ old.1) )
+
+-- ## One part of a path
+
+enter-down : (folder part : List ℕ) → part ≢ [] → part ≢ [ 46 ] → part ≢ [ 46, 46 ] → enter folder part ≡ folder ++ (47 ∷ part)
+enter-down folder part a b c = rw (other_text part [] a, other_text part [ 46 ] b, other_text part [ 46, 46 ] c) refl
+
+-- A text is what comes before `i`, the byte there, and what comes after.
+split-at : (l : List ℕ) (i : ℕ) → i < length l → l ≡ take i l ++ (at l i ∷ drop (suc i) l)
+split-at l i h = sym (take-append-drop i l) ∙ ap (λ r. take i l ++ r) (drop-eq-get_or-cons l i 0 h)
+
+pub names-finish-returns-clause-unnamed-2 {𝓁} : names-finish-returns-clause-unnamed-2-goal {𝓁}
+names-finish-returns-clause-unnamed-2 known =
+    let b : List ℕ = known.args.bytes.now in
+    let s : ℕ = known.args.start in
+    let folder : List ℕ = take s b in
+    let part : List ℕ = drop (s + 1) b in
+    let n : known.n.result ≡ length b - s = omega (known.n.is, known.len.ensures.value) in
+    let long : length part ≡ length b - (s + 1) = length-drop (s + 1) b in
+    let first : at part 0 ≡ at b (s + 1) = get_or-drop (s + 1) b 0 0 ∙ ap (at b) omega in
+    let second : at part 1 ≡ at b (s + 2) = get_or-drop (s + 1) b 1 0 ∙ ap (at b) omega in
+    elim known.after-if-n-le1.branch [
+      inl way ↦
+        ap (λ k. take k b) way.value-is
+        ∙ elim way.after-if-n-le1-2.branch [
+            inl w ↦ sym (ap (enter folder) (nothing part (omega (long, n, w.if-n-le1.is))))
+          | inr w ↦ sym (ap (enter folder) (one-byte part 46 (omega (long, n, w.if-n-eq2.is))
+                      (first ∙ at-is b (s + 1) w.element-bytes.is ∙ w.if-bytes-eq46.is))) ]
+    | inr way ↦
+        ap (λ k. take k b) way.value-is
+        ∙ elim way.after-if-n-eq3.branch [
+            inl w ↦
+              let dots : part ≡ [ 46, 46 ]
+                = two-bytes part 46 46 (omega (long, n, w.if-n-eq3.is))
+                    (first ∙ at-is b (s + 1) w.element-bytes.is ∙ w.if-bytes-eq46-then-n-eq3.is)
+                    (second ∙ at-is b (s + 2) w.element-bytes-2.is ∙ w.if-bytes-eq46-then-bytes-eq46.is) in
+              let front : w.index.result.now ≡ folder = w.index.ensures.value in
+              let up : (w.parent.result ≤ length folder) × (take w.parent.result folder ≡ above folder)
+                = subst (λ l. (w.parent.result ≤ length l) × (take w.parent.result l ≡ above l)) front w.parent.ensures.value in
+              ap (λ k. take k b) w.value-is
+              ∙ sym (shorter b w.parent.result s (omega (up.0, length-take_of_le s b known.requires.0)))
+              ∙ up.1 ∙ sym (ap (enter folder) dots)
+          | inr w ↦
+              let next : suc s ≡ s + 1 = omega in
+              let inside : s < length b = omega (n, way.if-n-le1.is) in
+              ap (λ k. take k b) (w.value-is ∙ w.len-else-n-eq3.ensures.value) ∙ take-length b
+              ∙ split-at b s inside
+              ∙ ap (λ x. folder ++ (x ∷ drop (suc s) b)) (known.requires.1 inside)
+              ∙ ap (λ k. folder ++ (47 ∷ drop k b)) next
+              ∙ sym (enter-down folder part
+                  (λ e. absurd (omega (ap length e, long, n, way.if-n-le1.is)))
+                  (λ e. elim way.not-then-n-eq2.branch [
+                      inl v ↦ v.if-n-eq2.is (omega (ap length e, long, n, way.if-n-le1.is))
+                    | inr v ↦ v.if-bytes-eq46.is (sym (at-is b (s + 1) v.element-bytes.is) ∙ sym first ∙ ap (λ l. at l 0) e) ])
+                  (λ e. elim w.not-then-n-eq3.branch [
+                      inl v ↦ v.if-n-eq3.is (omega (ap length e, long, n, way.if-n-le1.is))
+                    | inr (inl v) ↦
+                        v.if-bytes-eq46-then-n-eq3.is (sym (at-is b (s + 1) v.element-bytes.is) ∙ sym first ∙ ap (λ l. at l 0) e)
+                    | inr (inr v) ↦
+                        v.if-bytes-eq46-then-bytes-eq46.is
+                          (sym (at-is b (s + 2) v.element-bytes-2.is) ∙ sym second ∙ ap (λ l. at l 1) e) ])) ] ]
+
+-- ## The whole path
+
+-- After a part, `r` bytes are the name of the folder that it leads to.
+entered : (l : List ℕ) (s n r : ℕ) → s ≤ n → r ≤ n → take r (take n l) ≡ enter (take s (take n l)) (drop (s + 1) (take n l))
+    → take r l ≡ enter (take s l) (drop (suc s) (take n l))
+entered l s n r sn rn e =
+    let next : s + 1 ≡ suc s = omega in
+    sym (shorter l r n rn) ∙ e
+    ∙ ap (λ f. enter f (drop (s + 1) (take n l))) (shorter l s n sn)
+    ∙ ap (λ k. enter (take s l) (drop k (take n l))) next
+
+none-yet : (l : List ℕ) (r : ℕ) → drop (suc r) (take r l) ≡ []
+none-yet l r = drop_of_length-le (take r l) {i = suc r} (grind (length-take r l))
+
+-- A slash ends a part.
+walk-slash : (l path : List ℕ) (s n i r : ℕ) → i < length path → at path i ≡ 47 → take r l ≡ enter (take s l) (drop (suc s) (take n l))
+    → walk (take r l) (drop (suc r) (take r l)) (drop (suc i) path) ≡ walk (take s l) (drop (suc s) (take n l)) (drop i path)
+walk-slash l path s n i r i< slash e =
+    ap (λ p. walk (take r l) p (drop (suc i) path)) (none-yet l r)
+    ∙ ap (λ f. walk f [] (drop (suc i) path)) e
+    ∙ sym (ap (walk (take s l) (drop (suc s) (take n l)))
+        (drop-eq-get_or-cons path i 0 i< ∙ ap (λ c. c ∷ drop (suc i) path) slash))
+
+walk-letter : (folder part path : List ℕ) (i : ℕ) → i < length path → at path i ≢ 47
+    → walk folder (part ++ [ at path i ]) (drop (suc i) path) ≡ walk folder part (drop i path)
+walk-letter folder part path i i< ne =
+    let no : eqb (at path i) 47 ≡ false = grind (ne) in
+    sym (ap (walk folder part) (drop-eq-get_or-cons path i 0 i<) ∙ rw no refl)
+
+-- A byte more at the end.
+longer : (l : List ℕ) (n c : ℕ) → n < length l → take (suc n) (set l n c) ≡ take n l ++ [ c ]
+longer l n c h =
+    take-suc (set l n c) n 0 (omega (h, length-set l n c))
+    ∙ ap (λ t. t ++ [ at (set l n c) n ]) (take-set_of_le n l n c omega)
+    ∙ ap (λ x. take n l ++ [ x ]) (get_or-set_same l n c 0 h)
+
+longer-part : (l : List ℕ) (s n c : ℕ) → s < n → n < length l
+    → drop (suc s) (take (suc n) (set l n c)) ≡ drop (suc s) (take n l) ++ [ c ]
+longer-part l s n c sn h =
+    ap (drop (suc s)) (longer l n c h)
+    ∙ drop-append_of_le (suc s) (take n l) [ c ] (omega (sn, h, length-take_of_le n l (omega h)))
+
+pub names-resolve-loop-i-preserved {𝓁} : names-resolve-loop-i-preserved-goal {𝓁}
+names-resolve-loop-i-preserved known =
+    let o : _ = known.loop-i.invariant in
+    let l : List ℕ = known.loop-i.bytes in
+    let s : ℕ = known.loop-i.start in
+    let n : ℕ = known.loop-i.n in
+    let i : ℕ = known.loop-i.i in
+    let path : List ℕ = known.args.path.now in
+    let i< : i < length path = omega (known.loop-i-test.is, known.len-2.ensures.value) in
+    let byte : at path i ≡ known.element-path.value = at-is path i known.element-path.is in
+    let next : known.i.result ≡ suc i = omega (known.i.is) in
+    elim known.if-path-eq47-2.branch [
+      inl way ↦
+        let r : ℕ = way.finish-start.result in
+        let front : way.index.result.now ≡ take n l = way.index.ensures.value in
+        let done : (r ≤ length (take n l)) × (take r (take n l) ≡ enter (take s (take n l)) (drop (s + 1) (take n l)))
+          = subst (λ t. (r ≤ length t) × (take r t ≡ enter (take s t) (drop (s + 1) t))) front
+              (way.finish-start.ensures.short, way.finish-start.ensures.unnamed-2) in
+        let few : r ≤ n = omega (done.0, length-take_of_le n l (omega (o.0, o.2))) in
+        rw (way.bytes-is, way.start-is, way.n-is, next)
+          ( o.0, omega, omega (few, o.2), (λ never. absurd (omega never)), i<
+          , walk-slash l path s n i r i< (byte ∙ way.if-path-eq47-2.is) (entered l s n r o.1 few done.1) ∙ o.5 )
+    | inr way ↦
+        let m : ℕ = way.if-n-start.n in
+        let k : List ℕ = way.if-n-start.bytes in
+        let c : ℕ = known.element-path.value in
+        -- The slash is there now.
+        let mid : (length k ≡ 200) × (s < m) × (m ≤ 200) × (at k s ≡ 47) × (take s k ≡ take s l)
+              × (drop (suc s) (take m k) ≡ drop (suc s) (take n l))
+          = elim way.if-n-start.branch [
+              inl w ↦
+                let here : n ≡ s = w.if-n-start.is in
+                let more : m ≡ suc s = omega (w.n-is, w.n.is, here) in
+                let new : k ≡ set l s 47 = w.bytes-is ∙ ap (λ j. set l j 47) here in
+                ( ap length new ∙ length-set l s 47 ∙ o.0, omega more, omega (more, here, o.2, w.if-n-eq200.is)
+                , ap (λ x. at x s) new ∙ get_or-set_same l s 47 0 (omega (here, o.0, o.2, w.if-n-eq200.is))
+                , ap (take s) new ∙ take-set_of_le s l s 47 omega
+                , drop_of_length-le (take m k) {i = suc s} (grind (length-take m k, more))
+                  ∙ sym (ap (λ j. drop (suc s) (take j l)) here ∙ none-yet l s) )
+            | inr w ↦
+                let far : s < n = omega (o.1, w.if-n-start.is) in
+                rw (w.bytes-is, w.n-is) (o.0, far, o.2, o.3 far, refl, refl) ] in
+        let room : m < length k = omega (mid.0, mid.2, way.if-n-eq200-else-path-eq47.is) in
+        let last : way.n.result ≡ suc m = omega (way.n.is) in
+        rw (way.bytes-is, way.start-is, way.n-is, last, next)
+          ( length-set k m c ∙ mid.0, omega (mid.1), omega (room, mid.0)
+          , (λ _. get_or-set-ne k m s c 0 (λ e. absurd (omega (e, mid.1))) ∙ mid.3), i<
+          , ap (λ f. walk f (drop (suc s) (take (suc m) (set k m c))) (drop (suc i) path))
+              (take-set_of_le s k m c (omega (mid.1)) ∙ mid.4)
+            ∙ ap (λ p. walk (take s l) p (drop (suc i) path))
+                (longer-part k s m c mid.1 room ∙ ap (λ p. p ++ [ c ]) mid.5
+                 ∙ ap (λ x. drop (suc s) (take n l) ++ [ x ]) (sym byte))
+            ∙ walk-letter (take s l) (drop (suc s) (take n l)) path i i< (λ e. way.if-path-eq47-2.is (sym byte ∙ e))
+            ∙ o.5 ) ]
+
+pub names-resolve-returns {𝓁} : names-resolve-returns-goal {𝓁}
+names-resolve-returns known m is =
+    let o : _ = known.loop-i.invariant in
+    let l : List ℕ = known.loop-i.bytes in
+    let s : ℕ = known.loop-i.start in
+    let n : ℕ = known.loop-i.n in
+    let r : ℕ = known.finish-length.result in
+    let path : List ℕ = known.args.path.now in
+    let front : known.index-2.result.now ≡ take n l = known.index-2.ensures.value in
+    let done : (r ≤ length (take n l)) × (take r (take n l) ≡ enter (take s (take n l)) (drop (s + 1) (take n l)))
+      = subst (λ t. (r ≤ length t) × (take r t ≡ enter (take s t) (drop (s + 1) t))) front
+          (known.finish-length.ensures.short, known.finish-length.ensures.unnamed-2) in
+    let few : r ≤ n = omega (done.0, length-take_of_le n l (omega (o.0, o.2))) in
+    let over : drop known.loop-i.i path ≡ []
+      = drop_of_length-le path (omega (known.loop-i-test.is, known.len-2.ensures.value)) in
+    let made : names-Name = record { bytes = l; length = r } in
+    let same : m ≡ made = grind_qf only (is) in
+    subst (λ x. Sized x × (spelled x ≡ resolved (spelled known.args.base.now) path)) (sym same)
+      ( (o.0, omega (few, o.2))
+      , entered l s n r o.1 few done.1 ∙ sym (ap (walk (take s l) (drop (suc s) (take n l))) over) ∙ o.5 )
+
+-- ## Folders that hold others
+
+pub names-within-returns {𝓁} : names-within-returns-goal {𝓁}
+names-within-returns known =
+    let name : List ℕ = known.args.name.now in
+    let folder : List ℕ = known.args.folder.now in
+    let k : ℕ = length folder in
+    ( (λ yes.
+        elim known.after-if-len-len.branch [
+          inl w ↦
+            let low : k < length name = omega (w.if-len-len.is, known.len.ensures.value, known.len-2.ensures.value) in
+            let front : take k name ≡ folder
+              = ap (λ j. take j name) (sym w.len-then-name-eq47.ensures.value) ∙ sym w.index.ensures.value
+                ∙ w.same.ensures.value.0 w.if-same.is in
+            let slash : at name k ≡ 47
+              = ap (at name) (sym w.len-then-len-len.ensures.value) ∙ at-is name w.len-then-len-len.result w.element-name.is
+                ∙ w.if-name-eq47.is in
+            ( drop (suc k) name
+            , split-at name k low ∙ ap (λ x. take k name ++ (x ∷ drop (suc k) name)) slash
+              ∙ ap (λ f. f ++ (47 ∷ drop (suc k) name)) front )
+        | inr w ↦ absurd (cc (yes, w.value-is)) ])
+    , λ lies.
+        let rest : List ℕ = lies.0 in
+        let e : name ≡ folder ++ (47 ∷ rest) = lies.1 in
+        let long : length name ≡ k + suc (length rest) = ap length e ∙ length-append folder (47 ∷ rest) in
+        let zero_ : k - k ≡ 0 = omega in
+        let slash : at name k ≡ 47
+          = ap (λ x. at x k) e ∙ get_or-append_right folder (47 ∷ rest) 0 k omega ∙ ap (at (47 ∷ rest)) zero_ in
+        let front : take k name ≡ folder = ap (take k) e ∙ take_left folder (47 ∷ rest) in
+        elim known.after-if-len-len.branch [
+          inl w ↦ w.value-is
+        | inr w ↦ elim w.not-then-len-len.branch [
+            inl v ↦ absurd (omega (v.if-len-len.is, long, known.len.ensures.value, known.len-2.ensures.value))
+          | inr (inl v) ↦
+              absurd (v.if-name-eq47.is
+                (sym (at-is name v.len-then-len-len.result v.element-name.is) ∙ ap (at name) v.len-then-len-len.ensures.value ∙ slash))
+          | inr (inr v) ↦
+              absurd (cc
+                ( v.if-same.is
+                , v.same.ensures.value.1
+                    (v.index.ensures.value ∙ ap (λ j. take j name) v.len-then-name-eq47.ensures.value ∙ front) )) ] ] )

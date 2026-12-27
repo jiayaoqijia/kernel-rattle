@@ -3,7 +3,8 @@
 
 //! What the kernel tells the host: why a program died, and the files that the programs made.
 
-use crate::files::Files;
+use crate::files::{Files, MOST};
+use crate::volume::on_disk;
 use crate::machine::{machine_console, machine_off, machine_output, Frame};
 use crate::memory::put;
 
@@ -31,10 +32,10 @@ fn hexadecimal(value: u64) {
     machine_console(&text, true);
 }
 
-/// Says which exception ended a program. Gives the status that a shell shows for Linux's signal.
+/// Says which exception ended a program. Gives the number of Linux's signal.
 #[total]
 pub fn exception(frame: &Frame) -> u64
-    ensures { result < 256 }
+    ensures { result < 128 }
 {
     machine_console(b"kernel: a program caused exception ", true);
     hexadecimal(frame.cause);
@@ -46,10 +47,10 @@ pub fn exception(frame: &Frame) -> u64
     }
     machine_console(b"\n", true);
     match frame.cause {
-        0 | 16 | 19 => 136,
-        3 => 133,
-        6 => 132,
-        _ => 139,
+        0 | 16 | 19 => 8,
+        3 => 5,
+        6 => 4,
+        _ => 11,
     }
 }
 
@@ -67,42 +68,64 @@ fn octal(header: &mut [u8; 512], at: usize, digits: usize, value: usize)
     }
 }
 
-/// Gives the host each file that the programs made, as a tar archive. Those of the disk are there already if `kept` says so.
-pub fn files(files: &Files, store: &[u8], kept: bool)
-    requires {
-        (files.now.count ≤ 32) × (length files.now.files ≡ 32) × (length store.now ≤ 4294967296)
-        × ((i : ℕ) → i < files.now.count → (specs.file files.now i).stored ≡ true
-           → (specs.file files.now i).at + (specs.file files.now i).length ≤ length store.now)
+/// Gives the host a header of a tar archive.
+fn header(name: &[u8], kind: u8, mode: usize, size: usize)
+    requires { length name.now ≤ 100 }
+{
+    let mut header = [0; 512];
+    put(&mut header, 0, name);
+    octal(&mut header, 100, 7, mode);
+    octal(&mut header, 108, 7, 0);
+    octal(&mut header, 116, 7, 0);
+    octal(&mut header, 124, 11, size);
+    octal(&mut header, 136, 11, 0);
+    put(&mut header, 148, b"        ");
+    header[156] = kind;
+    put(&mut header, 257, b"ustar\x0000");
+    let mut sum = 0;
+    let mut j = 0;
+    while j < 512 {
+        sum += header[j] as usize;
+        j += 1;
     }
+    octal(&mut header, 148, 6, sum);
+    header[154] = 0;
+    machine_output(&header);
+}
+
+/// Gives the host some bytes, and zeros up to a multiple of 512.
+fn blocks(bytes: &[u8]) {
+    machine_output(bytes);
+    let rest = (512 - bytes.len() % 512) % 512;
+    machine_output(&[0; 512][..rest]);
+}
+
+/// Gives the host each file and folder that the programs made or changed, as a tar archive. What lies under `/disk/` is on
+/// the disk already if `kept` says so.
+pub fn files(files: &Files, store: &[u8], archive: &[u8], kept: bool)
+    requires { specs.Ready store.now archive.now files.now }
 {
     let mut i = 0;
-    while i < files.count {
+    while i < MOST {
         let file = files.files[i];
-        if file.stored && !(kept && file.name[..6] == b"/disk/"[..]) {
-            let mut header = [0; 512];
-            put(&mut header, 0, &file.name);
-            octal(&mut header, 100, 7, 420);
-            octal(&mut header, 108, 7, 0);
-            octal(&mut header, 116, 7, 0);
-            octal(&mut header, 124, 11, file.length);
-            octal(&mut header, 136, 11, 0);
-            put(&mut header, 148, b"        0");
-            put(&mut header, 257, b"ustar\x0000");
-            let mut sum = 0;
-            let mut j = 0;
-            while j < 512 {
-                sum += header[j] as usize;
-                j += 1;
+        let name = &file.name.bytes[..file.name.length];
+        if file.used && file.made && !(kept && on_disk(name)) {
+            // A long name goes before its header, as a file of its own.
+            if 100 < name.len() {
+                header(b"././@LongLink", 76, 0, name.len() + 1);
+                let mut long = [0; 201];
+                put(&mut long, 0, name);
+                blocks(&long[..name.len() + 1]);
             }
-            octal(&mut header, 148, 6, sum);
-            header[154] = 0;
-            machine_output(&header);
-            machine_output(&store[file.at..file.at + file.length]);
-            let rest = (512 - file.length % 512) % 512;
-            machine_output(&[0; 512][..rest]);
+            let short = if 100 < name.len() { &name[..100] } else { name };
+            if file.folder {
+                header(short, 53, file.mode, 0);
+            } else {
+                header(short, 48, file.mode, file.length);
+                blocks(if file.stored { &store[file.at..file.at + file.length] } else { &archive[file.at..file.at + file.length] });
+            }
         }
         i += 1;
     }
-    machine_output(&[0; 512]);
-    machine_output(&[0; 512]);
+    blocks(&[0; 1024]);
 }

@@ -1,0 +1,13 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The terminal: what was typed and not read yet.
+
+from RattleGenerated.Prelude use List, length, take, ℕ, ◌≡◌, ◌≤◌
+from Rattle.kernel.types use terminal-Terminal
+
+abbrev pub typed : terminal-Terminal → List ℕ
+typed t = take t.length t.bytes
+
+abbrev pub Steady : terminal-Terminal → Type 0
+Steady t = (length t.bytes ≡ 4096) × (length t.settings ≡ 36) × (t.ready ≤ t.length) × (t.length ≤ 4096)

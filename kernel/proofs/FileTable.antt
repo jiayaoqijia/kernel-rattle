@@ -1,0 +1,501 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Facts about the table of files, what is open and the descriptors, with no word about code. First: what the table says after
+-- one file, one open thing or one descriptor is replaced. Then: what files hold after bytes are put in the store.
+
+from RattleGenerated.Prelude use ThisTarget
+mod FileTable ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Bool, List, Some, [], cond, drop, false, inl, inr, length, refl, take, true, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, replicate, set
+from std.List use append-nil
+from std.Path use ap, subst, sym, ◌∙◌
+from native.List use
+    drop-take, ext_get_or, get_or-append, get_or-append_right, get_or-drop, get_or-replicate, get_or-set-ne, get_or-set_same, get_or-take, take-append, take-append-drop, take-replicate, take-take,
+    length-append, length-drop, length-replicate, length-set, length-take, length-take_of_le, take_left, take_of_length-le
+from Rattle.kernel.types use files-File, files-Files, files-Open, files-Slot, names-Name
+from Rattle.kernel.types use File as KindFile
+from Rattle.kernel.specs use
+    Busy, ClearOf, Created, FromArchive, Held, Kept, Names, OnlyFolders, Shared, Sized, at, contents, file, named, opening, patch, slot, header_name, octal, spelled
+from Rattle.kernel.specs.Files use Alike, Fitting, extend, no_file, no_open, no_slot
+from Rattle.kernel.crate.proofs.Memory use patch-after, patch-before, patch-inside, patch-length, patch-outside
+
+no : true ≡ false → ⊥
+no e = grind_qf only (e)
+
+pub clash : {b : Bool} → b ≡ true → b ≡ false → ⊥
+clash t f = no (sym t ∙ f)
+
+pub not-true : {b : Bool} → (b ≡ true → ⊥) → b ≡ false
+not-true {b = true} never = absurd (never refl)
+not-true {b = false} _ = refl
+
+pub same-or-not : (i j : ℕ) → (i ≡ j) ⊎ (i ≢ j)
+same-or-not i j =
+    let three : (i ≡ j) ⊎ (i < j) ⊎ (j < i) = omega in
+    elim three [ inl e ↦ inl e | inr n ↦ inr (λ e. elim n [ inl l ↦ absurd (omega (l, e)) | inr g ↦ absurd (omega (g, e)) ]) ]
+
+pub item-is : {A : Type 0} (l : List A) (d : A) (i : ℕ) {v : A} → get_elem? l i ≡ Some v → get_or l i d ≡ v
+item-is l d i {v} is = grind (get_elem?-eq-get_or l d {n = i}, at_bound l i is, is)
+
+-- What the code read is the file, the open thing or the descriptor of that number.
+pub file-is : (f : files-Files) (i : ℕ) {v : files-File} → get_elem? f.files i ≡ Some v → file f i ≡ v
+file-is f i is = item-is f.files no_file i is
+
+pub opening-is : (f : files-Files) (o : ℕ) {v : files-Open} → get_elem? f.opens o ≡ Some v → opening f o ≡ v
+opening-is f o is = item-is f.opens no_open o is
+
+pub slot-is : (f : files-Files) (d : ℕ) {v : files-Slot} → get_elem? f.slots d ≡ Some v → slot f d ≡ v
+slot-is f d is = item-is f.slots no_slot d is
+
+-- ## One entry is replaced
+
+abbrev pub with_file : files-Files → ℕ → files-File → files-Files
+with_file f i v = record f { files = set f.files i v }
+
+abbrev pub with_opening : files-Files → ℕ → files-Open → files-Files
+with_opening f o v = record f { opens = set f.opens o v }
+
+abbrev pub with_slot : files-Files → ℕ → files-Slot → files-Files
+with_slot f d v = record f { slots = set f.slots d v }
+
+pub file-new : (f : files-Files) (i : ℕ) (v : files-File) → i < length f.files → file (with_file f i v) i ≡ v
+file-new f i v h = get_or-set_same f.files i v no_file h
+
+pub file-old : (f : files-Files) (i : ℕ) (v : files-File) (j : ℕ) → j ≢ i → file (with_file f i v) j ≡ file f j
+file-old f i v j h = get_or-set-ne f.files i j v no_file (λ e. h (sym e))
+
+pub opening-new : (f : files-Files) (o : ℕ) (v : files-Open) → o < length f.opens → opening (with_opening f o v) o ≡ v
+opening-new f o v h = get_or-set_same f.opens o v no_open h
+
+pub opening-old : (f : files-Files) (o : ℕ) (v : files-Open) (p : ℕ) → p ≢ o → opening (with_opening f o v) p ≡ opening f p
+opening-old f o v p h = get_or-set-ne f.opens o p v no_open (λ e. h (sym e))
+
+pub slot-new : (f : files-Files) (d : ℕ) (v : files-Slot) → d < length f.slots → slot (with_slot f d v) d ≡ v
+slot-new f d v h = get_or-set_same f.slots d v no_slot h
+
+pub slot-old : (f : files-Files) (d : ℕ) (v : files-Slot) (e : ℕ) → e ≢ d → slot (with_slot f d v) e ≡ slot f e
+slot-old f d v e h = get_or-set-ne f.slots d e v no_slot (λ q. h (sym q))
+
+pub named-new : (f : files-Files) (i : ℕ) (v : files-File) → i < length f.files → named (with_file f i v) i ≡ spelled v.name
+named-new f i v h = ap (λ g. spelled g.name) (file-new f i v h)
+
+pub named-old : (f : files-Files) (i : ℕ) (v : files-File) (j : ℕ) → j ≢ i → named (with_file f i v) j ≡ named f j
+named-old f i v j h = ap (λ g. spelled g.name) (file-old f i v j h)
+
+-- What a file with this entry holds.
+abbrev pub holding : List ℕ → List ℕ → files-File → List ℕ
+holding archive store v = take v.length (drop v.at (cond v.stored store archive))
+
+pub contents-is : (archive store : List ℕ) (f : files-Files) (i : ℕ) {v : files-File} → file f i ≡ v
+    → contents archive store f i ≡ holding archive store v
+contents-is archive store f i is = ap (holding archive store) is
+
+pub contents-new : (archive store : List ℕ) (f : files-Files) (i : ℕ) (v : files-File) → i < length f.files
+    → contents archive store (with_file f i v) i ≡ holding archive store v
+contents-new archive store f i v h = ap (holding archive store) (file-new f i v h)
+
+pub contents-old : (archive store : List ℕ) (f : files-Files) (i : ℕ) (v : files-File) (j : ℕ) → j ≢ i
+    → contents archive store (with_file f i v) j ≡ contents archive store f j
+contents-old archive store f i v j h = ap (holding archive store) (file-old f i v j h)
+
+-- ## The table stays in order
+
+-- File `i` may have the entry `v`: it lies where a file may, and not in another's room.
+abbrev pub Placed : ℕ → ℕ → files-Files → ℕ → files-File → Type 0
+Placed archive store f i v =
+    Fitting archive store v
+    × (v.stored ≡ true → (j : ℕ) → j < 512 → j ≢ i → (file f j).stored ≡ true
+       → (v.at + v.space ≤ (file f j).at) ⊎ ((file f j).at + (file f j).space ≤ v.at))
+
+pub kept-file : (archive store : ℕ) (f : files-Files) (i : ℕ) (v : files-File) → Kept archive store f → i < 512
+    → Placed archive store f i v → Kept archive store (with_file f i v)
+kept-file archive store f i v k i< p =
+    ( length-set f.files i v ∙ k.0, k.1, k.2
+    , (λ j j<. elim (same-or-not j i) [
+        inl e ↦ subst (Fitting archive store) (sym (it j e)) p.0
+      | inr n ↦ subst (Fitting archive store) (sym (file-old f i v j n)) (k.3 j j<) ])
+    , (λ a b a< b< ne sa sb. elim (same-or-not a i) [
+        inl ea ↦ elim (same-or-not b i) [
+          inl eb ↦ absurd (ne (ea ∙ sym eb))
+        | inr nb ↦
+            rw (it a ea, file-old f i v b nb)
+              (p.1 (sym (ap (λ g. g.stored) (it a ea)) ∙ sa) b b< nb (sym (ap (λ g. g.stored) (file-old f i v b nb)) ∙ sb)) ]
+      | inr na ↦ elim (same-or-not b i) [
+          inl eb ↦
+            rw (file-old f i v a na, it b eb)
+              (swap (p.1 (sym (ap (λ g. g.stored) (it b eb)) ∙ sb) a a< na (sym (ap (λ g. g.stored) (file-old f i v a na)) ∙ sa)))
+        | inr nb₂ ↦
+            rw (file-old f i v a na, file-old f i v b nb₂)
+              (k.4 a b a< b< ne (sym (ap (λ g. g.stored) (file-old f i v a na)) ∙ sa)
+                (sym (ap (λ g. g.stored) (file-old f i v b nb₂)) ∙ sb)) ] ])
+    , k.5, k.6 )
+  where
+    it : (j : ℕ) → j ≡ i → file (with_file f i v) j ≡ v
+    it j e = ap (λ n. file (with_file f i v) n) e ∙ file-new f i v (omega (k.0, i<))
+    swap : {A B : Type 0} → A ⊎ B → B ⊎ A
+    swap (inl a) = inr a
+    swap (inr b) = inl b
+
+-- A file in the archive's bounds, not in the store, is always in place.
+pub placed-archive : (archive store : ℕ) (f : files-Files) (i : ℕ) (v : files-File) → Sized v.name → v.stored ≡ false
+    → v.at + v.length ≤ archive → Placed archive store f i v
+placed-archive archive store f i v s a h = ((s, λ _. h, λ t. absurd (clash t a)), λ t. absurd (clash t a))
+
+-- A file stays in place with another name or another length that its place has.
+pub placed-again : (archive store : ℕ) (f : files-Files) (i : ℕ) (v : files-File) → Kept archive store f → i < 512
+    → Sized v.name → v.stored ≡ (file f i).stored → v.at ≡ (file f i).at → v.space ≡ (file f i).space
+    → (v.stored ≡ false → v.at + v.length ≤ archive) → (v.stored ≡ true → v.length ≤ v.space)
+    → Placed archive store f i v
+placed-again archive store f i v k i< named_ s a p in_archive in_room =
+    let was : _ = k.3 i i< in
+    ( (named_, in_archive, λ t. (rw (a, p) ((was.2 (sym s ∙ t)).0), in_room t))
+    , λ t j j< n u. rw (a, p) (k.4 i j i< j< (λ e. n (sym e)) (sym s ∙ t) u) )
+
+-- A room that no other room overlaps is a place.
+pub placed-clear : (archive store : ℕ) (f : files-Files) (i : ℕ) (v : files-File) → Sized v.name → v.stored ≡ true
+    → v.at + v.space ≤ store → v.length ≤ v.space → ClearOf f v.at v.space → Placed archive store f i v
+placed-clear archive store f i v named_ s fits small clear =
+    ((named_, λ a. absurd (clash s a), λ _. (fits, small)), λ _ j j< _ t. clear j j< t)
+
+pub kept-opening : (archive store : ℕ) (f : files-Files) (o : ℕ) (v : files-Open) → Kept archive store f → o < 128
+    → v.index < 512 → v.offset ≤ 4294967296 → Kept archive store (with_opening f o v)
+kept-opening archive store f o v k o< i< most =
+    ( k.0, length-set f.opens o v ∙ k.1, k.2, k.3, k.4
+    , (λ p p<. elim (same-or-not p o) [
+        inl e ↦ rw (ap (λ n. opening (with_opening f o v) n) e ∙ opening-new f o v (omega (k.1, o<))) (i<, most)
+      | inr n ↦ rw (opening-old f o v p n) (k.5 p p<) ])
+    , k.6 )
+
+pub kept-slot : (archive store : ℕ) (f : files-Files) (d : ℕ) (v : files-Slot) → Kept archive store f → d < 512
+    → v.to < 128 → Kept archive store (with_slot f d v)
+kept-slot archive store f d v k d< to< =
+    ( k.0, k.1, length-set f.slots d v ∙ k.2, k.3, k.4, k.5
+    , λ e e<. elim (same-or-not e d) [
+        inl q ↦ rw (ap (λ n. slot (with_slot f d v) n) q ∙ slot-new f d v (omega (k.2, d<))) to<
+      | inr n ↦ rw (slot-old f d v e n) (k.6 e e<) ] )
+
+-- ## Who has a file open
+
+-- It only depends on what is open and on the descriptors.
+pub busy-alike : (f g : files-Files) (i : ℕ) → g.opens ≡ f.opens → g.slots ≡ f.slots → Busy g i → Busy f i
+busy-alike f g i o s b =
+    let to : (e : ℕ) → slot g e ≡ slot f e = λ e. ap (λ l. get_or l e no_slot) s in
+    let there : opening g (slot g b.0).to ≡ opening f (slot f b.0).to
+      = ap (λ l. get_or l (slot g b.0).to no_open) o ∙ ap (λ v. opening f v.to) (to b.0) in
+    ( b.0, b.1, sym (ap (λ v. v.used) (to b.0)) ∙ b.2, sym (ap (λ v. v.index) there) ∙ b.3, sym (ap (λ v. v.kind) there) ∙ b.4 )
+
+-- Who still has it open after a descriptor closed had it open before.
+pub busy-closed : (f : files-Files) (d : ℕ) (v : files-Slot) (i : ℕ) → d < length f.slots → v.used ≡ false
+    → Busy (with_slot f d v) i → Busy f i
+busy-closed f d v i d< shut b =
+    elim (same-or-not b.0 d) [
+      inl e ↦
+        absurd (clash b.2 (ap (λ s. s.used) (ap (λ n. slot (with_slot f d v) n) e ∙ slot-new f d v d<) ∙ shut))
+    | inr n ↦
+        let same : slot (with_slot f d v) b.0 ≡ slot f b.0 = slot-old f d v b.0 n in
+        ( b.0, b.1, sym (ap (λ s. s.used) same) ∙ b.2, sym (ap (λ s. (opening f s.to).index) same) ∙ b.3
+        , sym (ap (λ s. (opening f s.to).kind) same) ∙ b.4 ) ]
+
+-- Another place in the same file, or another flag, changes nothing about who has it open.
+pub busy-offset : (f : files-Files) (o : ℕ) (v : files-Open) (i : ℕ) → o < length f.opens → v.index ≡ (opening f o).index
+    → v.kind ≡ (opening f o).kind → Busy (with_opening f o v) i → Busy f i
+busy-offset f o v i o< index kind b =
+    let its : (p : ℕ) → ((opening (with_opening f o v) p).index ≡ (opening f p).index) × ((opening (with_opening f o v) p).kind ≡ (opening f p).kind)
+      = λ p. elim (same-or-not p o) [
+          inl e ↦
+            let it : opening (with_opening f o v) p ≡ v = ap (opening (with_opening f o v)) e ∙ opening-new f o v o< in
+            ( ap (λ w. w.index) it ∙ index ∙ ap (λ n. (opening f n).index) (sym e)
+            , ap (λ w. w.kind) it ∙ kind ∙ ap (λ n. (opening f n).kind) (sym e) )
+        | inr n ↦ (ap (λ w. w.index) (opening-old f o v p n), ap (λ w. w.kind) (opening-old f o v p n)) ] in
+    (b.0, b.1, b.2, sym (its (slot f b.0).to).0 ∙ b.3, sym (its (slot f b.0).to).1 ∙ b.4)
+
+-- A new thing that no descriptor leads to changes nothing for the descriptors.
+pub opening-unshared : (f : files-Files) (o : ℕ) (v : files-Open) (d : ℕ) → (Shared f o → ⊥) → d < 512 → (slot f d).used ≡ true
+    → opening (with_opening f o v) (slot f d).to ≡ opening f (slot f d).to
+opening-unshared f o v d alone d< used = opening-old f o v (slot f d).to (λ e. alone (d, d<, used, e))
+
+-- ## Bytes in the store
+
+pub range-is : (l : List ℕ) (i n : ℕ) → i + n ≤ length l → drop i (take (i + n) l) ≡ take n (drop i l)
+range-is l i n h = drop-take i (i + n) l ∙ ap (λ k. take k (drop i l)) omega
+
+pub nothing-left : (l : List ℕ) (n : ℕ) → length l ≤ n → drop n l ≡ []
+nothing-left [] zero _ = refl
+nothing-left [] (suc n) _ = refl
+nothing-left (x ∷ l) zero h = absurd (omega h)
+nothing-left (x ∷ l) (suc n) h = nothing-left l n (omega h)
+
+pub whole-length : (l : List ℕ) (i n : ℕ) → i + n ≤ length l → length (take n (drop i l)) ≡ n
+whole-length l i n h = length-take_of_le n (drop i l) (omega (length-drop i l, h))
+
+-- Bytes put elsewhere change nothing here.
+pub untouched : (store b : List ℕ) (i n p : ℕ) → i + n ≤ length store → p + length b ≤ length store
+    → (i + n ≤ p) ⊎ (p + length b ≤ i) → take n (drop i (patch store p b)) ≡ take n (drop i store)
+untouched store b i n p fits room which =
+    ext_get_or 0 (take n (drop i (patch store p b))) (take n (drop i store)) (long ∙ sym (whole-length store i n fits)) each
+  where
+    long : length (take n (drop i (patch store p b))) ≡ n
+    long = whole-length (patch store p b) i n (omega (patch-length store p b room, fits))
+    each : (j : ℕ) → j < length (take n (drop i (patch store p b)))
+        → at (take n (drop i (patch store p b))) j ≡ at (take n (drop i store)) j
+    each j j< =
+        let j<n : j < n = omega (j<, long) in
+        get_or-take n (drop i (patch store p b)) j 0 j<n ∙ get_or-drop i (patch store p b) j 0
+        ∙ patch-outside store p b (omega room) (i + j)
+            (elim which [ inl l ↦ inl (omega (l, j<n)) | inr g ↦ inr (omega (g)) ])
+        ∙ sym (get_or-take n (drop i store) j 0 j<n ∙ get_or-drop i store j 0)
+
+-- Bytes put at `o` in a room that begins at `i` lie at `o` of its first `n` bytes.
+pub touched : (store b : List ℕ) (i o n : ℕ) → o + length b ≤ n → i + n ≤ length store
+    → take n (drop i (patch store (i + o) b)) ≡ patch (take n (drop i store)) o b
+touched store b i o n inside fits =
+    ext_get_or 0 (take n (drop i (patch store (i + o) b))) (patch c o b) (left ∙ sym right) each
+  where
+    c : List ℕ
+    c = take n (drop i store)
+    c-long : length c ≡ n
+    c-long = whole-length store i n fits
+    left : length (take n (drop i (patch store (i + o) b))) ≡ n
+    left = whole-length (patch store (i + o) b) i n (omega (patch-length store (i + o) b (omega (inside, fits)), fits))
+    right : length (patch c o b) ≡ n
+    right = patch-length c o b (omega (c-long, inside)) ∙ c-long
+    old : (j : ℕ) → j < n → at c j ≡ at store (i + j)
+    old j j< = get_or-take n (drop i store) j 0 j< ∙ get_or-drop i store j 0
+    each : (j : ℕ) → j < length (take n (drop i (patch store (i + o) b)))
+        → at (take n (drop i (patch store (i + o) b))) j ≡ at (patch c o b) j
+    each j j< =
+        let j<n : j < n = omega (left, j<) in
+        let here : at (take n (drop i (patch store (i + o) b))) j ≡ at (patch store (i + o) b) (i + j)
+          = get_or-take n (drop i (patch store (i + o) b)) j 0 j<n ∙ get_or-drop i (patch store (i + o) b) j 0 in
+        let cases : (j < o) ⊎ ((o ≤ j) × (j < o + length b)) ⊎ (o + length b ≤ j) = grind in
+        here ∙ elim cases [
+          inl before ↦
+            patch-before store (i + o) b (omega (inside, fits)) (i + j) (omega (before))
+            ∙ sym (patch-before c o b (omega (c-long, inside)) j before ∙ old j j<n)
+        | inr rest ↦ elim rest [
+            inl in_ ↦
+              ap (at (patch store (i + o) b)) (omega (in_.0))
+              ∙ patch-inside store (i + o) b (omega (inside, fits)) (j - o) (omega (in_.0, in_.1))
+              ∙ sym (ap (at (patch c o b)) (omega (in_.0)) ∙ patch-inside c o b (omega (c-long, inside)) (j - o) (omega (in_.0, in_.1)))
+          | inr after ↦
+              patch-after store (i + o) b (omega (inside, fits)) (i + j) (omega (after))
+              ∙ sym (patch-after c o b (omega (c-long, inside)) j after ∙ old j j<n) ] ]
+
+-- A copy of `n` bytes at the start of a room.
+pub copied : (store b : List ℕ) (i : ℕ) → i + length b ≤ length store → take (length b) (drop i (patch store i b)) ≡ b
+copied store b i fits =
+    ap (λ p. take (length b) (drop i (patch store p b))) (omega)
+    ∙ touched store b i 0 (length b) omega fits
+    ∙ ap (λ x. b ++ x) (none (take (length b) (drop i store)) (length b) (omega (whole-length store i (length b) fits)))
+    ∙ append-nil b
+  where
+    none : (l : List ℕ) (n : ℕ) → length l ≤ n → drop (0 + n) l ≡ []
+    none l n h = nothing-left l (0 + n) (omega h)
+
+-- ## What files hold
+
+pub contents-length : (archive store : List ℕ) (f : files-Files) → Kept (length archive) (length store) f → (i : ℕ) → i < 512
+    → length (contents archive store f i) ≡ (file f i).length
+contents-length archive store f k i i< = go (file f i).stored refl
+  where
+    go : (b : Bool) → (file f i).stored ≡ b → length (contents archive store f i) ≡ (file f i).length
+    go true s =
+        let was : _ = (k.3 i i<).2 s in
+        rw s (whole-length store (file f i).at (file f i).length (omega (was.0, was.1)))
+    go false s = rw s (whole-length archive (file f i).at (file f i).length ((k.3 i i<).1 s))
+
+-- Bytes put in the store change nothing for a file whose room they aren't in, or that lies in the archive.
+pub contents-elsewhere : (archive store b : List ℕ) (f : files-Files) (p : ℕ) → Kept (length archive) (length store) f
+    → p + length b ≤ length store → (j : ℕ) → j < 512
+    → ((file f j).stored ≡ true → (p + length b ≤ (file f j).at) ⊎ ((file f j).at + (file f j).space ≤ p))
+    → contents archive (patch store p b) f j ≡ contents archive store f j
+contents-elsewhere archive store b f p k room j j< away_ = go (file f j).stored refl
+  where
+    go : (s : Bool) → (file f j).stored ≡ s → contents archive (patch store p b) f j ≡ contents archive store f j
+    go true s =
+        let was : _ = (k.3 j j<).2 s in
+        rw s (untouched store b (file f j).at (file f j).length p (omega (was.0, was.1)) room
+          (elim (away_ s) [ inl l ↦ inr l | inr g ↦ inl (omega (g, was.1)) ]))
+    go false s = rw s refl
+
+-- Bytes put in the room of file `i` change nothing for file `j`.
+pub contents-other : (archive store b : List ℕ) (f : files-Files) (i j o : ℕ) → Kept (length archive) (length store) f
+    → i < 512 → j < 512 → j ≢ i → (file f i).stored ≡ true → o + length b ≤ (file f i).space
+    → contents archive (patch store ((file f i).at + o) b) f j ≡ contents archive store f j
+contents-other archive store b f i j o k i< j< ne s fits =
+    let was : _ = ((k.3 i i<).2 s).0 in
+    contents-elsewhere archive store b f ((file f i).at + o) k (omega (was, fits)) j j<
+      (λ t. elim (k.4 i j i< j< (λ e. ne (sym e)) s t) [ inl l ↦ inl (omega (l, fits)) | inr g ↦ inr (omega g) ])
+
+-- Bytes put in a file's own bytes.
+pub contents-within : (archive store b : List ℕ) (f : files-Files) (i o : ℕ) → Kept (length archive) (length store) f
+    → i < 512 → (file f i).stored ≡ true → o + length b ≤ (file f i).length
+    → contents archive (patch store ((file f i).at + o) b) f i ≡ patch (contents archive store f i) o b
+contents-within archive store b f i o k i< s fits =
+    let was : _ = (k.3 i i<).2 s in
+    rw s (touched store b (file f i).at o (file f i).length fits (omega (was.0, was.1)))
+
+-- ## A file moves to a new room
+
+pub patch-nothing : (l : List ℕ) (i : ℕ) → patch l i [] ≡ l
+patch-nothing l i =
+    ap (λ n. take i l ++ drop n l) omega ∙ take-append-drop i l
+
+none-of : (n : ℕ) → n ≡ 0 → replicate {A = ℕ} n 0 ≡ []
+unfolding replicate
+none-of n e = rw e refl
+
+pub patch-no-zeros : (l : List ℕ) (i n : ℕ) → n ≡ 0 → patch l i (replicate n 0) ≡ l
+patch-no-zeros l i n e = ap (patch l i) (none-of n e) ∙ patch-nothing l i
+
+pub alike-is : (f g : files-Files) (i : ℕ) {v : files-File} (s : Bool) (a p : ℕ) → file f i ≡ v
+    → file g i ≡ record v { stored = s; at = a; space = p } → Alike (file f i) (file g i)
+alike-is f g i s a p is now_ = rw (now_, is) refl
+
+pub alike-same : (f g : files-Files) (i : ℕ) → file g i ≡ file f i → Alike (file f i) (file g i)
+alike-same f g i same = rw same refl
+
+-- What a room at `a` holds after the file's bytes were put there.
+pub moved-contents : (archive store b : List ℕ) (f : files-Files) (i a p : ℕ) (v : files-File)
+    → Kept (length archive) (length store) f → i < 512 → file f i ≡ v → a + p ≤ length store → v.length ≤ p
+    → b ≡ holding archive store v → take v.length (drop a (patch store a b)) ≡ holding archive store v
+moved-contents archive store b f i a p v k i< is fits small same =
+    let long : length b ≡ v.length
+      = ap length same ∙ sym (ap length (contents-is archive store f i is)) ∙ contents-length archive store f k i i<
+        ∙ ap (λ g. g.length) is in
+    ap (λ n. take n (drop a (patch store a b))) (sym long) ∙ copied store b a (omega (long, fits, small)) ∙ same
+
+pub moved : (archive store b : List ℕ) (f : files-Files) (i a p : ℕ) (v : files-File)
+    → Kept (length archive) (length store) f → i < 512 → file f i ≡ v → a + p ≤ length store → v.length ≤ p
+    → ClearOf f a p → b ≡ holding archive store v
+    → Held archive store f (patch store a b) (with_file f i (record v { stored = true; at = a; space = p }))
+moved archive store b f i a p v k i< is fits small clear same =
+    let new : files-File = record v { stored = true; at = a; space = p } in
+    let long : length b ≡ v.length
+      = ap length same ∙ sym (ap length (contents-is archive store f i is)) ∙ contents-length archive store f k i i<
+        ∙ ap (λ g. g.length) is in
+    ( refl, refl
+    , λ j j<. elim (same-or-not j i) [
+        inl e ↦
+          subst
+            (λ n. Alike (file f n) (file (with_file f i new) n)
+                  × (contents archive (patch store a b) (with_file f i new) n ≡ contents archive store f n))
+            (sym e)
+            ( alike-is f (with_file f i new) i true a p is (file-new f i new (omega (k.0, i<)))
+            , contents-new archive (patch store a b) f i new (omega (k.0, i<))
+              ∙ moved-contents archive store b f i a p v k i< is fits small same
+              ∙ sym (contents-is archive store f i is) )
+      | inr n ↦
+          ( alike-same f (with_file f i new) j (file-old f i new j n)
+          , contents-old archive (patch store a b) f i new j n
+            ∙ contents-elsewhere archive store b f a k (omega (long, small, fits)) j j<
+                (λ s. elim (clear j j< s) [ inl l ↦ inl (omega (l, long, small)) | inr g ↦ inr g ]) ) ] )
+
+-- ## A file gets another length
+
+-- The first `size` bytes of a room whose file had `len`, with zeros from there on.
+pub extended : (s : List ℕ) (i len size : ℕ) → i + len ≤ length s → i + size ≤ length s
+    → take size (drop i (patch s (i + len) (replicate (size - len) 0))) ≡ extend (take len (drop i s)) size
+extended s i len size was will =
+    elim cases [
+      inl less ↦
+        ap (λ x. take size (drop i x)) (patch-no-zeros s (i + len) (size - len) (omega less))
+        ∙ sym (split ∙ ap (λ x. x ++ take (size - length c) (replicate size 0))
+                          (take-take size len d ∙ ap (λ n. take n d) (grind (less)))
+               ∙ ap (λ n. take size d ++ take n (replicate size 0)) {y = 0} (omega (less, c-long))
+               ∙ append-nil (take size d))
+    | inr more ↦
+        let rest : length (replicate {A = ℕ} (size - len) 0) ≡ size - len = length-replicate {A = ℕ} (size - len) 0 in
+        touched s (replicate (size - len) 0) i len size (omega (rest, more)) will
+        ∙ ap (λ x. x ++ (replicate (size - len) 0 ++ drop (len + length (replicate {A = ℕ} (size - len) 0)) (take size d)))
+            (take-take len size d ∙ ap (λ n. take n d) (grind (more)))
+        ∙ ap (λ x. c ++ (replicate (size - len) 0 ++ x))
+            (nothing-left (take size d) (len + length (replicate {A = ℕ} (size - len) 0))
+              (omega (rest, more, whole-length s i size will)))
+        ∙ ap (λ x. c ++ x) (append-nil (replicate (size - len) 0))
+        ∙ sym (split
+               ∙ ap (λ x. x ++ take (size - length c) (replicate size 0)) (take_of_length-le c (omega (c-long, more)))
+               ∙ ap (λ x. c ++ x)
+                   (take-replicate (size - length c) size 0
+                    ∙ ap (λ n. replicate n 0) (grind (c-long)))) ]
+  where
+    d : List ℕ
+    d = drop i s
+    c : List ℕ
+    c = take len d
+    c-long : length c ≡ len
+    c-long = whole-length s i len was
+    cases : (size ≤ len) ⊎ (len < size)
+    cases = omega
+    split : extend c size ≡ take size c ++ take (size - length c) (replicate size 0)
+    split = take-append size c (replicate size 0)
+
+pub extend-length : (l : List ℕ) (n : ℕ) → length (extend l n) ≡ n
+extend-length l n =
+    length-take_of_le n (l ++ replicate n 0) (omega (length-append l (replicate n 0), length-replicate {A = ℕ} n 0))
+
+pub alike-resized : (f g : files-File) (n : ℕ) → Alike f g
+    → Alike (record f { length = n; made = true }) (record g { length = n; made = true })
+alike-resized f g n a = ap (λ x. record x { length = n; made = true; stored = g.stored; at = g.at; space = g.space }) a
+
+-- ## New files
+
+pub created : (f g : files-Files) (i : ℕ) (v : files-File) (name : names-Name) (folder : Bool) → i < 512 → length f.files ≡ 512
+    → (file f i).used ≡ false → (Busy f i → ⊥) → g ≡ with_file f i v → v.used ≡ true → v.folder ≡ folder → v.name ≡ name
+    → v.stored ≡ false → v.length ≡ 0 → v.away ≡ false → Created f g name folder i
+created f g i v name folder i< long free idle to used kind called place size here =
+    let it : file g i ≡ v = ap (λ h. file h i) to ∙ file-new f i v (omega (long, i<)) in
+    ( i<, free, idle, to ∙ ap (λ w. with_file f i w) (sym it), ap (λ w. w.used) it ∙ used, ap (λ w. w.folder) it ∙ kind
+    , ap (λ w. w.name) it ∙ called, ap (λ w. w.stored) it ∙ place, ap (λ w. w.length) it ∙ size, ap (λ w. w.away) it ∙ here )
+
+-- The other files are as they were.
+pub created-others : (f g : files-Files) (name : names-Name) (folder : Bool) (i : ℕ) → Created f g name folder i
+    → (j : ℕ) → j ≢ i → file g j ≡ file f j
+created-others f g name folder i c j n = ap (λ h. file h j) c.3 ∙ file-old f i (file g i) j n
+
+pub folders-refl : (f : files-Files) → OnlyFolders f f
+folders-refl f = (refl, refl, λ i _. inl refl)
+
+-- One more folder, and what else it says doesn't matter.
+pub folders-more : (o f g : files-Files) (name : names-Name) (k : ℕ) (v : files-File) → OnlyFolders o f
+    → Created f g name true k → length g.files ≡ 512 → v.used ≡ true → v.folder ≡ true → OnlyFolders o (with_file g k v)
+folders-more o f g name k v old c long used folder =
+    ( ap (λ h. h.opens) c.3 ∙ old.0, ap (λ h. h.slots) c.3 ∙ old.1
+    , λ j j<. elim (same-or-not j k) [
+        inl e ↦
+          let it : file (with_file g k v) j ≡ v = ap (file (with_file g k v)) e ∙ file-new g k v (omega (long, c.0)) in
+          inr ( elim (old.2 j j<) [
+                  inl same ↦ sym (ap (λ w. w.used) same) ∙ ap (λ n. (file f n).used) e ∙ c.1
+                | inr new ↦ new.0 ]
+              , ap (λ w. w.used) it ∙ used, ap (λ w. w.folder) it ∙ folder )
+      | inr n ↦
+          let it : file (with_file g k v) j ≡ file f j
+            = file-old g k v j n ∙ created-others f g name true k c j n in
+          elim (old.2 j j<) [
+            inl same ↦ inl (it ∙ same)
+          | inr new ↦ inr (new.0, ap (λ w. w.used) it ∙ new.1, ap (λ w. w.folder) it ∙ new.2) ] ] )
+
+-- ## The archive
+
+-- `FromArchive` only asks about the entry.
+abbrev FromEntry : List ℕ → files-File → Type 0
+FromEntry archive v =
+    v.used ≡ true
+    → (v.folder ≡ true)
+      ⊎ ((g h : ℕ) × (spelled v.name ≡ header_name archive g) × ((g ≡ h) ⊎ (at archive (g + 156) ≡ 49))
+         × (h + 512 ≤ length archive) × (v.stored ≡ false) × (v.at ≡ h + 512)
+         × (v.length ≡ octal 0 (take 12 (drop (h + 124) archive))))
+
+pub from-same : (archive : List ℕ) (f g : files-Files) (i : ℕ) → file g i ≡ file f i → FromArchive archive f i
+    → FromArchive archive g i
+from-same archive f g i same = subst (FromEntry archive) (sym same)
+
+pub from-folders : (archive : List ℕ) (f g : files-Files) → OnlyFolders f g → ((i : ℕ) → i < 512 → FromArchive archive f i)
+    → (i : ℕ) → i < 512 → FromArchive archive g i
+from-folders archive f g more all i i< = elim (more.2 i i<) [
+    inl same ↦ from-same archive f g i same (all i i<)
+  | inr new ↦ λ _. inl new.2 ]

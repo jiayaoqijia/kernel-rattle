@@ -1,0 +1,746 @@
+// Copyright 2026 The kernel-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The system calls on descriptors.
+
+use crate::calls::{error, least, Answer, BAD_ADDRESS, BAD_DESCRIPTOR, INVALID, IS_FOLDER, NOT_FOLDER, NO_ROOM, NO_SEEK, TOO_MANY_OPEN};
+use crate::files::{attach, fresh_slot, joined, reclaim, resize, Files, Kind, Open, Slot, CLOSED, DESCRIPTORS, MOST};
+use crate::machine::machine_console;
+use crate::memory::{put, put_word};
+use crate::memory_calls::{give, take, word_at};
+use crate::names::{parent, within};
+use crate::paging::{deliver, fetch, reach};
+use crate::pipes::{pull, push, Pipe};
+use crate::terminal::{drop_first, part, Terminal};
+
+ghost { from native.List use replicate, take };
+
+/// The longest file.
+const LARGEST: usize = 4294967296;
+
+/// What descriptor `d` of program `who` leads to.
+#[total]
+pub fn opened(files: &Files, archive: usize, store: usize, who: usize, d: u64) -> Option<usize>
+    requires { specs.Kept archive store files.now × (who < 16) }
+    ensures { specs.LeadsTo files.now who d result }
+{
+    if 32 <= d {
+        return None;
+    }
+    let slot = files.slots[who * 32 + d as usize];
+    if slot.used { Some(slot.to) } else { None }
+}
+
+/// read(d, address, count), or for `at` pread64(d, address, count, at).
+#[total]
+pub fn read(tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize, store: &[u8], archive: &[u8],
+    files: &mut Files, bytes: &[u8], pipes: &mut [Pipe; 16], terminal: &mut Terminal, d: u64, address: u64, count: u64, at: Option<u64>) -> Answer
+    requires ready { specs.Ready store.now archive.now files.old }
+    requires sane { specs.Sane pages tables.old owners.old user.old × (who < 16) }
+    requires piped { specs.Piped bytes.now pipes.old × specs.Steady terminal.old }
+    ensures sane { specs.Sane pages tables.new owners.new user.new }
+    ensures apart { specs.Apart who tables.old user.old tables.new user.new }
+    ensures ready { specs.Ready store.now archive.now files.new }
+    ensures piped { specs.Piped bytes.now pipes.new × specs.Steady terminal.new }
+    ensures does {
+        specs.DoesRead pages who tables.old user.old tables.new owners.new user.new archive.now store.now files.old files.new
+            bytes.now pipes.old pipes.new terminal.old terminal.new d address count at result
+    }
+{
+    let o = match opened(files, archive.len(), store.len(), who, d) {
+        None => return Answer::Value(error(BAD_DESCRIPTOR)),
+        Some(o) => o,
+    };
+    let open = files.opens[o];
+    if !open.read {
+        return Answer::Value(error(BAD_DESCRIPTOR));
+    }
+    match open.kind {
+        Kind::Null => Answer::Value(0),
+        Kind::Zero => Answer::Value(blank(tables, owners, user, pages, who, address, count)),
+        Kind::Console => {
+            if !terminal.present {
+                return Answer::Value(0);
+            }
+            read_terminal(tables, owners, user, pages, who, terminal, address, count)
+        }
+        Kind::Pipe => {
+            if at.is_some() {
+                return Answer::Value(error(NO_SEEK));
+            }
+            let k = open.index % 16;
+            let writer = joined(files, archive.len(), store.len(), k, true);
+            match pull(tables, owners, user, pages, who, bytes, pipes, k, writer, address, count) {
+                None => Answer::Wait,
+                Some(n) => Answer::Value(n),
+            }
+        }
+        Kind::File => {
+            let file = files.files[open.index];
+            if file.folder {
+                return Answer::Value(error(IS_FOLDER));
+            }
+            read_file(tables, owners, user, pages, who, store, archive, files, o, address, count, at)
+        }
+    }
+}
+
+/// Reads from the file that open thing `o` is.
+#[total]
+fn read_file(tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize, store: &[u8], archive: &[u8],
+    files: &mut Files, o: usize, address: u64, count: u64, at: Option<u64>) -> Answer
+    requires ready { specs.Ready store.now archive.now files.old × (o < 128) }
+    requires sane { specs.Sane pages tables.old owners.old user.old × (who < 16) }
+    ensures sane { specs.Sane pages tables.new owners.new user.new }
+    ensures apart { specs.Apart who tables.old user.old tables.new user.new }
+    ensures ready { specs.Ready store.now archive.now files.new }
+    ensures does {
+        specs.DoesReadFile pages who tables.old user.old tables.new owners.new user.new
+            (specs.contents archive.now store.now files.old (specs.opening files.old o).index) files.old files.new o address count at result
+    }
+{
+    let open = files.opens[o];
+    let file = files.files[open.index];
+    let from = match at {
+        None => open.offset,
+        Some(at) => {
+            if LARGEST as u64 <= at {
+                return Answer::Value(error(INVALID));
+            }
+            at as usize
+        }
+    };
+    if file.length <= from || count == 0 {
+        return Answer::Value(0);
+    }
+    let n = least(count, file.length - from);
+    match reach(tables, owners, user, pages, who, address, n, true) {
+        None => Answer::Value(error(BAD_ADDRESS)),
+        Some(s) => {
+            let source = if file.stored { store } else { archive };
+            deliver(tables, owners, user, pages, who, s, &source[file.at + from..file.at + from + n]);
+            if at.is_none() {
+                files.opens[o].offset = from + n;
+            }
+            Answer::Value(n as u64)
+        }
+    }
+}
+
+/// Reads what was typed.
+#[total]
+fn read_terminal(tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize, terminal: &mut Terminal,
+    address: u64, count: u64) -> Answer
+    requires sane { specs.Sane pages tables.old owners.old user.old × (who < 16) }
+    requires steady { specs.Steady terminal.old }
+    ensures sane { specs.Sane pages tables.new owners.new user.new }
+    ensures apart { specs.Apart who tables.old user.old tables.new user.new }
+    ensures steady { specs.Steady terminal.new }
+    ensures does {
+        specs.DoesReadTerminal pages who tables.old user.old tables.new owners.new user.new terminal.old terminal.new address count result
+    }
+{
+    if count == 0 {
+        return Answer::Value(0);
+    }
+    let n = part(terminal, least(count, 4096));
+    if n == 0 {
+        if terminal.ended {
+            terminal.ended = false;
+            return Answer::Value(0);
+        }
+        return Answer::Wait;
+    }
+    let typed = terminal.bytes;
+    let e = give(tables, owners, user, pages, who, address, &typed[..n]);
+    if e != 0 {
+        return Answer::Value(e);
+    }
+    drop_first(terminal, n);
+    Answer::Value(n as u64)
+}
+
+/// Zeros for the program.
+#[total]
+fn blank(tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize, address: u64, count: u64) -> u64
+    requires { specs.Sane pages tables.old owners.old user.old × (who < 16) }
+    ensures sane { specs.Sane pages tables.new owners.new user.new }
+    ensures apart { specs.Apart who tables.old user.old tables.new user.new }
+{
+    let n = least(count, 1073741824);
+    if n == 0 {
+        return 0;
+    }
+    match reach(tables, owners, user, pages, who, address, n, true) {
+        None => error(BAD_ADDRESS),
+        Some(s) => {
+            let mut i = 0;
+            while i < n {
+                let m = if n - i < 4096 { n - i } else { 4096 };
+                deliver(tables, owners, user, pages, who, s + i, &[0; 4096][..m]);
+                i += m;
+            }
+            n as u64
+        }
+    }
+}
+
+/// Shows the `n` bytes from `s` on.
+#[total]
+fn show(tables: &[u64], user: &[u8], pages: usize, who: usize, s: usize, n: usize, error: bool)
+    requires {
+        specs.Laid pages tables.now × (pages ≤ 262144) × (length user.now ≡ pages * 4096) × (who < 16)
+        × (s + n ≤ 1073741824) × specs.Open who tables.now s n
+    }
+{
+    let mut i = 0;
+    while i < n {
+        let mut part = [0; 4096];
+        let m = if n - i < 4096 { n - i } else { 4096 };
+        fetch(tables, user, pages, who, s + i, &mut part[..m]);
+        machine_console(&part[..m], error);
+        i += m;
+    }
+}
+
+/// write(d, address, count), or for `at` pwrite64(d, address, count, at).
+#[total]
+pub fn write(tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize, store: &mut [u8], archive: &[u8],
+    files: &mut Files, bytes: &mut [u8], pipes: &mut [Pipe; 16], d: u64, address: u64, count: u64, at: Option<u64>) -> Answer
+    requires ready { specs.Ready store.old archive.now files.old }
+    requires sane { specs.Sane pages tables.old owners.old user.old × (who < 16) }
+    requires piped { specs.Piped bytes.old pipes.old }
+    ensures sane { specs.Sane pages tables.new owners.new user.new }
+    ensures apart { specs.Apart who tables.old user.old tables.new user.new }
+    ensures same { specs.Same who tables.old user.old tables.new user.new }
+    ensures ready { specs.Ready store.new archive.now files.new }
+    ensures piped { specs.Piped bytes.new pipes.new }
+    ensures does {
+        specs.DoesWrite pages who tables.old user.old owners.new archive.now store.old store.new files.old files.new
+            bytes.old bytes.new pipes.old pipes.new d address count at result
+    }
+{
+    let o = match opened(files, archive.len(), store.len(), who, d) {
+        None => return Answer::Value(error(BAD_DESCRIPTOR)),
+        Some(o) => o,
+    };
+    let open = files.opens[o];
+    if !open.write {
+        return Answer::Value(error(BAD_DESCRIPTOR));
+    }
+    let n = least(count, 1073741824);
+    match open.kind {
+        Kind::Null | Kind::Zero => Answer::Value(n as u64),
+        Kind::Pipe => {
+            if at.is_some() {
+                return Answer::Value(error(NO_SEEK));
+            }
+            let k = open.index % 16;
+            let reader = joined(files, archive.len(), store.len(), k, false);
+            match push(tables, owners, user, pages, who, bytes, pipes, k, reader, address, count) {
+                None => Answer::Wait,
+                Some(n) => Answer::Value(n),
+            }
+        }
+        Kind::Console => write_console(tables, owners, user, pages, who, address, n, open.index == 1),
+        Kind::File => write_file(tables, owners, user, pages, who, store, archive, files, o, address, count, at),
+    }
+}
+
+/// Shows the program's bytes.
+#[total]
+fn write_console(tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize, address: u64, n: usize, error_: bool) -> Answer
+    requires { specs.Sane pages tables.old owners.old user.old × (who < 16) }
+    ensures sane { specs.Sane pages tables.new owners.new user.new }
+    ensures apart { specs.Apart who tables.old user.old tables.new user.new }
+    ensures same { specs.Same who tables.old user.old tables.new user.new }
+{
+    if n == 0 {
+        return Answer::Value(0);
+    }
+    match reach(tables, owners, user, pages, who, address, n, false) {
+        None => Answer::Value(error(BAD_ADDRESS)),
+        Some(s) => {
+            show(tables, user, pages, who, s, n, error_);
+            Answer::Value(n as u64)
+        }
+    }
+}
+
+/// Writes to the file that open thing `o` is.
+#[total]
+fn write_file(tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize, store: &mut [u8], archive: &[u8],
+    files: &mut Files, o: usize, address: u64, count: u64, at: Option<u64>) -> Answer
+    requires ready { specs.Ready store.old archive.now files.old × (o < 128) }
+    requires sane { specs.Sane pages tables.old owners.old user.old × (who < 16) }
+    ensures sane { specs.Sane pages tables.new owners.new user.new }
+    ensures apart { specs.Apart who tables.old user.old tables.new user.new }
+    ensures same { specs.Same who tables.old user.old tables.new user.new }
+    ensures ready { specs.Ready store.new archive.now files.new }
+    ensures does {
+        specs.DoesWriteFile pages who tables.old user.old owners.new archive.now store.old store.new files.old files.new
+            o address count at result
+    }
+{
+    let open = files.opens[o];
+    let i = open.index;
+    let length = files.files[i].length;
+    let to = match at {
+        None => if open.append { length } else { open.offset },
+        Some(at) => {
+            if LARGEST as u64 <= at {
+                return Answer::Value(error(INVALID));
+            }
+            at as usize
+        }
+    };
+    let n = least(count, 1073741824);
+    if n == 0 {
+        return Answer::Value(0);
+    }
+    match reach(tables, owners, user, pages, who, address, n, false) {
+        None => Answer::Value(error(BAD_ADDRESS)),
+        Some(s) => {
+            let end = to + n;
+            if !resize(files, store, archive, i, if length < end { end } else { length }) {
+                return Answer::Value(error(NO_ROOM));
+            }
+            let from = files.files[i].at + to;
+            fetch(tables, user, pages, who, s, &mut store[from..from + n]);
+            if at.is_none() {
+                files.opens[o].offset = end;
+            }
+            Answer::Value(n as u64)
+        }
+    }
+}
+
+/// The first part of readv or writev that isn't empty: its address, and its size. Fewer bytes than asked for are an answer.
+#[total]
+pub fn portion(tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize, address: u64, count: u64) -> Result<(u64, u64), u64>
+    requires { specs.Sane pages tables.old owners.old user.old × (who < 16) }
+    ensures sane { specs.Sane pages tables.new owners.new user.new }
+    ensures apart { specs.Apart who tables.old user.old tables.new user.new }
+    ensures same { specs.Same who tables.old user.old tables.new user.new }
+    ensures failed { (e : ℕ) → result ≡ Err e → (0 < e) × (e < 4096) }
+    ensures which { (e : ℕ) → result ≡ Err e → (e ≡ 14) ⊎ ((e ≡ 22) × (1024 < count)) }
+    ensures first { (base size : ℕ) → result ≡ Ok (base, size) → specs.FirstPart who tables.old user.old address count base size }
+{
+    if 1024 < count {
+        return Err(INVALID);
+    }
+    if 1073741824 <= address {
+        return if count == 0 { Ok((0, 0)) } else { Err(BAD_ADDRESS) };
+    }
+    let mut i = 0;
+    while i < count {
+        let base = word_at(tables, owners, user, pages, who, address + i * 16);
+        let size = word_at(tables, owners, user, pages, who, address + i * 16 + 8);
+        match (base, size) {
+            (Some(base), Some(size)) => {
+                if size != 0 {
+                    return Ok((base, size));
+                }
+            }
+            _ => return Err(BAD_ADDRESS),
+        }
+        i += 1;
+    }
+    Ok((0, 0))
+}
+
+/// lseek(d, offset, whence)
+#[total]
+pub fn seek(files: &mut Files, archive: usize, store: usize, who: usize, d: u64, offset: u64, whence: u64) -> u64
+    requires { specs.Kept archive store files.old × (who < 16) }
+    ensures kept { specs.Kept archive store files.new }
+    ensures does { specs.DoesSeek who files.old files.new d offset whence result }
+{
+    let o = match opened(files, archive, store, who, d) {
+        None => return error(BAD_DESCRIPTOR),
+        Some(o) => o,
+    };
+    let open = files.opens[o];
+    match open.kind {
+        Kind::File => {}
+        Kind::Null | Kind::Zero => return 0,
+        _ => return error(NO_SEEK),
+    }
+    let base = match whence {
+        0 => 0,
+        1 => open.offset,
+        2 => files.files[open.index].length,
+        _ => return error(INVALID),
+    };
+    // A number from 2^63 on is negative. The new place is never past the longest file.
+    let to = if 9223372036854775808 <= offset {
+        let back = 18446744073709551615 - offset + 1;
+        if (base as u64) < back || LARGEST < base {
+            return error(INVALID);
+        }
+        base - back as usize
+    } else {
+        if LARGEST as u64 <= offset || LARGEST - offset as usize <= base {
+            return error(INVALID);
+        }
+        base + offset as usize
+    };
+    files.opens[o].offset = to;
+    to as u64
+}
+
+/// close(d)
+#[total]
+pub fn close(files: &mut Files, archive: usize, store: usize, who: usize, d: u64) -> u64
+    requires { specs.Kept archive store files.old × (who < 16) }
+    ensures kept { specs.Kept archive store files.new }
+    ensures does { specs.DoesClose who files.old files.new d result }
+{
+    if opened(files, archive, store, who, d).is_none() {
+        return error(BAD_DESCRIPTOR);
+    }
+    files.slots[who * 32 + d as usize].used = false;
+    reclaim(files, archive, store);
+    0
+}
+
+/// Makes descriptor `to` lead to where `d` leads.
+#[total]
+fn lead(files: &mut Files, archive: usize, store: usize, who: usize, d: usize, to: usize, closing: bool)
+    requires { specs.Kept archive store files.old × (who < 16) × (d < 32) × (to < 32) × ((specs.slot files.old (who * 32 + d)).used ≡ true) }
+    ensures kept { specs.Kept archive store files.new }
+    ensures does { specs.DoesLead who files.old files.new d to closing }
+{
+    let o = files.slots[who * 32 + d].to;
+    files.slots[who * 32 + to] = Slot { used: true, closing, to: o };
+    reclaim(files, archive, store);
+}
+
+/// dup(d), or fcntl(d, F_DUPFD, from): the lowest free descriptor from `from` on leads there too.
+#[total]
+pub fn double(files: &mut Files, archive: usize, store: usize, who: usize, d: u64, from: u64, closing: bool) -> u64
+    requires { specs.Kept archive store files.old × (who < 16) }
+    ensures kept { specs.Kept archive store files.new }
+    ensures does { specs.DoesDouble who files.old files.new d from closing result }
+{
+    if opened(files, archive, store, who, d).is_none() {
+        return error(BAD_DESCRIPTOR);
+    }
+    if 32 <= from {
+        return error(INVALID);
+    }
+    match fresh_slot(files, who, from as usize) {
+        None => error(TOO_MANY_OPEN),
+        Some(to) => {
+            lead(files, archive, store, who, d as usize, to, closing);
+            to as u64
+        }
+    }
+}
+
+/// dup2(d, to), or dup3(d, to, flags)
+#[total]
+pub fn double_to(files: &mut Files, archive: usize, store: usize, who: usize, d: u64, to: u64, closing: bool) -> u64
+    requires { specs.Kept archive store files.old × (who < 16) }
+    ensures kept { specs.Kept archive store files.new }
+    ensures does { specs.DoesDoubleTo who files.old files.new d to closing result }
+{
+    if opened(files, archive, store, who, d).is_none() || 32 <= to {
+        return error(BAD_DESCRIPTOR);
+    }
+    if d != to {
+        lead(files, archive, store, who, d as usize, to as usize, closing);
+    }
+    to
+}
+
+/// fcntl(d, what, value)
+#[total]
+pub fn control(files: &mut Files, archive: usize, store: usize, who: usize, d: u64, what: u64, value: u64) -> u64
+    requires { specs.Kept archive store files.old × (who < 16) }
+    ensures kept { specs.Kept archive store files.new }
+{
+    let o = match opened(files, archive, store, who, d) {
+        None => return error(BAD_DESCRIPTOR),
+        Some(o) => o,
+    };
+    let slot = who * 32 + d as usize;
+    match what {
+        0 => double(files, archive, store, who, d, value, false),
+        1030 => double(files, archive, store, who, d, value, true),
+        1 => if files.slots[slot].closing { 1 } else { 0 },
+        2 => {
+            files.slots[slot].closing = value % 2 == 1;
+            0
+        }
+        3 => {
+            let open = files.opens[o];
+            let access = if open.read && open.write { 2 } else if open.write { 1 } else { 0 };
+            32768 + access + if open.append { 1024 } else { 0 }
+        }
+        4 => {
+            files.opens[o].append = value / 1024 % 2 == 1;
+            0
+        }
+        // Nobody else can hold a lock.
+        5 | 6 | 7 => 0,
+        _ => error(INVALID),
+    }
+}
+
+/// A pipe that no descriptor leads to.
+#[total]
+fn fresh_pipe(files: &Files, archive: usize, store: usize) -> Option<usize>
+    requires { specs.Kept archive store files.now }
+    ensures { (k : ℕ) → result ≡ Some k → (k < 16) × ((write : Bool) → specs.Joined files.now k write → ⊥) }
+{
+    let mut k = 0;
+    while k < 16 {
+        if !joined(files, archive, store, k, false) && !joined(files, archive, store, k, true) {
+            return Some(k);
+        }
+        k += 1;
+    }
+    None
+}
+
+/// Makes a pipe with one descriptor to read and one to write. An error is one of Linux's numbers.
+#[total]
+pub fn pipe(files: &mut Files, archive: usize, store: usize, bytes: &[u8], pipes: &mut [Pipe; 16], who: usize, closing: bool) -> Result<(usize, usize), u64>
+    requires { specs.Kept archive store files.old × (who < 16) × specs.Piped bytes.now pipes.old }
+    ensures kept { specs.Kept archive store files.new }
+    ensures piped { specs.Piped bytes.now pipes.new }
+    ensures does { specs.DoesPipe who files.old files.new bytes.now pipes.old pipes.new closing result }
+{
+    let k = match fresh_pipe(files, archive, store) {
+        None => return Err(23),
+        Some(k) => k,
+    };
+    let d = match fresh_slot(files, who, 0) {
+        None => return Err(TOO_MANY_OPEN),
+        Some(d) => d,
+    };
+    let end = Open { kind: Kind::Pipe, read: true, write: false, append: false, index: k, offset: 0 };
+    if !attach(files, archive, store, who, d, end, closing) {
+        return Err(23);
+    }
+    let e = match fresh_slot(files, who, d + 1) {
+        None => {
+            files.slots[who * 32 + d] = CLOSED;
+            return Err(TOO_MANY_OPEN);
+        }
+        Some(e) => e,
+    };
+    if !attach(files, archive, store, who, e, Open { read: false, write: true, ..end }, closing) {
+        files.slots[who * 32 + d] = CLOSED;
+        return Err(23);
+    }
+    pipes[k] = Pipe { start: 0, end: 0 };
+    Ok((d, e))
+}
+
+/// Whether `name` lies in the folder itself, and not in one within it.
+#[total]
+fn direct(name: &[u8], folder: &[u8]) -> bool
+    ensures { result ≡ specs.directly folder.now name.now }
+{
+    within(name, folder) && name.len() > folder.len() + 1 && parent(name) == folder.len()
+}
+
+/// Puts the name for a place of a listing into `text`, and gives its length, or 0 if the place has none.
+#[total]
+fn entry(files: &Files, archive: usize, store: usize, folder: &[u8], place: usize, text: &mut [u8; 201]) -> usize
+    requires { specs.Kept archive store files.now × (place < 514) × (length folder.now ≤ 200) }
+    ensures short { result ≤ 201 }
+    ensures { take result text.new ≡ specs.entry_text files.now folder.now place }
+{
+    if place < 2 {
+        put(text, 0, b"..");
+        return place + 1;
+    }
+    let file = &files.files[place - 2];
+    let name = &file.name.bytes[..file.name.length];
+    if !file.used || !direct(name, folder) {
+        return 0;
+    }
+    let part = &name[folder.len() + 1..];
+    put(text, 0, part);
+    part.len()
+}
+
+/// Puts one record of a listing behind the first `used` bytes. Behind those there are only zeros.
+#[total]
+fn put_entry(out: &mut [u8], used: usize, number: u64, next: u64, kind: u8, text: &[u8], size: usize)
+    requires { (length text.now ≤ 201) × (size ≡ specs.record_size (length text.now)) × (used + size ≤ length out.old) }
+    ensures {
+        (l : List ℕ) → length l ≡ used → out.old ≡ l ++ replicate (length out.old - used) 0
+        → out.new ≡ (l ++ specs.entry_record number next kind text.now) ++ replicate (length out.old - (used + size)) 0
+    }
+{
+    put_word(out, used, number);
+    put_word(out, used + 8, next);
+    put(out, used + 16, &[(size % 256) as u8, (size / 256) as u8, kind]);
+    put(out, used + 19, text);
+}
+
+/// getdents64(d, address, count): the names in a folder, as many as there is room for. Places 0 and 1 are the folder and the
+/// one above it, and then comes entry `place - 2` of the table.
+#[total]
+pub fn list(tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize, files: &mut Files, archive: usize,
+    store: usize, d: u64, address: u64, count: u64) -> u64
+    requires { specs.Kept archive store files.old × specs.Sane pages tables.old owners.old user.old × (who < 16) }
+    ensures kept { specs.Kept archive store files.new }
+    ensures sane { specs.Sane pages tables.new owners.new user.new }
+    ensures apart { specs.Apart who tables.old user.old tables.new user.new }
+    ensures does {
+        specs.DoesList pages who tables.old user.old tables.new owners.new user.new files.old files.new d address count result
+    }
+{
+    let o = match opened(files, archive, store, who, d) {
+        None => return error(BAD_DESCRIPTOR),
+        Some(o) => o,
+    };
+    let open = files.opens[o];
+    if !matches!(open.kind, Kind::File) || !files.files[open.index].folder {
+        return error(NOT_FOLDER);
+    }
+    let folder = files.files[open.index].name;
+    let mut out = [0; 4096];
+    let room = least(count, 4096);
+    let mut used = 0;
+    let mut place = open.offset;
+    while place < MOST + 2 {
+        let mut text = [0; 201];
+        let length = entry(files, archive, store, &folder.bytes[..folder.length], place, &mut text);
+        if length != 0 {
+            let size = (19 + length + 1 + 7) / 8 * 8;
+            if room - used < size {
+                break;
+            }
+            let number = if place == 0 { open.index + 1 } else if place == 1 { 1 } else { place - 1 };
+            let kind = if place < 2 || files.files[place - 2].folder { 4 } else { 8 };
+            put_entry(&mut out, used, number as u64, place as u64 + 1, kind, &text[..length], size);
+            used += size;
+        }
+        place += 1;
+    }
+    if used == 0 {
+        return if place < MOST + 2 { error(INVALID) } else { 0 };
+    }
+    let e = give(tables, owners, user, pages, who, address, &out[..used]);
+    if e != 0 {
+        return e;
+    }
+    files.opens[o].offset = place;
+    used as u64
+}
+
+/// ioctl(d, what, address), for a terminal.
+#[total]
+pub fn device(tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize, files: &Files, archive: usize,
+    store: usize, terminal: &mut Terminal, d: u64, what: u64, address: u64) -> u64
+    requires { specs.Kept archive store files.now × specs.Sane pages tables.old owners.old user.old × (who < 16) × specs.Steady terminal.old }
+    ensures sane { specs.Sane pages tables.new owners.new user.new }
+    ensures apart { specs.Apart who tables.old user.old tables.new user.new }
+    ensures steady { specs.Steady terminal.new }
+{
+    let o = match opened(files, archive, store, who, d) {
+        None => return error(BAD_DESCRIPTOR),
+        Some(o) => o,
+    };
+    if !terminal.present || !matches!(files.opens[o].kind, Kind::Console) {
+        return error(25);
+    }
+    match what {
+        21505 => {
+            let settings = terminal.settings;
+            give(tables, owners, user, pages, who, address, &settings)
+        }
+        21506 | 21507 | 21508 => {
+            let mut settings = [0; 36];
+            if !take(tables, owners, user, pages, who, address, &mut settings) {
+                return error(BAD_ADDRESS);
+            }
+            crate::terminal::set(terminal, &settings);
+            0
+        }
+        21523 => {
+            let mut size = [0; 8];
+            size[0] = (terminal.rows % 256) as u8;
+            size[2] = (terminal.columns % 256) as u8;
+            size[1] = (terminal.rows / 256 % 256) as u8;
+            size[3] = (terminal.columns / 256 % 256) as u8;
+            give(tables, owners, user, pages, who, address, &size)
+        }
+        _ => error(25),
+    }
+}
+
+/// Whether a read or a write at `d` has an answer at once: Linux's bits for poll.
+#[total]
+fn prepared(files: &Files, archive: usize, store: usize, pipes: &[Pipe; 16], terminal: &Terminal, who: usize, d: u64, events: u64) -> u64
+    requires { specs.Kept archive store files.now × (who < 16) × (length pipes.now ≡ 16) }
+    ensures { result < 65536 }
+{
+    let o = match opened(files, archive, store, who, d) {
+        None => return 32,
+        Some(o) => o,
+    };
+    let open = files.opens[o];
+    let read = events % 2;
+    let write = events / 4 % 2 * 4;
+    match open.kind {
+        Kind::Console => write + if terminal.ready != 0 || terminal.ended || !terminal.present { read } else { 0 },
+        Kind::Pipe => {
+            let pipe = pipes[open.index % 16];
+            if open.read {
+                let end = if joined(files, archive, store, open.index % 16, true) { 0 } else { 16 };
+                end + if pipe.start != pipe.end { read } else { 0 }
+            } else {
+                let end = if joined(files, archive, store, open.index % 16, false) { 0 } else { 8 };
+                end + if pipe.end != 65536 { write } else { 0 }
+            }
+        }
+        _ => read + write,
+    }
+}
+
+/// poll(address, count, ..): how many of the descriptors have something, and says so in the program's memory.
+#[total]
+pub fn poll(tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize, files: &Files, archive: usize,
+    store: usize, pipes: &[Pipe; 16], terminal: &Terminal, address: u64, count: u64) -> Result<u64, u64>
+    requires {
+        specs.Kept archive store files.now × specs.Sane pages tables.old owners.old user.old × (who < 16) × (length pipes.now ≡ 16)
+    }
+    ensures sane { specs.Sane pages tables.new owners.new user.new }
+    ensures apart { specs.Apart who tables.old user.old tables.new user.new }
+    ensures few { ((n : ℕ) → result ≡ Ok n → n ≤ 64) × ((e : ℕ) → result ≡ Err e → (0 < e) × (e < 4096)) }
+{
+    if 64 < count {
+        return Err(INVALID);
+    }
+    if 1073741824 <= address {
+        return if count == 0 { Ok(0) } else { Err(BAD_ADDRESS) };
+    }
+    let mut some = 0;
+    let mut i = 0;
+    while i < count {
+        let word = match word_at(tables, owners, user, pages, who, address + i * 8) {
+            None => return Err(BAD_ADDRESS),
+            Some(word) => word,
+        };
+        let d = word % 4294967296;
+        let events = word / 4294967296 % 65536;
+        // A negative one is to be left out.
+        let has = if 2147483648 <= d { 0 } else { prepared(files, archive, store, pipes, terminal, who, d, events) };
+        let bytes = [(has % 256) as u8, (has / 256) as u8];
+        if give(tables, owners, user, pages, who, address + i * 8 + 6, &bytes) != 0 {
+            return Err(BAD_ADDRESS);
+        }
+        if has != 0 {
+            some += 1;
+        }
+        i += 1;
+    }
+    Ok(some)
+}

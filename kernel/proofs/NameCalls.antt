@@ -1,0 +1,260 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The system calls on names: the table of files stays in order.
+
+from RattleGenerated.Prelude use ThisTarget
+mod NameCalls ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc
+from RattleGenerated.Prelude use Bool, List, Option, Some, [], false, inl, inr, length, refl, take, true, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, set
+from std.Path use ap, subst, sym, ◌∙◌
+from native.List use get_or-set-ne, get_or-set_same, length-append, length-drop, length-set, length-take_of_le
+from Rattle.kernel.types use files-File, files-Files, files-Open, names-Name
+from Rattle.kernel.specs use Busy, Kept, LeadsTo, Names, Sized, Within, error, file, named, opening, slot, spelled
+from Rattle.kernel.specs.Files use no_file, no_open
+from Rattle.kernel.crate.proofs.Memory use patch-length
+from Rattle.kernel.crate.needs use
+    name_calls-allow-returns-goal,
+    name_calls-enter-returns-goal,
+    name_calls-longest-index-requires-goal,
+    name_calls-name_at-in_bounds-files-files-goal,
+    name_calls-name_at-resolve-requires-goal,
+    name_calls-remove-reclaim-requires-goal,
+    name_calls-remove-returns-clause-does-goal,
+    name_calls-status-about-requires-goal
+
+-- ## What is in the table
+
+pub item-at : {A : Type 0} (l : List A) (d : A) (i : ℕ) {v : A} → get_elem? l i ≡ Some v → get_or l i d ≡ v
+item-at l d i {v} is = grind (get_elem?-eq-get_or l d {n = i}, at_bound l i is, is)
+
+pub never : {b : Bool} → b ≡ true → b ≡ false → ⊥
+never t f = grind_qf only (t, f)
+
+-- What a descriptor leads to is one of the 128 open things.
+pub led : (files : files-Files) (who d : ℕ) (r : Option ℕ) (o : ℕ) → LeadsTo files who d r → r ≡ Some o → o < 128
+led files who d r o (inl none) is = absurd (grind_qf only (none.0, is))
+led files who d r o (inr (p, some, small, _)) is =
+    let same : p ≡ o = grind_qf only (some, is) in
+    omega (same, small)
+
+-- An open thing is about one of the 512 files.
+pub open-index : (archive store : ℕ) (files : files-Files) (o : ℕ) {v : files-Open} → Kept archive store files → o < 128
+    → get_elem? files.opens o ≡ Some v → v.index < 512
+open-index archive store files o k o< is = subst (λ x. x.index < 512) (item-at files.opens no_open o is) (k.5 o o<).0
+
+pub item-sized : (archive store : ℕ) (files : files-Files) (i : ℕ) {v : files-File} → Kept archive store files
+    → get_elem? files.files i ≡ Some v → Sized v.name
+item-sized archive store files i k is =
+    let i< : i < 512 = omega (at_bound files.files i is, k.0) in
+    subst (λ x. Sized x.name) (item-at files.files no_file i is) (k.3 i i<).0
+
+-- Another file at place `i`, whose bytes lie where the old one's do.
+abbrev pub put-file : files-Files → ℕ → files-File → files-Files
+put-file files i g = record { files = set files.files i g; opens = files.opens; slots = files.slots }
+
+abbrev pub Alike-place : files-File → files-File → Type 0
+Alike-place g v = (g.stored ≡ v.stored) × (g.at ≡ v.at) × (g.space ≡ v.space) × (g.length ≡ v.length)
+
+pub put-same : (files : files-Files) (i : ℕ) (g : files-File) → i < length files.files → file (put-file files i g) i ≡ g
+put-same files i g i< = get_or-set_same files.files i g no_file i<
+
+pub put-other : (files : files-Files) (i j : ℕ) (g : files-File) → i ≢ j → file (put-file files i g) j ≡ file files j
+put-other files i j g ne = get_or-set-ne files.files i j g no_file ne
+
+pub same-or-not : (i j : ℕ) → (i ≡ j) ⊎ (i ≢ j)
+same-or-not i j =
+    let three : (i ≡ j) ⊎ (i < j) ⊎ (j < i) = omega in
+    elim three [
+      inl e ↦ inl e
+    | inr (inl l) ↦ inr (λ e. absurd (omega (l, e)))
+    | inr (inr g) ↦ inr (λ e. absurd (omega (g, e))) ]
+
+pub kept-put : (archive store : ℕ) (files : files-Files) (i : ℕ) (g : files-File) {v : files-File} → Kept archive store files
+    → get_elem? files.files i ≡ Some v → Sized g.name → Alike-place g v → Kept archive store (put-file files i g)
+kept-put archive store files i g {v} k is sized same =
+    ( length-set files.files i g ∙ k.0, k.1, k.2
+    , (λ j j<.
+        let p : _ = place j in
+        let was : _ = k.3 j j< in
+        ( elim (same-or-not i j) [
+            inl e ↦ subst (λ n. Sized (file (put-file files i g) n).name) e (subst (λ x. Sized x.name) (sym here) sized)
+          | inr ne ↦ subst (λ x. Sized x.name) (sym (put-other files i j g ne)) was.0 ]
+        , (λ s. omega (p.1, p.3, was.1 (sym p.0 ∙ s)))
+        , (λ s. let w : _ = was.2 (sym p.0 ∙ s) in (omega (p.1, p.2, w.0), omega (p.2, p.3, w.1))) ))
+    , (λ a b a< b< ne sa sb.
+        let p : _ = place a in
+        let q : _ = place b in
+        elim (k.4 a b a< b< ne (sym p.0 ∙ sa) (sym q.0 ∙ sb)) [
+          inl l ↦ inl (omega (l, p.1, p.2, q.1))
+        | inr r ↦ inr (omega (r, p.1, q.1, q.2)) ])
+    , k.5, k.6 )
+  where
+    here : file (put-file files i g) i ≡ g
+    here = put-same files i g (at_bound files.files i is)
+    old : file files i ≡ v
+    old = item-at files.files no_file i is
+    place : (j : ℕ) → Alike-place (file (put-file files i g) j) (file files j)
+    place j = elim (same-or-not i j) [
+        inl e ↦ subst (λ n. Alike-place (file (put-file files i g) n) (file files n)) e
+          ( ap (λ x. x.stored) here ∙ same.0 ∙ sym (ap (λ x. x.stored) old)
+          , ap (λ x. x.at) here ∙ same.1 ∙ sym (ap (λ x. x.at) old)
+          , ap (λ x. x.space) here ∙ same.2 ∙ sym (ap (λ x. x.space) old)
+          , ap (λ x. x.length) here ∙ same.3 ∙ sym (ap (λ x. x.length) old) )
+      | inr ne ↦
+          let o : _ = put-other files i j g ne in
+          (ap (λ x. x.stored) o, ap (λ x. x.at) o, ap (λ x. x.space) o, ap (λ x. x.length) o) ]
+
+-- The same table, however its files are written.
+pub kept-as : (archive store : ℕ) (files : files-Files) {l m : List files-File} → l ≡ m
+    → Kept archive store (record { files = m; opens = files.opens; slots = files.slots })
+    → Kept archive store (record { files = l; opens = files.opens; slots = files.slots })
+kept-as archive store files e k =
+    subst (λ x. Kept archive store (record { files = x; opens = files.opens; slots = files.slots })) (sym e) k
+
+pub sized-as : {b c : List ℕ} {m n : ℕ} → b ≡ c → m ≡ n → (length c ≡ 200) × (n ≤ 200) → (length b ≡ 200) × (m ≤ 200)
+sized-as e f h = (ap length e ∙ h.0, omega (f, h.1))
+
+-- A name in a folder is longer than the folder's.
+pub longer : (n f : names-Name) (a b : List ℕ) → Sized n → Sized f → a ≡ take n.length n.bytes → b ≡ take f.length f.bytes
+    → Within a b → f.length < n.length
+longer n f a b sn sf ea eb (rest, is) =
+    let la : length a ≡ n.length = ap length ea ∙ length-take_of_le n.length n.bytes (omega (sn.0, sn.1)) in
+    let lb : length b ≡ f.length = ap length eb ∙ length-take_of_le f.length f.bytes (omega (sf.0, sf.1)) in
+    let both : length a ≡ length b + suc (length rest) = ap length is ∙ length-append b (47 ∷ rest) in
+    omega (la, lb, both)
+
+pub no-error : (e n : ℕ) → n < 4096 → e ≡ error n → e ≡ 0 → ⊥
+no-error e n h is zero_ = absurd (omega (h, is, zero_))
+
+-- ## name_at and status
+
+pub name_calls-name_at-in_bounds-files-files {𝓁} : name_calls-name_at-in_bounds-files-files-goal {𝓁}
+name_calls-name_at-in_bounds-files-files known =
+    open-index known.args.archive known.args.store known.args.files.now known.in-Some.field-0 known.requires.2
+      (led known.args.files.now known.args.who known.args.at known.opened.result known.in-Some.field-0 known.opened.ensures.value known.in-Some.is)
+      known.element-files-opens.is
+
+pub name_calls-name_at-resolve-requires {𝓁} : name_calls-name_at-resolve-requires-goal {𝓁}
+name_calls-name_at-resolve-requires known = elim known.after-if-path-eq47.branch [
+      inl way ↦ subst (λ n. Sized n) (sym way.base-is) known.requires.3
+    | inr way ↦
+        subst (λ n. Sized n) (sym way.base-is)
+          (item-sized known.args.archive known.args.store known.args.files.now way.element-files-opens.value.index known.requires.2
+            way.element-files-files.is) ]
+
+pub name_calls-status-about-requires {𝓁} : name_calls-status-about-requires-goal {𝓁}
+name_calls-status-about-requires known =
+    ( known.requires.0.0
+    , open-index known.args.archive known.args.store known.args.files.now known.in_ok-opened.field-0 known.requires.0
+        (led known.args.files.now known.args.who known.args.d known.opened.result known.in_ok-opened.field-0 known.opened.ensures.value
+          known.in_ok-opened.is)
+        known.element-files-opens.is )
+
+-- ## remove
+
+pub name_calls-remove-reclaim-requires {𝓁} : name_calls-remove-reclaim-requires-goal {𝓁}
+name_calls-remove-reclaim-requires known =
+    rw (known.len-3.ensures.value, known.len-4.ensures.value)
+      (kept-put (length known.args.archive.now) (length known.args.store.now) known.args.files.old known.in-Some.field-0 _ known.requires.0.0
+        known.element-files-files.is
+        (item-sized (length known.args.archive.now) (length known.args.store.now) known.args.files.old known.in-Some.field-0
+          known.requires.0.0 known.element-files-files.is)
+        (refl, refl, refl, refl))
+
+busy-same : (f h : files-Files) (i : ℕ) → h.opens ≡ f.opens → h.slots ≡ f.slots → Busy f i → Busy h i
+busy-same f h i opens slots (d, d<, used, index, kind) =
+    let s : slot h d ≡ slot f d = ap (λ l. get_or l d _) slots in
+    let o : opening h (slot h d).to ≡ opening f (slot f d).to
+      = ap (λ n. opening h n) (ap (λ x. x.to) s) ∙ ap (λ l. get_or l (slot f d).to no_open) opens in
+    (d, d<, ap (λ x. x.used) s ∙ used, ap (λ x. x.index) o ∙ index, ap (λ x. x.kind) o ∙ kind)
+
+pub name_calls-remove-returns-clause-does {𝓁} : name_calls-remove-returns-clause-does-goal {𝓁}
+name_calls-remove-returns-clause-does known =
+    let f : files-Files = known.args.files.old in
+    let h : files-Files = known.args.files.new in
+    let i : ℕ = known.in-Some.field-0 in
+    let v : files-File = known.element-files-files.value in
+    let gone : files-File
+      = record { used = false; folder = v.folder; made = v.made; away = v.away; mode = v.mode; stored = v.stored; at = v.at
+               ; space = v.space; length = v.length; name = v.name } in
+    let old : file f i ≡ v = item-at f.files no_file i known.element-files-files.is in
+    let here : file (put-file f i gone) i ≡ gone = put-same f i gone (at_bound f.files i known.element-files-files.is) in
+    let hit : _ = known.find.ensures.hit i known.in-Some.is in
+    let text : known.index-text.result.now ≡ spelled known.args.name.now = known.index-text.ensures.value in
+    let did : _ = known.reclaim.ensures.does in
+    let same_folder : v.folder ≡ known.args.folder = elim known.if-folder.branch [
+        inl way ↦
+          ap (λ x. x.folder) (sym old ∙ item-at f.files no_file i way.element-files-files.is) ∙ way.if-not-folder.is ∙ sym way.if-folder.is
+      | inr way ↦
+          ap (λ x. x.folder) (sym old ∙ item-at f.files no_file i way.element-files-files.is) ∙ way.if-folder-else-folder.is
+          ∙ sym way.if-folder.is ] in
+    let empty : known.args.folder ≡ true → (j : ℕ) → j < 512 → (file f j).used ≡ true
+          → Within (named f j) (spelled known.args.name.now) → ⊥
+      = λ here_ j j< used in_. elim known.if-folder.branch [
+          inl way ↦ way.filled.ensures.value way.if-filled.is j j< used (subst (λ t. Within (named f j) t) (sym text) in_)
+        | inr way ↦ never here_ way.if-folder.is ] in
+    inr
+      ( refl
+      , ( i, hit.0
+        , (hit.1.0, hit.1.1 ∙ text)
+        , ap (λ x. x.folder) old ∙ same_folder
+        , elim (did.0.1 i hit.0) [ inl e ↦ ap (λ x. x.used) (e ∙ here) | inr c ↦ c.1 ]
+        , empty
+        , (λ j j< ne used.
+            let other : file (put-file f i gone) j ≡ file f j = put-other f i j gone (λ e. ne (sym e)) in
+            elim (did.0.1 j j<) [
+              inl e ↦ e ∙ other
+            | inr c ↦ absurd (never (ap (λ x. x.used) other ∙ used) c.0) ])
+        , (λ j j< busy. elim (did.0.1 j j<) [
+              inl e ↦ elim (same-or-not i j) [
+                inl at_i ↦
+                  let g : file h j ≡ gone = e ∙ ap (λ n. file (put-file f i gone) n) (sym at_i) ∙ here in
+                  let w : file f j ≡ v = ap (λ n. file f n) (sym at_i) ∙ old in
+                  rw (g, w) refl
+              | inr ne ↦ rw (e ∙ put-other f i j gone ne) refl ]
+            | inr c ↦ absurd (c.2 (busy-same f h j did.0.0 did.1 busy)) ]) )
+      , did.0.0, did.1 )
+
+-- ## allow and enter
+
+pub name_calls-allow-returns {𝓁} : name_calls-allow-returns-goal {𝓁}
+name_calls-allow-returns known =
+    let k : _ = known.requires.0 in
+    let f : files-Files = known.args.files.old in
+    rw known.end-files (elim known.match-find.branch [
+      inl way ↦ kept-as known.args.archive known.args.store f way.files-files-is k
+    | inr way ↦
+        let sized : _ = item-sized known.args.archive known.args.store f way.in-Some.field-0 k way.element-files-files.is in
+        let one : _
+          = kept-put known.args.archive known.args.store f way.in-Some.field-0
+              (record way.element-files-files.value { mode = known.args.mode % 512 }) k way.element-files-files.is sized (refl, refl, refl, refl) in
+        kept-as known.args.archive known.args.store f way.files-files-is
+          (kept-put known.args.archive known.args.store
+            (put-file f way.in-Some.field-0 (record way.element-files-files.value { mode = known.args.mode % 512 })) way.in-Some.field-0 _ one
+            way.element-files-files-2.is
+            (item-sized known.args.archive known.args.store
+              (put-file f way.in-Some.field-0 (record way.element-files-files.value { mode = known.args.mode % 512 })) way.in-Some.field-0 one
+              way.element-files-files-2.is)
+            (refl, refl, refl, refl)) ])
+
+pub name_calls-enter-returns {𝓁} : name_calls-enter-returns-goal {𝓁}
+name_calls-enter-returns known zero_ = elim known.match-find.branch [
+      inl way ↦ absurd (no-error known.match-find.value way.missing.result (elim way.missing.ensures.value [ inl two ↦ omega two | inr twenty ↦ omega twenty ]) (way.value-is ∙ way.error.ensures.value) zero_)
+    | inr way ↦ elim way.if-folder.branch [
+        inl fold ↦
+          let hit : _ = known.find.ensures.hit way.in-Some.field-0 way.in-Some.is in
+          ( way.in-Some.field-0, hit.0, (hit.1.0, hit.1.1 ∙ known.index.ensures.value)
+          , ap (λ x. x.folder) (item-at known.args.files.now.files no_file way.in-Some.field-0 way.element-files-files.is) ∙ fold.if-folder.is )
+      | inr no_ ↦
+          absurd (no-error known.match-find.value 20 omega (way.value-is ∙ no_.value-is ∙ no_.error-else-folder.ensures.value) zero_) ] ]
+
+-- ## longest and rename
+
+pub name_calls-longest-index-requires {𝓁} : name_calls-longest-index-requires-goal {𝓁}
+name_calls-longest-index-requires known =
+    let s : _ = item-sized known.args.archive known.args.store known.args.files.now known.loop-i.i known.requires.0 known.element-files-files.is in
+    omega (s.0, s.1)

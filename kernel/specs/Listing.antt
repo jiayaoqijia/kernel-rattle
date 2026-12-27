@@ -1,0 +1,97 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What getdents64 gives: the names in a folder.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, drop, eqb, length, ltb, min, not, true, ℕ, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌, ◌∷◌
+from native.List use replicate, set
+from Rattle.kernel.types use files-Files
+from Rattle.kernel.types use File as KindFile
+from Rattle.kernel.specs.Bytes use word
+from Rattle.kernel.specs.Descriptors use Leading
+from Rattle.kernel.specs.Files use file, named, opening
+from Rattle.kernel.specs.Memory use Refused, error
+from Rattle.kernel.specs.Paging use Put, Reaches, Same
+from Rattle.kernel.specs.Paths use has, same_text
+
+-- What comes behind the folder's name and a slash.
+abbrev pub behind : List ℕ → List ℕ → List ℕ
+behind folder name = drop (length folder + 1) name
+
+-- Whether `name` lies in the folder itself, and not in one within it: it is the folder's name, a slash, and a part that isn't
+-- empty and has no slash.
+abbrev pub directly : List ℕ → List ℕ → Bool
+directly folder name =
+    same_text name (folder ++ (47 ∷ behind folder name)) && not (same_text (behind folder name) []) && not (has 47 (behind folder name))
+
+-- The name to give for a place: `.` for 0, `..` for 1, and then those of the table's entries. Empty, if the entry has no
+-- name or doesn't lie in the folder.
+abbrev pub entry_text : files-Files → List ℕ → ℕ → List ℕ
+entry_text files folder place =
+    cond (eqb place 0) [ 46 ]
+        (cond (eqb place 1) [ 46, 46 ]
+            (cond ((file files (place - 2)).used && directly folder (named files (place - 2))) (behind folder (named files (place - 2))) []))
+
+-- Linux's number for a folder, or for a file.
+abbrev pub entry_kind : files-Files → ℕ → ℕ
+entry_kind files place = cond (ltb place 2) 4 (cond (file files (place - 2)).folder 4 8)
+
+-- The number that stat gives too. `index` is the folder's entry, and `..` always has the root's.
+abbrev pub entry_number : ℕ → ℕ → ℕ
+entry_number index place = cond (eqb place 0) (index + 1) (cond (eqb place 1) 1 (place - 1))
+
+-- A record is as long as its parts, up to a multiple of 8, with at least one zero behind the name.
+abbrev pub record_size : ℕ → ℕ
+record_size n = (19 + n + 1 + 7) / 8 * 8
+
+-- The record: the entry's number, the place to go on at, the record's own length, the kind, and the name with its zeros.
+abbrev pub entry_record : ℕ → ℕ → ℕ → List ℕ → List ℕ
+entry_record number next kind text =
+    word number
+    ++ (word next
+        ++ ([ record_size (length text) % 256, record_size (length text) / 256, kind ]
+            ++ (text ++ replicate (record_size (length text) - (19 + length text)) 0)))
+
+-- What a place adds to the answer.
+abbrev pub given_at : files-Files → ℕ → ℕ → List ℕ
+given_at files index place =
+    cond (same_text (entry_text files (named files index) place) []) []
+        (entry_record (entry_number index place) (place + 1) (entry_kind files place) (entry_text files (named files index) place))
+
+-- The records of the `n` places from `from_` on.
+abbrev pub listing : files-Files → ℕ → ℕ → ℕ → List ℕ
+listing files index from_ zero = []
+listing files index from_ (suc n) = listing files index from_ n ++ given_at files index (from_ + n)
+
+-- The answer is as many records as fit in `count` bytes and in 4096, and the next call goes on behind them.
+abbrev pub DoesList :
+    ℕ → ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → files-Files → files-Files → ℕ → ℕ → ℕ → ℕ → Type 0
+DoesList pages who tables user after_tables after_owners after_user files after_files d address count result =
+    (Same who tables user after_tables after_user × (after_files ≡ files) × (result ≡ error 9) × ((o : ℕ) → Leading files who d o → ⊥))
+    ⊎ ((o : ℕ) × Leading files who d o
+       × ((Same who tables user after_tables after_user × (after_files ≡ files) × (result ≡ error 20)
+           × ((opening files o).kind ≡ KindFile → (file files (opening files o).index).folder ≢ true))
+          ⊎ (((opening files o).kind ≡ KindFile) × ((file files (opening files o).index).folder ≡ true)
+             × ((n : ℕ)
+                -- Either no place is left, or the next record doesn't fit.
+                × ((514 ≤ (opening files o).offset + n)
+                   ⊎ (min count 4096
+                      < length (listing files (opening files o).index (opening files o).offset n)
+                        + length (given_at files (opening files o).index ((opening files o).offset + n))))
+                × (length (listing files (opening files o).index (opening files o).offset n) ≤ min count 4096)
+                × ((Same who tables user after_tables after_user × (after_files ≡ files)
+                    × (listing files (opening files o).index (opening files o).offset n ≡ [])
+                    × (((result ≡ 0) × (514 ≤ (opening files o).offset + n))
+                       ⊎ ((result ≡ error 22) × ((opening files o).offset + n < 514))))
+                   ⊎ (Same who tables user after_tables after_user × (after_files ≡ files) × (result ≡ error 14)
+                      × Refused pages who tables after_owners address
+                          (length (listing files (opening files o).index (opening files o).offset n)) true)
+                   ⊎ ((result ≡ length (listing files (opening files o).index (opening files o).offset n)) × (0 < result)
+                      × ((s : ℕ) × Reaches who tables address result true s
+                         × Put who tables user after_tables after_user s
+                             (listing files (opening files o).index (opening files o).offset n))
+                      × (after_files
+                         ≡ record files
+                             { opens = set files.opens o (record (opening files o) { offset = (opening files o).offset + n }) })))))))

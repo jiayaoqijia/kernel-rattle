@@ -1,0 +1,276 @@
+// Copyright 2026 The kernel-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The system calls about memory, and how the kernel reads and writes what a call's arguments point to.
+
+use crate::calls::{error, least, BAD_ADDRESS, INVALID, NO_MEMORY, TOO_LONG};
+use crate::machine::machine_random;
+use crate::memory::{number, put_word};
+use crate::paging::{deliver, discard, fetch, find, promise, protect, reach};
+use crate::program::{LIMIT, LOWEST, MIDDLE};
+
+/// Puts an answer of some call at `address`.
+#[total]
+pub fn give(tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize, address: u64, bytes: &[u8]) -> u64
+    requires { specs.Sane pages tables.old owners.old user.old × (who < 16) × (0 < length bytes.now) }
+    ensures sane { specs.Sane pages tables.new owners.new user.new }
+    ensures apart { specs.Apart who tables.old user.old tables.new user.new }
+    ensures does {
+        specs.DoesGive pages who tables.old user.old tables.new owners.new user.new address bytes.now result
+    }
+{
+    match reach(tables, owners, user, pages, who, address, bytes.len(), true) {
+        None => error(BAD_ADDRESS),
+        Some(s) => {
+            deliver(tables, owners, user, pages, who, s, bytes);
+            0
+        }
+    }
+}
+
+/// Copies what an argument of some call points to. Gives false if the program can't read all of it.
+#[total]
+pub fn take(tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize, address: u64, out: &mut [u8]) -> bool
+    requires { specs.Sane pages tables.old owners.old user.old × (who < 16) × (0 < length out.old) }
+    ensures sane { specs.Sane pages tables.new owners.new user.new }
+    ensures apart { specs.Apart who tables.old user.old tables.new user.new }
+    ensures same { specs.Same who tables.old user.old tables.new user.new }
+    ensures long { length out.new ≡ length out.old }
+    ensures does { specs.DoesTake pages who tables.old user.old owners.new address out.new result }
+{
+    match reach(tables, owners, user, pages, who, address, out.len(), false) {
+        None => false,
+        Some(s) => {
+            fetch(tables, user, pages, who, s, out);
+            true
+        }
+    }
+}
+
+/// The text at `address`, up to its zero, in `out`. Gives its length.
+#[total]
+pub fn text_at(tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize, address: u64,
+    out: &mut [u8]) -> Result<usize, u64>
+    requires { specs.Sane pages tables.old owners.old user.old × (who < 16) }
+    ensures sane { specs.Sane pages tables.new owners.new user.new }
+    ensures apart { specs.Apart who tables.old user.old tables.new user.new }
+    ensures same { specs.Same who tables.old user.old tables.new user.new }
+    ensures long { length out.new ≡ length out.old }
+    ensures hit { (n : ℕ) → result ≡ Ok n → (n ≤ length out.new) × specs.Text who tables.old user.old address (take n out.new) }
+    ensures failed { (e : ℕ) → result ≡ Err e → (0 < e) × (e < 4096) }
+{
+    if 1073741824 <= address {
+        return Err(BAD_ADDRESS);
+    }
+    let mut i = 0;
+    loop {
+        match reach(tables, owners, user, pages, who, address + i as u64, 1, false) {
+            None => return Err(BAD_ADDRESS),
+            Some(s) => {
+                let mut one = [0; 1];
+                fetch(tables, user, pages, who, s, &mut one);
+                let c = one[0];
+                if c == 0 {
+                    return Ok(i);
+                }
+                if i == out.len() {
+                    return Err(TOO_LONG);
+                }
+                out[i] = c;
+            }
+        }
+        i += 1;
+    }
+}
+
+/// mmap(address, size, protection, flags, ..), for new memory only.
+#[total]
+pub fn map(tables: &mut [u64], owners: &mut [u64], user: &[u8], pages: usize, who: usize, address: u64, size: u64, protection: u64,
+    flags: u64) -> u64
+    requires { specs.Sane pages tables.old owners.old user.now × (who < 16) }
+    ensures sane { specs.Sane pages tables.new owners.new user.now }
+    ensures apart { specs.Apart who tables.old user.now tables.new user.now }
+    ensures does { specs.DoesMap who tables.old tables.new user.now address size protection flags result }
+{
+    // Private and anonymous. 16 is that it has to be at `address`, over anything that is there.
+    if size == 0 || flags % 4 != 2 || flags / 32 % 2 != 1 {
+        return error(INVALID);
+    }
+    if 1073741824 < size {
+        return error(NO_MEMORY);
+    }
+    let count = (size as usize + 4095) / 4096;
+    let write = protection / 2 % 2 == 1;
+    let run = protection / 4 % 2 == 1;
+    if flags / 16 % 2 == 1 {
+        return match range(address, size) {
+            None => error(NO_MEMORY),
+            Some((first, count)) => {
+                if first < LOWEST {
+                    return error(INVALID);
+                }
+                discard(tables, owners, user, pages, who, first, count, false);
+                promise(tables, owners, user, pages, who, first, count, write, run);
+                address
+            }
+        };
+    }
+    // Like Linux, large ones begin at a multiple of 2 MiB.
+    let step = if count < 512 { 1 } else { 512 };
+    let found = match find(tables, who, MIDDLE, LIMIT, count, step) {
+        None => find(tables, who, LOWEST, LIMIT, count, step),
+        found => found,
+    };
+    match found {
+        None => error(NO_MEMORY),
+        Some(first) => {
+            promise(tables, owners, user, pages, who, first, count, write, run);
+            first as u64 * 4096
+        }
+    }
+}
+
+/// The pages that `size` bytes at `address` take: the first one, and how many.
+#[total]
+fn range(address: u64, size: u64) -> Option<(usize, usize)>
+    ensures {
+        (first count : ℕ) → result ≡ Some (first, count)
+        → (address ≡ first * 4096) × (count ≡ (size + 4095) / 4096) × (first + count ≤ 262144)
+    }
+{
+    if address % 4096 != 0 || 1073741824 < size {
+        return None;
+    }
+    let first = address / 4096;
+    let count = (size + 4095) / 4096;
+    if 262144 - count < first { None } else { Some((first as usize, count as usize)) }
+}
+
+/// munmap(address, size)
+#[total]
+pub fn unmap(tables: &mut [u64], owners: &mut [u64], user: &[u8], pages: usize, who: usize, address: u64, size: u64) -> u64
+    requires { specs.Sane pages tables.old owners.old user.now × (who < 16) }
+    ensures sane { specs.Sane pages tables.new owners.new user.now }
+    ensures apart { specs.Apart who tables.old user.now tables.new user.now }
+    ensures does { specs.DoesUnmap who tables.old tables.new user.now address size result }
+{
+    if size == 0 {
+        return error(INVALID);
+    }
+    match range(address, size) {
+        None => error(INVALID),
+        Some((first, count)) => {
+            discard(tables, owners, user, pages, who, first, count, false);
+            0
+        }
+    }
+}
+
+/// mprotect(address, size, protection). Memory that may not be used at all can still be read here.
+#[total]
+pub fn guard(tables: &mut [u64], owners: &[u64], user: &[u8], pages: usize, who: usize, address: u64, size: u64, protection: u64) -> u64
+    requires { specs.Sane pages tables.old owners.now user.now × (who < 16) }
+    ensures sane { specs.Sane pages tables.new owners.now user.now }
+    ensures apart { specs.Apart who tables.old user.now tables.new user.now }
+    ensures does { specs.DoesGuard who tables.old tables.new user.now address size protection result }
+{
+    match range(address, size) {
+        None => error(INVALID),
+        Some((first, count)) => {
+            if protect(tables, owners, user, pages, who, first, count, protection / 2 % 2 == 1, protection / 4 % 2 == 1) {
+                0
+            } else {
+                error(NO_MEMORY)
+            }
+        }
+    }
+}
+
+/// madvise(address, size, advice): 4 is that the bytes can go, so they are zeros from now on.
+/// 8 is that they can go later, or never. 14 and 15 are about huge pages, which there are none of.
+#[total]
+pub fn advise(tables: &mut [u64], owners: &mut [u64], user: &[u8], pages: usize, who: usize, address: u64, size: u64, advice: u64) -> u64
+    requires { specs.Sane pages tables.old owners.old user.now × (who < 16) }
+    ensures sane { specs.Sane pages tables.new owners.new user.now }
+    ensures apart { specs.Apart who tables.old user.now tables.new user.now }
+    ensures does { specs.DoesAdvise who tables.old tables.new user.now address size advice result }
+{
+    if advice == 8 || advice == 14 || advice == 15 {
+        return 0;
+    }
+    if advice != 4 {
+        return error(INVALID);
+    }
+    match range(address, size) {
+        None => error(INVALID),
+        Some((first, count)) => {
+            discard(tables, owners, user, pages, who, first, count, true);
+            0
+        }
+    }
+}
+
+/// brk(address): the program's own data end there from now on, if that can be. Gives where they end.
+#[total]
+pub fn stretch(tables: &mut [u64], owners: &mut [u64], user: &[u8], pages: usize, who: usize, low: usize, high: usize,
+    address: u64) -> usize
+    requires { specs.Sane pages tables.old owners.old user.now × (who < 16) × (low ≤ high) × (high ≤ 1065349120) }
+    ensures sane { specs.Sane pages tables.new owners.new user.now }
+    ensures apart { specs.Apart who tables.old user.now tables.new user.now }
+    ensures inside { (low ≤ result) × (result ≤ 1065349120) }
+    ensures does { specs.DoesStretch who tables.old tables.new user.now low high address result }
+{
+    if address < low as u64 || LIMIT as u64 * 4096 < address {
+        return high;
+    }
+    let wanted = address as usize;
+    let from = (high + 4095) / 4096;
+    let to = (wanted + 4095) / 4096;
+    if from < to {
+        let mut v = from;
+        while v < to {
+            if crate::paging::entry_of(tables, who, v) != 0 {
+                return high;
+            }
+            v += 1;
+        }
+        promise(tables, owners, user, pages, who, from, to - from, true, false);
+    } else if to < from {
+        discard(tables, owners, user, pages, who, to, from - to, false);
+    }
+    wanted
+}
+
+/// getrandom(address, count): at most 256 bytes at once.
+#[total]
+pub fn chance(tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize, address: u64, count: u64) -> u64
+    requires { specs.Sane pages tables.old owners.old user.old × (who < 16) }
+    ensures sane { specs.Sane pages tables.new owners.new user.new }
+    ensures apart { specs.Apart who tables.old user.old tables.new user.new }
+{
+    let n = least(count, 256);
+    if n == 0 {
+        return 0;
+    }
+    let mut out = [0; 256];
+    let mut i = 0;
+    while i < 32 {
+        put_word(&mut out, i * 8, machine_random());
+        i += 1;
+    }
+    let e = give(tables, owners, user, pages, who, address, &out[..n]);
+    if e == 0 { n as u64 } else { e }
+}
+
+/// The word at `address`, or nothing.
+#[total]
+pub fn word_at(tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize, address: u64) -> Option<u64>
+    requires { specs.Sane pages tables.old owners.old user.old × (who < 16) }
+    ensures sane { specs.Sane pages tables.new owners.new user.new }
+    ensures apart { specs.Apart who tables.old user.old tables.new user.new }
+    ensures same { specs.Same who tables.old user.old tables.new user.new }
+    ensures hit { (p : ℕ) → result ≡ Some p → (address + 8 ≤ 1073741824) × specs.WordAt tables.old user.old who address p }
+{
+    let mut out = [0; 8];
+    if take(tables, owners, user, pages, who, address, &mut out) { Some(u64::from_le_bytes(out)) } else { None }
+}

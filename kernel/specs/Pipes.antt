@@ -8,7 +8,7 @@ from RattleGenerated.Prelude use
 from native.List use get_or
 from Rattle.kernel.types use pipes-Pipe
 from Rattle.kernel.specs.Bytes use at
-from Rattle.kernel.specs.Calls use Refused, error
+from Rattle.kernel.specs.Memory use Refused, error
 from Rattle.kernel.specs.Paging use Put, Reaches, Same, byte
 
 abbrev pub pipe : List pipes-Pipe → ℕ → pipes-Pipe
@@ -21,8 +21,8 @@ held room pipes k = take ((pipe pipes k).end - (pipe pipes k).start) (drop (k * 
 -- An empty pipe begins at its room's start, so it isn't full.
 abbrev pub Piped : List ℕ → List pipes-Pipe → Type 0
 Piped room pipes =
-    (length room ≡ 524288) × (length pipes ≡ 8)
-    × ((k : ℕ) → k < 8
+    (length room ≡ 1048576) × (length pipes ≡ 16)
+    × ((k : ℕ) → k < 16
        → ((pipe pipes k).start ≤ (pipe pipes k).end) × ((pipe pipes k).end ≤ 65536)
          × ((pipe pipes k).start ≡ (pipe pipes k).end → (pipe pipes k).end ≡ 0))
 
@@ -56,4 +56,4 @@ DoesPush pages who tables user after_owners room after_room pipes after_pipes k 
        × ((s : ℕ) × (b : List ℕ) × Reaches who tables address n false s
           × (length b ≡ n) × ((i : ℕ) → i < n → at b i ≡ byte tables user who (s + i))
           × (held after_room after_pipes k ≡ held room pipes k ++ b))
-       × ((j : ℕ) → j < 8 → j ≢ k → (pipe after_pipes j ≡ pipe pipes j) × (held after_room after_pipes j ≡ held room pipes j)))
+       × ((j : ℕ) → j < 16 → j ≢ k → (pipe after_pipes j ≡ pipe pipes j) × (held after_room after_pipes j ≡ held room pipes j)))

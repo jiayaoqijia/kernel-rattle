@@ -10,11 +10,15 @@
 set -u
 here=$(cd "$(dirname "$0")" && pwd); kernel=${KERNEL:-$here/bazel-bin/kernel/kernel}
 box=$(mktemp -d); trap 'rm -rf "$box"' EXIT
-names=("$1")
-for a in "${@:2}"; do [ -f "$a" ] && [[ " ${names[*]} " != *" $a "* ]] && names+=("$a"); done
+folder=$(pwd -P); names=("$folder")
+for a in "$@"; do
+    [ -f "$a" ] || continue
+    [[ $a = /* ]] || a=$folder/$a
+    [[ " ${names[*]} " = *" $a "* ]] || names+=("$a")
+done
 input=()
 if [ ! -t 0 ] && [ "$(readlink /proc/self/fd/0)" != /dev/null ]; then cat > "$box/<stdin>"; input=(-C "$box" "<stdin>"); fi
-tar -chf "$box/in.tar" -P --format=ustar "${names[@]}" "${input[@]}" || exit 126
-"$here/run.sh" "$kernel" "$box/in.tar" "$box/out.tar" "$@"; status=$?
+tar -chf "$box/in.tar" -P --format=ustar --no-recursion "${names[@]}" "${input[@]}" || exit 126
+"$here/run.sh" "$kernel" "$box/in.tar" "$box/out.tar" "PWD=$folder" "$@"; status=$?
 tar -xf "$box/out.tar" -P --no-same-owner --touch 2>/dev/null
 exit $status

@@ -1,0 +1,154 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The terminal, sets of signals, and what the host is told.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Small ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use Bool, List, Some, [], cond, drop, eqb, false, inl, inr, length, refl, take, true, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌≡◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from native.List use get_elem?, get_elem?-eq-get_or, get_or
+from std.Path use ap, subst, sym, ◌∙◌
+from native.Bits use bit_and-one, test_bit, test_bit-zero
+from native.List use length-drop, length-take_of_le, take-append-drop, take-set_of_le, take-take, take_left
+from Rattle.kernel.types use files-File
+from Rattle.kernel.specs.Files use Fitting, no_file
+from Rattle.kernel.specs use patch, typed
+from Rattle.kernel.crate.needs use
+    report-files-index-else-stored-requires-goal,
+    report-files-index-name-requires-goal,
+    report-files-index-then-stored-requires-goal,
+    report-files-overflow_add-at-goal,
+    report-files-overflow_add-at-else-stored-goal,
+    signals-member-returns-goal,
+    terminal-drop_first-returns-clause-rest-goal,
+    terminal-take_in-returns-clause-kept-goal,
+    terminal-take_in-returns-then-not-whole_lines-clause-kept-goal
+
+-- ## Signals
+
+pub signals-member-returns {𝓁} : signals-member-returns-goal {𝓁}
+signals-member-returns known =
+    let x : ℕ = known.args.set / 2 ^ (known.args.n - 1) in
+    ap (λ m. eqb m 1) (bit_and-one x) ∙ flag (test_bit x 0) ∙ test_bit-zero x
+  where
+    flag : (b : Bool) → eqb (cond b 1 0) 1 ≡ b
+    flag true = refl
+    flag false = refl
+
+-- ## The terminal
+
+-- The first `r` bytes stay, so what is typed begins with them still.
+keeps : (b c : List ℕ) (r n m : ℕ) → r ≤ n → r ≤ m → take r c ≡ take r b → (rest : List ℕ) × (take m c ≡ take r (take n b) ++ rest)
+keeps b c r n m rn rm same =
+    ( drop r (take m c)
+    , sym (take-append-drop r (take m c))
+      ∙ ap (λ l. l ++ drop r (take m c))
+          (take-take r m c ∙ ap (λ k. take k c) (grind (rm)) ∙ same ∙ sym (take-take r n b ∙ ap (λ k. take k b) (grind (rn)))) )
+
+pub terminal-take_in-returns-then-not-whole_lines-clause-kept {𝓁} : terminal-take_in-returns-then-not-whole_lines-clause-kept-goal {𝓁}
+terminal-take_in-returns-then-not-whole_lines-clause-kept known _ =
+    let t : _ = known.args.terminal.old in
+    let r : ℕ = t.ready in
+    let q : _ = known.requires in
+    let now : (r ≤ known.if-length-lt4096.terminal-length) × (take r known.if-length-lt4096.terminal-bytes ≡ take r t.bytes)
+      = elim known.if-length-lt4096.branch [
+          inl w ↦
+            (omega (w.terminal-length-is, q.2), ap (take r) w.terminal-bytes-is ∙ take-set_of_le r t.bytes t.length known.after-if-typed-eq13.byte q.2)
+        | inr w ↦ (omega (w.terminal-length-is, q.2), ap (take r) w.terminal-bytes-is) ] in
+    let k : _ = keeps t.bytes known.if-length-lt4096.terminal-bytes r t.length known.if-length-lt4096.terminal-length q.2 now.0 now.1 in
+    (k.0, ap typed known.end-terminal ∙ k.1)
+
+pub terminal-take_in-returns-clause-kept {𝓁} : terminal-take_in-returns-clause-kept-goal {𝓁}
+terminal-take_in-returns-clause-kept known _ =
+    let t : _ = known.args.terminal.old in
+    let r : ℕ = t.ready in
+    let q : _ = known.requires in
+    let new : _ = known.after-if-byte-eq127 in
+    let now : (r ≤ new.terminal-length) × (take r new.terminal-bytes ≡ take r t.bytes)
+      = elim new.branch [
+          inl w ↦
+            ( elim w.if-ready-length.branch [
+                inl v ↦ omega (w.terminal-length-is, v.terminal-length-is, v.if-ready-length.is)
+              | inr v ↦ omega (w.terminal-length-is, v.terminal-length-is, q.2) ]
+            , ap (take r) w.terminal-bytes-is )
+        | inr w ↦ elim w.if-byte-eq21.branch [
+            inl v ↦
+              ( omega (w.terminal-length-is, v.terminal-length-is, v.loop-terminal.invariant.0.2)
+              , ap (take r) (w.terminal-bytes-is ∙ v.terminal-bytes-is) )
+          | inr v ↦ elim v.if-byte-eq4.branch [
+              inl u ↦
+                ( omega (w.terminal-length-is, v.terminal-length-is, u.terminal-length-is, q.2)
+                , ap (take r) (w.terminal-bytes-is ∙ v.terminal-bytes-is ∙ u.terminal-bytes-is) )
+            | inr u ↦ elim u.after-if-length.branch [
+                inl s ↦
+                  ( omega (w.terminal-length-is, v.terminal-length-is, u.terminal-length-is, s.terminal-length-is, q.2)
+                  , ap (take r) (w.terminal-bytes-is ∙ v.terminal-bytes-is ∙ u.terminal-bytes-is ∙ s.terminal-bytes-is)
+                    ∙ take-set_of_le r t.bytes t.length known.after-if-typed-eq13.byte q.2 )
+              | inr s ↦
+                  ( omega (w.terminal-length-is, v.terminal-length-is, u.terminal-length-is, s.terminal-length-is, q.2)
+                  , ap (take r) (w.terminal-bytes-is ∙ v.terminal-bytes-is ∙ u.terminal-bytes-is ∙ s.terminal-bytes-is) ) ] ] ] ] in
+    let k : _ = keeps t.bytes new.terminal-bytes r t.length new.terminal-length q.2 now.0 now.1 in
+    (k.0, ap typed known.end-terminal ∙ k.1)
+
+-- Bytes put at the start are the start.
+starts : (l s : List ℕ) (n : ℕ) → n ≡ length s → take n (patch l 0 s) ≡ s
+starts l s n e = ap (λ k. take k (patch l 0 s)) e ∙ take_left s (drop (0 + length s) l)
+
+pub terminal-drop_first-returns-clause-rest {𝓁} : terminal-drop_first-returns-clause-rest-goal {𝓁}
+terminal-drop_first-returns-clause-rest known =
+    let t : _ = known.args.terminal.old in
+    let n : ℕ = known.args.n in
+    let q : _ = known.requires in
+    let s : List ℕ = known.index.result.now in
+    let is : s ≡ drop n (take t.length t.bytes) = known.index.ensures.value in
+    let long : t.length - n ≡ length s
+      = sym (ap length is ∙ length-drop n (take t.length t.bytes)
+             ∙ ap (λ k. k - n) (length-take_of_le t.length t.bytes (omega (q.0.0, q.0.3)))) in
+    ap typed known.end-terminal ∙ ap (take (t.length - n)) known.put.ensures.value ∙ starts t.bytes s (t.length - n) long ∙ is
+
+-- ## The archive for the host
+
+file-is : (l : List files-File) (i : ℕ) {v : files-File} → get_elem? l i ≡ Some v → get_or l i no_file ≡ v
+file-is l i {v} is = grind (get_elem?-eq-get_or l no_file {n = i}, at_bound l i is, is)
+
+pub report-files-index-name-requires {𝓁} : report-files-index-name-requires-goal {𝓁}
+report-files-index-name-requires known =
+    let fits : Fitting (length known.args.archive.now) (length known.args.store.now) known.element-files-files.value
+      = subst (Fitting (length known.args.archive.now) (length known.args.store.now))
+          (file-is known.args.files.now.files known.loop-i.i known.element-files-files.is)
+          (known.requires.0.3 known.loop-i.i known.loop-i-test.is) in
+    omega (fits.0.0, fits.0.1)
+
+pub report-files-overflow_add-at {𝓁} : report-files-overflow_add-at-goal {𝓁}
+report-files-overflow_add-at known =
+    let fits : Fitting (length known.args.archive.now) (length known.args.store.now) known.element-files-files.value
+      = subst (Fitting (length known.args.archive.now) (length known.args.store.now))
+          (file-is known.args.files.now.files known.loop-i.i known.element-files-files.is)
+          (known.requires.0.3 known.loop-i.i known.loop-i-test.is) in
+    omega ((fits.2 known.if-stored.is).0, (fits.2 known.if-stored.is).1, known.requires.2, known.wide_words.address_space)
+
+pub report-files-index-then-stored-requires {𝓁} : report-files-index-then-stored-requires-goal {𝓁}
+report-files-index-then-stored-requires known =
+    let fits : Fitting (length known.args.archive.now) (length known.args.store.now) known.element-files-files.value
+      = subst (Fitting (length known.args.archive.now) (length known.args.store.now))
+          (file-is known.args.files.now.files known.loop-i.i known.element-files-files.is)
+          (known.requires.0.3 known.loop-i.i known.loop-i-test.is) in
+    (omega, omega ((fits.2 known.if-stored.is).0, (fits.2 known.if-stored.is).1))
+
+pub report-files-overflow_add-at-else-stored {𝓁} : report-files-overflow_add-at-else-stored-goal {𝓁}
+report-files-overflow_add-at-else-stored known =
+    let fits : Fitting (length known.args.archive.now) (length known.args.store.now) known.element-files-files.value
+      = subst (Fitting (length known.args.archive.now) (length known.args.store.now))
+          (file-is known.args.files.now.files known.loop-i.i known.element-files-files.is)
+          (known.requires.0.3 known.loop-i.i known.loop-i-test.is) in
+    omega (fits.1 known.if-stored.is, known.requires.1, known.wide_words.address_space)
+
+pub report-files-index-else-stored-requires {𝓁} : report-files-index-else-stored-requires-goal {𝓁}
+report-files-index-else-stored-requires known =
+    let fits : Fitting (length known.args.archive.now) (length known.args.store.now) known.element-files-files.value
+      = subst (Fitting (length known.args.archive.now) (length known.args.store.now))
+          (file-is known.args.files.now.files known.loop-i.i known.element-files-files.is)
+          (known.requires.0.3 known.loop-i.i known.loop-i-test.is) in
+    (omega, omega (fits.1 known.if-stored.is))

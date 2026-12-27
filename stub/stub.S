@@ -6,32 +6,36 @@
 # It starts the processor, enters and leaves user mode, and reaches the devices. It decides nothing:
 # each function here keeps a contract of ../kernel/src/machine.rt, which the kernel's verdict assumes.
 #
-# One processor. Only a program can be interrupted, by the timer. Every address below 4 GiB is mapped to itself.
+# One processor. The timer interrupts a program, or the kernel while `machine_pause` waits, and nothing else. For the kernel
+# every address below 4 GiB is mapped to itself. A program has the first GiB of addresses for its own pages, and sees
+# the kernel's above that only as pages that it can't use. So the image and all the kernel's memory lie above 1 GiB.
 
 .intel_syntax noprefix
 
 # ../kernel/src/machine.rt has the same numbers.
-.set PROGRAMS, 8
-.set TABLES, 0x4000000              # Where the page tables of the programs lie, 515 for each
+.set PROGRAMS, 16
+.set TABLES, 0x44000000             # Where the page tables of the programs lie, 515 for each
 .set TREE, 515 * 4096
 .set TABLE_WORDS, PROGRAMS * 515 * 512
-.set OWNERS, 0x5020000              # A word for each frame, and one more
+.set OWNERS, 0x46040000             # A word for each frame, and one more
 .set OWNERS_LENGTH, 262145
-.set PIPES, 0x5230000
-.set PIPES_LENGTH, PROGRAMS * 65536
-.set QUEUE, 0x52b0000                # Three pages that the disk and the kernel share, and the bytes that go to and fro
-.set BUFFER, 0x52c0000
+.set PIPES, 0x46250000
+.set PIPES_LENGTH, 16 * 65536
+.set QUEUE, 0x46350000              # Three pages that the disk and the kernel share, and the bytes that go to and fro
+.set BUFFER, 0x46360000
 .set BUFFER_LENGTH, 65536
-.set USER, 0x5400000                # Where the programs' memory begins
-.set USER_MOST, 0x40000000          # 1 GiB is what the tables can map
+.set ARENA, 0x46400000              # Files and the kernel's heap, up to the archive
+.set USER, 0x1000000                # The programs' memory: all from 16 MiB to 1 GiB
+.set USER_LENGTH, 0x3f000000
 
 # Offsets into `Frame`.
 .set at_rax, 0; .set at_rbx, 8; .set at_rcx, 16; .set at_rdx, 24; .set at_rsi, 32; .set at_rdi, 40; .set at_rbp, 48; .set at_rsp, 56
 .set at_r8, 64; .set at_r9, 72; .set at_r10, 80; .set at_r11, 88; .set at_r12, 96; .set at_r13, 104; .set at_r14, 112; .set at_r15, 120
 .set at_rip, 128; .set at_flags, 136; .set at_cause, 144; .set at_code, 152; .set at_address, 160
+.set at_base, 168
 
-# The kernel's own stack grows down from 64 MiB, and its image ends below 16 MiB.
-.set stack_top, 0x4000000
+# The kernel's own stack grows down from 1 GiB and 64 MiB, and its image ends below that.
+.set stack_top, 0x44000000
 .set stack_size, 16 << 20
 
 .set KERNEL_CODE, 0x08
@@ -107,7 +111,7 @@ start64:
     xor edx, edx
     xsetbv
     mov edi, offset registers       # Each program starts with the default modes, and zeros
-    mov ecx, PROGRAMS
+    mov ecx, PROGRAMS * 2 + 1
 4:  mov word ptr [rdi], 0x37f
     mov dword ptr [rdi + 24], 0x1f80
     add edi, 1024
@@ -202,21 +206,14 @@ machine_memory:
     mov qword ptr [rdi + 88], rdx
     and rcx, -4096
     mov qword ptr [arena_end], rcx  # The last quarter is the kernel's heap
-    sub rcx, USER
-    jbe stop
+    sub rcx, ARENA
+    jbe poor
     mov rdx, rcx
     shr rdx, 2
     and rdx, -4096
     sub rcx, rdx
-    lea rdx, [rcx + USER]
+    lea rdx, [rcx + ARENA]
     mov qword ptr [arena_next], rdx
-    mov rdx, rcx                    # Half of what is left is the programs', up to 1 GiB
-    shr rdx, 1
-    and rdx, -4096
-    cmp rdx, USER_MOST
-    jbe 1f
-    mov edx, USER_MOST
-1:  mov qword ptr [user_length], rdx
     mov qword ptr [rdi], TABLES
     mov qword ptr [rdi + 8], TABLE_WORDS
     mov qword ptr [rdi + 16], OWNERS
@@ -224,10 +221,8 @@ machine_memory:
     mov qword ptr [rdi + 32], PIPES
     mov qword ptr [rdi + 40], PIPES_LENGTH
     mov qword ptr [rdi + 48], USER
-    mov qword ptr [rdi + 56], rdx
-    sub rcx, rdx                    # and the rest is for files
-    add rdx, USER
-    mov qword ptr [rdi + 64], rdx
+    mov qword ptr [rdi + 56], USER_LENGTH
+    mov qword ptr [rdi + 64], ARENA # The rest is for files
     mov qword ptr [rdi + 72], rcx
     mov rsi, qword ptr [rax + 24]   # The command line, up to its zero
     mov qword ptr [rdi + 96], rsi
@@ -265,6 +260,56 @@ machine_console:
     dec r8
     jmp 1b
 3:  ret
+
+# input() -> the next byte that came in on the first serial port, or 256 if there is none.
+.globl machine_input
+machine_input:
+    mov edx, 0x3fd
+    in al, dx
+    test al, 1
+    mov eax, 256
+    jz 1f
+    mov edx, 0x3f8
+    in al, dx
+    movzx eax, al
+1:  ret
+
+# pause(): rests until the timer has counted a turn.
+.globl machine_pause
+machine_pause:
+    mov eax, APIC
+    mov dword ptr [rax + 0x380], TURN
+    mov byte ptr [resting], 1
+    sti                             # No interrupt comes before the next instruction
+    hlt
+    cmp byte ptr [resting], 0       # The interrupt has turned them off again
+    jne stop
+    ret
+
+# random() -> 64 bits of the processor's random numbers.
+.globl machine_random
+machine_random:
+    rdrand rax
+    jnc machine_random
+    ret
+
+# floats(to, from): copies vector and floating-point registers from one place to another. Places 0 to 15 are the programs', 16
+# has those of a new program, and the others are for the kernel to keep some.
+.globl machine_floats
+machine_floats:
+    cmp rdi, PROGRAMS * 2 + 1
+    jae stop
+    cmp rdi, PROGRAMS
+    je stop
+    cmp rsi, PROGRAMS * 2 + 1
+    jae stop
+    shl edi, 10
+    add edi, offset registers
+    shl esi, 10
+    add esi, offset registers
+    mov ecx, 128
+    rep movsq
+    ret
 
 # output(bytes, length): each byte to QEMU's debug port, which writes them to a file.
 .globl machine_output
@@ -430,7 +475,7 @@ machine_run:
     jae stop
     cmp r8, USER
     jne stop
-    cmp r9, qword ptr [user_length]
+    cmp r9, USER_LENGTH
     jne stop
     cmp byte ptr [rsp + 8], 0       # A new turn: the timer starts again
     je 1f
@@ -455,6 +500,10 @@ machine_run:
     mov eax, 7
     xor edx, edx
     xrstor [rcx]
+    mov ecx, 0xc0000100             # Where `fs` begins
+    mov eax, dword ptr [rdi + at_base]
+    mov edx, dword ptr [rdi + at_base + 4]
+    wrmsr
     mov cr3, rsi
 
     push USER_DATA
@@ -521,7 +570,7 @@ traps:
 
 trap:
     test byte ptr [rsp + 24], 3     # The code segment that it interrupted
-    jz fault
+    jz in_kernel
     push rdi
     mov rdi, qword ptr [frame]
     mov qword ptr [rdi + at_rax], rax
@@ -579,6 +628,21 @@ leave:
     pop rbx
     ret
 
+# The timer, while the kernel rests: it goes on, without interrupts.
+in_kernel:
+    cmp dword ptr [rsp], 32
+    jne fault
+    cmp byte ptr [resting], 0
+    je fault
+    mov byte ptr [resting], 0
+    push rax
+    mov eax, APIC
+    mov dword ptr [rax + 0xb0], 0
+    pop rax
+    add rsp, 16
+    and dword ptr [rsp + 16], 0xfffffdff
+    iretq
+
 # An exception in the kernel itself. Says so, and stops with status 125.
 fault:
     mov edi, offset fault_text
@@ -586,6 +650,15 @@ fault:
     mov edx, 1
     call machine_console
     mov edi, 125
+    jmp machine_off
+
+# The archive lies where the files should.
+poor:
+    mov edi, offset poor_text
+    mov esi, offset poor_length
+    mov edx, 1
+    call machine_console
+    mov edi, 127
     jmp machine_off
 
 # --- What Rattle's runtime expects of libc and Linux ---
@@ -676,6 +749,9 @@ exit:
 fault_text:
     .ascii "kernel: an exception in the kernel itself\n"
 .set fault_length, . - fault_text
+poor_text:
+    .ascii "kernel: too little memory\n"
+.set poor_length, . - poor_text
 .balign 8
 default_modes:
     .long 0x1f80
@@ -703,8 +779,8 @@ gates_pointer:
 .section .bss, "aw", @nobits
 .balign 4096
 kernel_root: .skip 4096
-directories: .skip 4 * 4096
-registers: .skip PROGRAMS * 1024     # XSAVE's area for each program
+kernel_pointers: .skip 4096
+registers: .skip (PROGRAMS * 2 + 1) * 1024 # XSAVE's area for each program, one that never changes, and one more for each program
 arena: .skip 16 * 4096
 gates: .skip 48 * 16
 task: .skip 104
@@ -716,18 +792,18 @@ offered: .skip 8
 done: .skip 8
 saved_rdi: .skip 8
 saved_rcx: .skip 8
-user_length: .skip 8
 values: .skip 64 * 8
 keys: .skip 4
 start_info: .skip 4
 disk: .skip 4
 queue_length: .skip 4
 in_program: .skip 1
+resting: .skip 1
 given: .skip 1
 
-# The program's tables name this page by its address, so the linker puts it at a fixed one.
-.section .kernel_pointers, "aw", @nobits
-.globl kernel_pointers
-kernel_pointers: .skip 4096
+# The programs' tables name these four pages by their addresses, so the linker puts them at fixed ones.
+.section .directories, "aw", @nobits
+.globl directories
+directories: .skip 4 * 4096
 
 .section .note.GNU-stack, "", @progbits

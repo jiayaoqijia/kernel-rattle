@@ -1,0 +1,505 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- getdents64: the names that lie in a folder, and how they look in the program's memory.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Listing ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc
+from RattleGenerated.Prelude use Bool, List, Some, [], cond, drop, eqb, false, inl, inr, length, ltb, min, not, refl, take, true, ℕ, ◌%◌, ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.List use get_elem?, replicate, set
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+from native.List use
+    drop-drop, drop-replicate, drop_left, length-append, length-drop, length-replicate, length-take_of_le, replicate-append-replicate, take_left
+from Rattle.kernel.types use files-File, files-Files, files-Open, names-Name
+from Rattle.kernel.types use File as KindFile
+from Rattle.kernel.specs use
+    DoesList, Kept, Leading, Put, Reaches, Refused, Same, Within, above, behind, directly, entry_kind, entry_number, entry_record, entry_text,
+    error, file, given_at, listing, named, opening, patch, record_size, spelled, word
+from Rattle.kernel.specs.Paths use has, same_text
+from Rattle.kernel.crate.proofs.FileTable use clash, file-is, opening-is
+from Rattle.kernel.crate.proofs.FileCalls use found, index-of, unmoved
+from Rattle.kernel.crate.proofs.NameCalls use item-sized
+from Rattle.kernel.crate.proofs.NameProofs use other_text
+from Rattle.kernel.crate.needs use
+    file_calls-direct-returns-goal,
+    file_calls-entry-index-name-requires-goal,
+    file_calls-entry-returns-clause-unnamed-2-goal,
+    file_calls-entry-returns-then-not-direct-clause-unnamed-2-goal,
+    file_calls-list-in_bounds-files-files-goal,
+    file_calls-list-index-requires-goal,
+    file_calls-list-loop-place-init-goal,
+    file_calls-list-loop-place-preserved-goal,
+    file_calls-list-returns-clause-does-goal,
+    file_calls-list-returns-then-e-ne0-clause-does-goal,
+    file_calls-list-returns-then-not-folder-clause-does-goal,
+    file_calls-list-returns-then-used-eq0-clause-does-goal,
+    file_calls-put_entry-returns-goal
+
+-- ## What lies directly in a folder
+
+same-itself : (a : List ℕ) → same_text a a ≡ true
+same-itself [] = refl
+same-itself (c ∷ a) = grind_qf (same-itself a)
+
+same-means : (a b : List ℕ) → same_text a b ≡ true → a ≡ b
+same-means [] [] _ = refl
+same-means [] (_ ∷ _) e = absurd (grind_qf only (e))
+same-means (_ ∷ _) [] e = absurd (grind_qf only (e))
+same-means (c ∷ a) (d ∷ b) e =
+    let first : c ≡ d = grind (e) in
+    let rest : same_text a b ≡ true = grind (e) in
+    rw (first, same-means a b rest) refl
+
+has-slash : (f rest : List ℕ) → has 47 (f ++ (47 ∷ rest)) ≡ true
+has-slash [] rest = refl
+has-slash (c ∷ f) rest = grind_qf (has-slash f rest)
+
+-- The folder of a name is what comes before its last slash.
+above-in : (f rest : List ℕ) → has 47 rest ≡ false → above (f ++ (47 ∷ rest)) ≡ f
+above-in [] rest no_ = rw no_ refl
+above-in (c ∷ f) rest no_ = rw (has-slash f rest) (ap (λ l. c ∷ l) (above-in f rest no_))
+
+above-deeper : (f rest : List ℕ) → has 47 rest ≡ true → length f < length (above (f ++ (47 ∷ rest)))
+above-deeper [] rest yes_ = rw yes_ omega
+above-deeper (c ∷ f) rest yes_ = rw (has-slash f rest) (omega (above-deeper f rest yes_))
+
+behind-is : (f rest : List ℕ) → behind f (f ++ (47 ∷ rest)) ≡ rest
+behind-is f rest = sym (drop-drop 1 (length f) (f ++ (47 ∷ rest))) ∙ ap (drop 1) (drop_left f (47 ∷ rest))
+
+directly-in : (f name rest : List ℕ) → name ≡ f ++ (47 ∷ rest) → directly f name ≡ (not (same_text rest []) && not (has 47 rest))
+directly-in f name rest is =
+    let b : behind f name ≡ rest = ap (behind f) is ∙ behind-is f rest in
+    let whole : same_text name (f ++ (47 ∷ behind f name)) ≡ true
+      = ap (λ r. same_text name (f ++ (47 ∷ r))) b ∙ ap (same_text name) (sym is) ∙ same-itself name in
+    rw (whole, b) (grind_qf)
+
+directly-out : (f name : List ℕ) → (Within name f → ⊥) → directly f name ≡ false
+directly-out f name out =
+    let no_ : same_text name (f ++ (47 ∷ behind f name)) ≡ false = other_text name _ (λ e. out (behind f name, e)) in
+    rw no_ refl
+
+pub file_calls-direct-returns {𝓁} : file_calls-direct-returns-goal {𝓁}
+file_calls-direct-returns known =
+    let name : List ℕ = known.args.name.now in
+    let folder : List ℕ = known.args.folder.now in
+    let long : (lies : Within name folder) → length name ≡ length folder + suc (length lies.0)
+      = λ lies. ap length lies.1 ∙ length-append folder (47 ∷ lies.0) in
+    elim known.after-if-within.branch [
+      inl way ↦
+        let lies : Within name folder = known.within.ensures.value.0 way.if-within.is in
+        let some : lies.0 ≢ []
+          = λ e. absurd (omega (ap length e, long lies, way.if-len-len.is, way.len.ensures.value, way.len-then-within.ensures.value)) in
+        let p : _ = way.parent.ensures.value in
+        let short : length (above name) ≡ length folder
+          = ap length (sym p.1) ∙ length-take_of_le way.parent.result name p.0 ∙ way.if-parent-len.is ∙ way.len-then-len-len.ensures.value in
+        way.value-is
+        ∙ sym (directly-in folder name lies.0 lies.1 ∙ go {r = lies.0} (has 47 lies.0) (same_text lies.0 []) refl (other_text lies.0 [] some)
+            (λ yes_. absurd (omega (above-deeper folder lies.0 yes_, ap length (ap above lies.1), short))))
+    | inr way ↦
+        way.value-is ∙ sym (elim way.not-then-within.branch [
+          inl no_ ↦ directly-out folder name (λ lies. clash (known.within.ensures.value.1 lies) no_.if-within.is)
+        | inr (inl no_) ↦
+            let lies : Within name folder = known.within.ensures.value.0 no_.if-within.is in
+            directly-in folder name lies.0 lies.1
+            ∙ none lies.0 (omega (long lies, no_.if-len-len.is, no_.len.ensures.value, no_.len-then-within.ensures.value))
+        | inr (inr no_) ↦
+            let lies : Within name folder = known.within.ensures.value.0 no_.if-within.is in
+            let p : _ = no_.parent.ensures.value in
+            directly-in folder name lies.0 lies.1
+            ∙ deep {r = lies.0} (has 47 lies.0) (same_text lies.0 []) refl
+                (λ none_. no_.if-parent-len.is
+                  (sym (length-take_of_le no_.parent.result name p.0) ∙ ap length (p.1 ∙ ap above lies.1 ∙ above-in folder lies.0 none_)
+                   ∙ sym no_.len-then-len-len.ensures.value)) ]) ]
+  where
+    go : {r : List ℕ} (h s : Bool) → has 47 r ≡ h → s ≡ false → (has 47 r ≡ true → ⊥) → (not s && not (has 47 r)) ≡ true
+    go true s e _ no_ = absurd (no_ e)
+    go false s e f _ = rw (e, f) refl
+    none : (r : List ℕ) → length r ≡ 0 → (not (same_text r []) && not (has 47 r)) ≡ false
+    none [] _ = refl
+    none (_ ∷ _) e = absurd (omega (e))
+    deep : {r : List ℕ} (h s : Bool) → has 47 r ≡ h → (has 47 r ≡ false → ⊥) → (not s && not (has 47 r)) ≡ false
+    deep true s e _ = rw e (grind_qf)
+    deep false s e no_ = absurd (no_ e)
+
+-- ## The name for a place
+
+pub file_calls-entry-index-name-requires {𝓁} : file_calls-entry-index-name-requires-goal {𝓁}
+file_calls-entry-index-name-requires known =
+    let s : _ = item-sized known.args.archive known.args.store known.args.files.now (known.args.place - 2) known.requires.0
+          known.element-files-files.is in
+    omega (s.0, s.1)
+
+entry-later : (f : files-Files) (folder : List ℕ) (place : ℕ) (b : Bool) → 2 ≤ place
+    → ((file f (place - 2)).used && directly folder (named f (place - 2))) ≡ b
+    → entry_text f folder place ≡ cond b (behind folder (named f (place - 2))) []
+entry-later f folder place b h e =
+    let zero_ : eqb place 0 ≡ false = grind (h) in
+    let one : eqb place 1 ≡ false = grind (h) in
+    rw (zero_, one, e) refl
+
+pub file_calls-entry-returns-then-not-direct-clause-unnamed-2 {𝓁} : file_calls-entry-returns-then-not-direct-clause-unnamed-2-goal {𝓁}
+file_calls-entry-returns-then-not-direct-clause-unnamed-2 known =
+    let f : files-Files = known.args.files.now in
+    let folder : List ℕ = known.args.folder.now in
+    let it : file f (known.args.place - 2) ≡ known.element-files-files.value = file-is f (known.args.place - 2) known.element-files-files.is in
+    sym (entry-later f folder known.args.place false known.if-place-lt2.is (elim known.after-if-not-used-2.branch [
+      inl way ↦ rw (ap (λ x. x.used) it ∙ way.if-not-used.is) refl
+    | inr way ↦
+        let no_ : directly folder (named f (known.args.place - 2)) ≡ false
+          = ap (λ x. directly folder (spelled x.name)) it ∙ ap (directly folder) (sym known.index-name.ensures.value)
+            ∙ sym way.direct.ensures.value ∙ way.if-not-direct.is in
+        rw no_ (grind_qf) ]))
+
+pub file_calls-entry-returns-clause-unnamed-2 {𝓁} : file_calls-entry-returns-clause-unnamed-2-goal {𝓁}
+file_calls-entry-returns-clause-unnamed-2 known =
+    let f : files-Files = known.args.files.now in
+    let folder : List ℕ = known.args.folder.now in
+    let it : file f (known.args.place - 2) ≡ known.element-files-files.value = file-is f (known.args.place - 2) known.element-files-files.is in
+    let name : known.index-name.result.now ≡ named f (known.args.place - 2)
+      = known.index-name.ensures.value ∙ ap (λ x. spelled x.name) (sym it) in
+    let yes_ : ((file f (known.args.place - 2)).used && directly folder (named f (known.args.place - 2))) ≡ true
+      = rw (ap (λ x. x.used) it ∙ known.if-not-used.is
+           , ap (directly folder) (sym name) ∙ sym known.direct.ensures.value ∙ known.if-not-direct.is) refl in
+    ap (take known.len-2.result) known.put-2.ensures.value
+    ∙ ap (λ k. take k (known.index-part.result.now ++ drop (0 + length known.index-part.result.now) known.args.text.old)) known.len-2.ensures.value
+    ∙ take_left known.index-part.result.now _
+    ∙ known.index-part.ensures.value ∙ ap (λ k. drop (k + 1) known.index-name.result.now) known.len.ensures.value
+    ∙ ap (behind folder) name
+    ∙ sym (entry-later f folder known.args.place true known.if-place-lt2.is yes_)
+
+-- ## One record
+
+-- Bytes that go where the zeros begin.
+grow : (l w : List ℕ) (n at_ m : ℕ) → length l ≡ at_ → m ≡ n - length w → patch (l ++ replicate n 0) at_ w ≡ (l ++ w) ++ replicate m 0
+grow l w n at_ m e k =
+    let front : take at_ (l ++ replicate n 0) ≡ l = ap (λ x. take x (l ++ replicate n 0)) (sym e) ∙ take_left l _ in
+    let back : drop (at_ + length w) (l ++ replicate n 0) ≡ replicate m 0
+      = sym (drop-drop (length w) at_ (l ++ replicate n 0))
+        ∙ ap (drop (length w)) (ap (λ x. drop x (l ++ replicate n 0)) (sym e) ∙ drop_left l _)
+        ∙ drop-replicate (length w) n 0 ∙ ap (λ x. replicate x 0) (sym k) in
+    rw (front, back) (sym (append_assoc l w (replicate m 0)))
+
+five : (l a b c t p q : List ℕ) → ((((l ++ a) ++ b) ++ c) ++ t) ++ (p ++ q) ≡ (l ++ (a ++ (b ++ (c ++ (t ++ p))))) ++ q
+five l a b c t p q = simp append_assoc
+
+pub file_calls-put_entry-returns {𝓁} : file_calls-put_entry-returns-goal {𝓁}
+file_calls-put_entry-returns known l long zeros =
+    let L : ℕ = length known.args.out.old in
+    let used : ℕ = known.args.used in
+    let t : List ℕ = known.args.text.now in
+    let size : ℕ = known.args.size in
+    let w1 : List ℕ = word known.args.number in
+    let w2 : List ℕ = word known.args.next in
+    let w3 : List ℕ = [ size % 256, size / 256, known.args.kind ] in
+    let n : ℕ = L - used in
+    let r : _ = known.requires in
+    let one : known.borrow-put_word.new ≡ (l ++ w1) ++ replicate (n - 8) 0
+      = known.put_word.ensures.value ∙ ap (λ x. patch x used w1) zeros ∙ grow l w1 n used (n - 8) long refl in
+    let l1 : length (l ++ w1) ≡ used + 8 = length-append l w1 ∙ ap (λ x. x + 8) long in
+    let two : known.borrow-put_word-2.new ≡ ((l ++ w1) ++ w2) ++ replicate (n - 16) 0
+      = known.put_word-2.ensures.value ∙ ap (λ x. patch x (used + 8) w2) one ∙ grow (l ++ w1) w2 (n - 8) (used + 8) (n - 16) l1 omega in
+    let l2 : length ((l ++ w1) ++ w2) ≡ used + 16 = length-append (l ++ w1) w2 ∙ omega l1 in
+    let three : known.borrow-put.new ≡ (((l ++ w1) ++ w2) ++ w3) ++ replicate (n - 19) 0
+      = known.put.ensures.value ∙ ap (λ x. patch x (used + 16) w3) two
+        ∙ grow ((l ++ w1) ++ w2) w3 (n - 16) (used + 16) (n - 19) l2 omega in
+    let l3 : length (((l ++ w1) ++ w2) ++ w3) ≡ used + 19 = length-append ((l ++ w1) ++ w2) w3 ∙ omega l2 in
+    let four : known.borrow-put-2.new ≡ ((((l ++ w1) ++ w2) ++ w3) ++ t) ++ replicate (n - 19 - length t) 0
+      = known.put-2.ensures.value ∙ ap (λ x. patch x (used + 19) t) three
+        ∙ grow (((l ++ w1) ++ w2) ++ w3) t (n - 19) (used + 19) (n - 19 - length t) l3 refl in
+    let pad : replicate (n - 19 - length t) 0 ≡ replicate (size - (19 + length t)) 0 ++ replicate (L - (used + size)) 0
+      = ap (λ x. replicate x 0) (omega (r.1, r.2)) ∙ sym (replicate-append-replicate (size - (19 + length t)) (L - (used + size)) 0) in
+    known.end-out ∙ four ∙ ap (λ z. ((((l ++ w1) ++ w2) ++ w3) ++ t) ++ z) pad
+    ∙ five l w1 w2 w3 t _ _
+    ∙ ap (λ s. (l ++ (w1 ++ (w2 ++ ([ s % 256, s / 256, known.args.kind ] ++ (t ++ replicate (s - (19 + length t)) 0)))))
+          ++ replicate (L - (used + size)) 0) r.1
+
+record-long : (number next kind : ℕ) (t : List ℕ) → length (entry_record number next kind t) ≡ record_size (length t)
+record-long number next kind t =
+    let tail : length (t ++ replicate (record_size (length t) - (19 + length t)) 0) ≡ length t + (record_size (length t) - (19 + length t))
+      = length-append t _ ∙ ap (λ x. length t + x) (length-replicate _ 0) in
+    let all : length (entry_record number next kind t)
+          ≡ 19 + length (t ++ replicate (record_size (length t) - (19 + length t)) 0) = omega in
+    omega (all, tail)
+
+-- ## The loop
+
+given-nothing : (f : files-Files) (index place : ℕ) → length (entry_text f (named f index) place) ≡ 0 → given_at f index place ≡ []
+given-nothing f index place e = go (entry_text f (named f index) place) refl e
+  where
+    go : (t : List ℕ) → entry_text f (named f index) place ≡ t → length (entry_text f (named f index) place) ≡ 0 → given_at f index place ≡ []
+    go [] is _ = rw is refl
+    go (_ ∷ _) is e = absurd (omega (ap length (sym is), e))
+
+given-some : (f : files-Files) (index place : ℕ) → ¬ (length (entry_text f (named f index) place) ≡ 0)
+    → given_at f index place
+      ≡ entry_record (entry_number index place) (place + 1) (entry_kind f place) (entry_text f (named f index) place)
+given-some f index place some =
+    let no_ : same_text (entry_text f (named f index) place) [] ≡ false = other_text _ [] (λ e. some (ap length e)) in
+    rw no_ refl
+
+pub file_calls-list-in_bounds-files-files {𝓁} : file_calls-list-in_bounds-files-files-goal {𝓁}
+file_calls-list-in_bounds-files-files known =
+    let l : _ = found known.args.files.old known.args.who known.args.d known.in-Some.field-0 known.opened.ensures.value known.in-Some.is in
+    (index-of known.args.archive known.args.store known.args.files.old known.in-Some.field-0 known.requires.0 l.0 known.element-files-opens.is).0
+
+pub file_calls-list-loop-place-init {𝓁} : file_calls-list-loop-place-init-goal {𝓁}
+file_calls-list-loop-place-init known =
+    let l : _ = found known.args.files.old known.args.who known.args.d known.in-Some.field-0 known.opened.ensures.value known.in-Some.is in
+    let none : known.element-files-opens.value.offset - known.element-files-opens.value.offset ≡ 0 = omega in
+    ( omega
+    , (index-of known.args.archive known.args.store known.args.files.old known.in-Some.field-0 known.requires.0 l.0 known.element-files-opens.is).1
+    , omega, rw none refl, rw none refl )
+
+pub file_calls-list-index-requires {𝓁} : file_calls-list-index-requires-goal {𝓁}
+file_calls-list-index-requires known =
+    let s : _ = item-sized known.args.archive known.args.store known.args.files.old known.element-files-opens.value.index known.requires.0
+          known.element-files-files.is in
+    omega (s.0, s.1)
+
+-- The folder's entry, which the open thing `o` leads to.
+folder-named : (f : files-Files) (index : ℕ) {v : files-File} {l : List ℕ} → get_elem? f.files index ≡ Some v
+    → l ≡ take v.name.length v.name.bytes → l ≡ named f index
+folder-named f index is e = e ∙ ap (λ x. spelled x.name) (sym (file-is f index is))
+
+text-long : {t e : List ℕ} {n : ℕ} → length t ≡ 201 → n ≤ 201 → take n t ≡ e → length e ≡ n
+text-long {t} {e} {n} long small is = ap length (sym is) ∙ length-take_of_le n t (omega (long, small))
+
+pub file_calls-list-loop-place-preserved {𝓁} : file_calls-list-loop-place-preserved-goal {𝓁}
+file_calls-list-loop-place-preserved known =
+    let f : files-Files = known.args.files.old in
+    let index : ℕ = known.element-files-opens.value.index in
+    let from_ : ℕ = known.element-files-opens.value.offset in
+    let place : ℕ = known.loop-place.place in
+    let n : ℕ = place - from_ in
+    let was : List ℕ = listing f index from_ n in
+    let inv : _ = known.loop-place.invariant in
+    let folder : known.index.result.now ≡ named f index = folder-named f index known.element-files-files.is known.index.ensures.value in
+    let next : known.place.result - from_ ≡ suc n = omega (known.place.is, inv.2) in
+    let at_ : from_ + n ≡ place = omega (inv.2) in
+    let text : take known.entry-length.result known.borrow-entry.new ≡ entry_text f (named f index) place
+      = known.entry-length.ensures.unnamed-2 ∙ ap (λ l. entry_text f l place) folder in
+    let long : length (entry_text f (named f index) place) ≡ known.entry-length.result
+      = text-long known.ranges-returned-text.text-length known.entry-length.ensures.short text in
+    let more : listing f index from_ (known.place.result - from_) ≡ was ++ given_at f index place
+      = ap (listing f index from_) next ∙ ap (λ p. was ++ given_at f index p) at_ in
+    let end_ : known.place.result ≤ 4294967296 = omega (known.place.is, known.loop-place-test.is) in
+    let later : from_ ≤ known.place.result = omega (known.place.is, inv.2) in
+    elim known.if-length-ne0.branch [
+      inl way ↦
+        let some : _ = given-some f index place (λ e. way.if-length-ne0.is (sym long ∙ e)) in
+        let size : way.size.result ≡ length (given_at f index place)
+          = way.size.is ∙ ap record_size (sym long)
+            ∙ sym (ap length some ∙ record-long (entry_number index place) (place + 1) (entry_kind f place) (entry_text f (named f index) place)) in
+        let number : way.if-place-eq0.number ≡ entry_number index place = elim way.if-place-eq0.branch [
+            inl z ↦ z.number-is ∙ z.number.is ∙ sym (rw z.if-place-eq0.is refl)
+          | inr s ↦ elim s.if-place-eq1.branch [
+              inl o ↦ s.number-is ∙ o.number-is ∙ sym (rw o.if-place-eq1.is refl)
+            | inr p ↦
+                let no0 : eqb place 0 ≡ false = grind only (s.if-place-eq0.is) in
+                let no1 : eqb place 1 ≡ false = grind only (p.if-place-eq1.is) in
+                s.number-is ∙ p.number-is ∙ p.number.is ∙ sym (rw (no0, no1) refl) ] ] in
+        let kind : way.after-if-place-lt2.kind ≡ entry_kind f place = elim way.after-if-place-lt2.branch [
+            inl four ↦ elim four.after-if-place-lt2-then-length-ne0.branch [
+              inl low ↦
+                let yes_ : ltb place 2 ≡ true = grind (low.if-place-lt2.is) in
+                four.kind-is ∙ sym (rw yes_ refl)
+            | inr high ↦
+                let no_ : ltb place 2 ≡ false = grind (high.if-place-lt2.is) in
+                let fold : (file f (place - 2)).folder ≡ true
+                  = ap (λ x. x.folder) (file-is f (place - 2) high.element-files-files-2.is) ∙ high.if-folder.is in
+                four.kind-is ∙ sym (rw (no_, fold) refl) ]
+          | inr eight ↦
+              let no_ : ltb place 2 ≡ false = grind (eight.if-place-lt2.is) in
+              let fold : (file f (place - 2)).folder ≡ false
+                = ap (λ x. x.folder) (file-is f (place - 2) eight.element-files-files-2.is) ∙ eight.if-folder.is in
+              eight.kind-is ∙ sym (rw (no_, fold) refl) ] in
+        let room : known.loop-place.used ≤ 4096 = omega (inv.0, known.least-room.ensures.value) in
+        let whole : length known.loop-place.out ≡ 4096
+          = ap length inv.4 ∙ length-append was (replicate (4096 - known.loop-place.used) 0)
+            ∙ ap (λ x. length was + x) (length-replicate (4096 - known.loop-place.used) 0)
+            ∙ omega (room, inv.3) in
+        let made : entry_record way.if-place-eq0.number (place + 1) way.after-if-place-lt2.kind way.index-then-length-ne0.result.now
+              ≡ given_at f index place
+          = rw (number, kind, way.index-then-length-ne0.ensures.value ∙ text) (sym some) in
+        let put_ : way.borrow-put_entry.new
+              ≡ (was ++ given_at f index place) ++ replicate (4096 - (known.loop-place.used + way.size.result)) 0
+          = way.put_entry.ensures.value was (sym inv.3) (inv.4 ∙ ap (λ x. was ++ replicate (x - known.loop-place.used) 0) (sym whole))
+            ∙ ap (λ r. (was ++ r) ++ replicate (length known.loop-place.out - (known.loop-place.used + way.size.result)) 0) made
+            ∙ ap (λ x. (was ++ given_at f index place) ++ replicate (x - (known.loop-place.used + way.size.result)) 0) whole in
+        ( omega (way.used-is, way.used.is, way.if-room-size.is, inv.0), end_, later
+        , way.used-is ∙ way.used.is ∙ sym (ap length more ∙ length-append was (given_at f index place) ∙ omega (inv.3, size))
+        , way.out-is ∙ put_
+          ∙ ap (λ l. l ++ replicate (4096 - (known.loop-place.used + way.size.result)) 0) (sym more)
+          ∙ ap (λ u. listing f index from_ (known.place.result - from_) ++ replicate (4096 - u) 0) (sym (way.used-is ∙ way.used.is)) )
+    | inr way ↦
+        let none : given_at f index place ≡ [] = given-nothing f index place (long ∙ way.if-length-ne0.is) in
+        let same : listing f index from_ (known.place.result - from_) ≡ was = more ∙ ap (λ x. was ++ x) none ∙ append-nil was in
+        ( omega (way.used-is, inv.0), end_, later
+        , way.used-is ∙ inv.3 ∙ ap length (sym same)
+        , way.out-is ∙ inv.4
+          ∙ ap (λ l. l ++ replicate (4096 - known.loop-place.used) 0) (sym same)
+          ∙ ap (λ u. listing f index from_ (known.place.result - from_) ++ replicate (4096 - u) 0) (sym way.used-is) ) ]
+
+-- ## The answer
+
+pub file_calls-list-returns-then-not-folder-clause-does {𝓁} : file_calls-list-returns-then-not-folder-clause-does-goal {𝓁}
+file_calls-list-returns-then-not-folder-clause-does known =
+    let f : files-Files = known.args.files.old in
+    let o : ℕ = known.in-Some.field-0 in
+    let open_ : opening f o ≡ known.element-files-opens.value = opening-is f o known.element-files-opens.is in
+    inr
+      ( o, (found f known.args.who known.args.d o known.opened.ensures.value known.in-Some.is).1
+      , inl
+          ( unmoved known.args.who known.args.tables.old known.args.user.old known.end-tables known.end-user, known.end-files
+          , known.error-then-not-folder.ensures.value
+          , (λ kind yes_. elim known.after-match-kind-2.branch [
+                inl way ↦ elim known.matches!match-kind.branch [
+                  inl m ↦ clash m.value-is way.if-not-matches.is
+                | inr m ↦
+                    let k : known.element-files-opens.value.kind ≡ KindFile = ap (λ x. x.kind) (sym open_) ∙ kind in
+                    grind_qf only (k, m.matches!in_default.is) ]
+              | inr way ↦
+                  clash (ap (λ x. x.folder) (sym (file-is f known.element-files-opens.value.index way.element-files-files.is))
+                      ∙ ap (λ x. (file f x.index).folder) (sym open_) ∙ yes_)
+                    way.if-not-folder.is ]) ) )
+
+-- Either no place is left, or the next record doesn't fit.
+nothing-more : (f : files-Files) (index from_ place room used size n : ℕ) (text t : List ℕ) (folder : List ℕ)
+    → from_ ≤ place → used ≡ length (listing f index from_ (place - from_)) → used ≤ room
+    → folder ≡ named f index → take n t ≡ entry_text f folder place → length t ≡ 201 → n ≤ 201 → ¬ (n ≡ 0)
+    → size ≡ record_size n → room - used < size
+    → room < length (listing f index from_ (place - from_)) + length (given_at f index (from_ + (place - from_)))
+nothing-more f index from_ place room used size n text t folder later is ok same text_ long small some size_ tight =
+    let at_ : from_ + (place - from_) ≡ place = omega later in
+    let e : take n t ≡ entry_text f (named f index) place = text_ ∙ ap (λ l. entry_text f l place) same in
+    let l : length (entry_text f (named f index) place) ≡ n = text-long long small e in
+    let g : length (given_at f index place) ≡ size
+      = ap length (given-some f index place (λ z. some (sym l ∙ z)))
+        ∙ record-long (entry_number index place) (place + 1) (entry_kind f place) (entry_text f (named f index) place)
+        ∙ ap record_size l ∙ sym size_ in
+    let g_ : length (given_at f index (from_ + (place - from_))) ≡ size = ap (λ p. length (given_at f index p)) at_ ∙ g in
+    omega (g_, tight, is, ok)
+
+empty-list : (l : List ℕ) (n : ℕ) → n ≡ length l → n ≡ 0 → l ≡ []
+empty-list [] n _ _ = refl
+empty-list (_ ∷ _) n e z = absurd (omega (e, z))
+
+pub file_calls-list-returns-then-used-eq0-clause-does {𝓁} : file_calls-list-returns-then-used-eq0-clause-does-goal {𝓁}
+file_calls-list-returns-then-used-eq0-clause-does known =
+    let f : files-Files = known.args.files.old in
+    let o : ℕ = known.in-Some.field-0 in
+    let v : files-Open = known.element-files-opens.value in
+    let n : ℕ = known.loop-place.place - v.offset in
+    let inv : _ = known.loop-place.invariant in
+    let open_ : opening f o ≡ v = opening-is f o known.element-files-opens.is in
+    let fold : (file f v.index).folder ≡ true
+      = ap (λ x. x.folder) (file-is f v.index known.element-files-files.is) ∙ known.if-not-folder.is in
+    let kind : v.kind ≡ KindFile = elim known.matches!match-kind.branch [
+        inl m ↦ m.matches!in-File.is
+      | inr m ↦ absurd (clash known.if-not-matches.is m.value-is) ] in
+    let room : known.least-room.result ≡ min known.args.count 4096 = known.least-room.ensures.value in
+    let last : (514 ≤ v.offset + n)
+          ⊎ (min known.args.count 4096 < length (listing f v.index v.offset n) + length (given_at f v.index (v.offset + n)))
+      = elim known.after-loop-place.branch [
+          inl way ↦
+            inr (subst (λ r. r < length (listing f v.index v.offset n) + length (given_at f v.index (v.offset + n))) room
+              (nothing-more f v.index v.offset known.loop-place.place known.least-room.result known.loop-place.used way.size.result
+                way.entry-length.result [] way.borrow-entry.new way.index.result.now inv.2 inv.3 inv.0
+                (folder-named f v.index known.element-files-files.is way.index.ensures.value)
+                way.entry-length.ensures.unnamed-2 way.ranges-returned-text.text-length way.entry-length.ensures.short way.if-length-ne0.is
+                way.size.is way.if-room-size.is))
+        | inr way ↦ inl (omega (way.loop-place-test.is, inv.2)) ] in
+    let fits_ : length (listing f v.index v.offset n) ≤ min known.args.count 4096 = omega (inv.0, inv.3, room) in
+    inr
+      ( o, (found f known.args.who known.args.d o known.opened.ensures.value known.in-Some.is).1
+      , inr (rw open_ (kind, fold, (n, last, fits_, inl
+          ( unmoved known.args.who known.args.tables.old known.args.user.old known.end-tables known.end-user, known.end-files
+          , empty-list (listing f v.index v.offset n) known.loop-place.used inv.3 known.if-used-eq0.is
+          , elim known.if-place.branch [
+              inl way ↦ inr (way.value-is ∙ way.error-then-place.ensures.value, omega (way.if-place.is, inv.2))
+            | inr way ↦ inl (way.value-is, omega (way.if-place.is, inv.2)) ] )))) )
+
+pub file_calls-list-returns-then-e-ne0-clause-does {𝓁} : file_calls-list-returns-then-e-ne0-clause-does-goal {𝓁}
+file_calls-list-returns-then-e-ne0-clause-does known =
+    let f : files-Files = known.args.files.old in
+    let o : ℕ = known.in-Some.field-0 in
+    let v : files-Open = known.element-files-opens.value in
+    let n : ℕ = known.loop-place.place - v.offset in
+    let inv : _ = known.loop-place.invariant in
+    let open_ : opening f o ≡ v = opening-is f o known.element-files-opens.is in
+    let fold : (file f v.index).folder ≡ true
+      = ap (λ x. x.folder) (file-is f v.index known.element-files-files.is) ∙ known.if-not-folder.is in
+    let kind : v.kind ≡ KindFile = elim known.matches!match-kind.branch [
+        inl m ↦ m.matches!in-File.is
+      | inr m ↦ absurd (clash known.if-not-matches.is m.value-is) ] in
+    let room : known.least-room.result ≡ min known.args.count 4096 = known.least-room.ensures.value in
+    let last : (514 ≤ v.offset + n)
+          ⊎ (min known.args.count 4096 < length (listing f v.index v.offset n) + length (given_at f v.index (v.offset + n)))
+      = elim known.after-loop-place.branch [
+          inl way ↦
+            inr (subst (λ r. r < length (listing f v.index v.offset n) + length (given_at f v.index (v.offset + n))) room
+              (nothing-more f v.index v.offset known.loop-place.place known.least-room.result known.loop-place.used way.size.result
+                way.entry-length.result [] way.borrow-entry.new way.index.result.now inv.2 inv.3 inv.0
+                (folder-named f v.index known.element-files-files.is way.index.ensures.value)
+                way.entry-length.ensures.unnamed-2 way.ranges-returned-text.text-length way.entry-length.ensures.short way.if-length-ne0.is
+                way.size.is way.if-room-size.is))
+        | inr way ↦ inl (omega (way.loop-place-test.is, inv.2)) ] in
+    let fits_ : length (listing f v.index v.offset n) ≤ min known.args.count 4096 = omega (inv.0, inv.3, room) in
+    let bytes : known.index-2.result.now ≡ listing f v.index v.offset n
+      = known.index-2.ensures.value ∙ ap (take known.loop-place.used) inv.4
+        ∙ ap (λ k. take k (listing f v.index v.offset n ++ replicate (4096 - known.loop-place.used) 0)) inv.3 ∙ take_left _ _ in
+    inr
+      ( o, (found f known.args.who known.args.d o known.opened.ensures.value known.in-Some.is).1
+      , inr (rw open_ (kind, fold, (n, last, fits_, inr (inl
+          (rw (known.end-tables, known.end-user, known.end-owners) (elim known.give-e.ensures.does [
+            inl no_ ↦
+              ( no_.0, known.end-files, no_.2
+              , subst (λ b. Refused known.args.pages known.args.who known.args.tables.old known.borrow-give-2.new known.args.address (length b) true)
+                  bytes no_.1 )
+          | inr yes_ ↦ absurd (known.if-e-ne0.is yes_.3) ])))))) )
+
+pub file_calls-list-returns-clause-does {𝓁} : file_calls-list-returns-clause-does-goal {𝓁}
+file_calls-list-returns-clause-does known =
+    let f : files-Files = known.args.files.old in
+    let o : ℕ = known.in-Some.field-0 in
+    let v : files-Open = known.element-files-opens.value in
+    let n : ℕ = known.loop-place.place - v.offset in
+    let inv : _ = known.loop-place.invariant in
+    let open_ : opening f o ≡ v = opening-is f o known.element-files-opens.is in
+    let fold : (file f v.index).folder ≡ true
+      = ap (λ x. x.folder) (file-is f v.index known.element-files-files.is) ∙ known.if-not-folder.is in
+    let kind : v.kind ≡ KindFile = elim known.matches!match-kind.branch [
+        inl m ↦ m.matches!in-File.is
+      | inr m ↦ absurd (clash known.if-not-matches.is m.value-is) ] in
+    let room : known.least-room.result ≡ min known.args.count 4096 = known.least-room.ensures.value in
+    let last : (514 ≤ v.offset + n)
+          ⊎ (min known.args.count 4096 < length (listing f v.index v.offset n) + length (given_at f v.index (v.offset + n)))
+      = elim known.after-loop-place.branch [
+          inl way ↦
+            inr (subst (λ r. r < length (listing f v.index v.offset n) + length (given_at f v.index (v.offset + n))) room
+              (nothing-more f v.index v.offset known.loop-place.place known.least-room.result known.loop-place.used way.size.result
+                way.entry-length.result [] way.borrow-entry.new way.index.result.now inv.2 inv.3 inv.0
+                (folder-named f v.index known.element-files-files.is way.index.ensures.value)
+                way.entry-length.ensures.unnamed-2 way.ranges-returned-text.text-length way.entry-length.ensures.short way.if-length-ne0.is
+                way.size.is way.if-room-size.is))
+        | inr way ↦ inl (omega (way.loop-place-test.is, inv.2)) ] in
+    let fits_ : length (listing f v.index v.offset n) ≤ min known.args.count 4096 = omega (inv.0, inv.3, room) in
+    let bytes : known.index-2.result.now ≡ listing f v.index v.offset n
+      = known.index-2.ensures.value ∙ ap (take known.loop-place.used) inv.4
+        ∙ ap (λ k. take k (listing f v.index v.offset n ++ replicate (4096 - known.loop-place.used) 0)) inv.3 ∙ take_left _ _ in
+    inr
+      ( o, (found f known.args.who known.args.d o known.opened.ensures.value known.in-Some.is).1
+      , inr (rw open_ (kind, fold, (n, last, fits_, inr (inr
+          ( inv.3, omega (known.if-used-eq0.is)
+          , rw (known.end-tables, known.end-user) (elim known.give-e.ensures.does [
+              inl no_ ↦ absurd (omega (sym known.if-e-ne0.is ∙ no_.2))
+            | inr yes_ ↦
+                ( yes_.0
+                , subst (λ k. Reaches known.args.who known.args.tables.old known.args.address k true yes_.0)
+                    (ap length bytes ∙ sym inv.3) yes_.1
+                , subst (λ b. Put known.args.who known.args.tables.old known.args.user.old known.borrow-give.new known.borrow-give-3.new yes_.0 b)
+                    bytes yes_.2 ) ])
+          , known.end-files ∙ ap (λ p. record f { opens = set f.opens o (record v { offset = p }) }) (omega (inv.2)) ))))) )

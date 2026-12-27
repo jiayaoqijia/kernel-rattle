@@ -1,74 +1,221 @@
 // Copyright 2026 The kernel-rattle Authors
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Files: the ones in the archive, which nobody can change, and the ones that the programs make.
+//! Files and folders, what is open, and the descriptors of the programs.
 //!
-//! The store has eight rooms of the same size, and each file that a program makes gets one.
+//! What a file holds lies in the archive, which nobody can change, or in a room of the store. No two rooms overlap, and
+//! a file that outgrows its room moves to another. An entry of the table without a name is free, unless the file is
+//! still open.
 
-use crate::memory::put;
+use crate::memory::{again, clear, put};
+use crate::names::{parent, resolve, root, same, within, Name};
 
 ghost { from native.List use drop, take };
 
-/// How many files there can be.
-const MOST: usize = 32;
-/// How many can be open: 32 for each program. Descriptor `d` of program `who` is slot `who * 32 + d`.
-const SLOTS: usize = 256;
-/// The longest name.
-const NAME: usize = 100;
+/// How many files and folders there can be.
+pub const MOST: usize = 512;
+/// How many can be open.
+pub const OPENS: usize = 128;
+/// How many descriptors a program has. Descriptor `d` of program `who` is slot `who * 32 + d`.
+pub const DESCRIPTORS: usize = 32;
+const SLOTS: usize = 512;
 
 #[derive(Clone, Copy)]
 pub struct File {
-    /// Whether it lies in the store, and not in the archive.
+    /// Whether it has a name.
+    pub used: bool,
+    pub folder: bool,
+    /// Whether a program made it or changed it.
+    pub made: bool,
+    /// Whether what it holds is still only on the disk.
+    pub away: bool,
+    /// The rights to use it, which say only whether it can be run.
+    pub mode: usize,
+    /// Whether it lies in the store, in `space` bytes from `at` on, and not in the archive.
     pub stored: bool,
     pub at: usize,
+    pub space: usize,
     pub length: usize,
-    pub name: [u8; 100],
-    pub name_length: usize,
+    pub name: Name,
+}
+
+/// What a program reads from or writes to.
+#[derive(Clone, Copy)]
+pub enum Kind {
+    /// The first serial port, or the second.
+    Console,
+    /// Nothing to read, and what is written is gone.
+    Null,
+    /// Zeros without end.
+    Zero,
+    /// File `index`, or a folder.
+    File,
+    /// Pipe `index`: its end to read, or its end to write.
+    Pipe,
+}
+
+/// Something open. Several descriptors can share it, also of several programs, and with it the place in the file.
+#[derive(Clone, Copy)]
+pub struct Open {
+    pub kind: Kind,
+    pub read: bool,
+    pub write: bool,
+    /// Whether each write goes to the file's end.
+    pub append: bool,
+    pub index: usize,
+    pub offset: usize,
 }
 
 #[derive(Clone, Copy)]
-pub struct Open {
+pub struct Slot {
     pub used: bool,
-    pub read: bool,
-    pub write: bool,
-    pub file: usize,
-    pub offset: usize,
+    /// Whether it closes when the program becomes another.
+    pub closing: bool,
+    /// Which open thing it leads to.
+    pub to: usize,
 }
 
 #[derive(Drop)]
 pub struct Files {
-    pub count: usize,
-    /// How many rooms of the store are taken.
-    pub rooms: usize,
-    pub files: [File; 32],
-    pub slots: [Open; 256],
+    pub files: [File; 512],
+    pub opens: [Open; 128],
+    pub slots: [Slot; 512],
 }
 
-/// No files.
+pub const NOTHING: Open = Open { kind: Kind::Null, read: false, write: false, append: false, index: 0, offset: 0 };
+pub const CLOSED: Slot = Slot { used: false, closing: false, to: 0 };
+
+/// Only the root.
 #[total]
-pub fn none(archive: usize, room: usize) -> Files
-    requires { (0 < room) × (room ≤ 536870912) }
-    ensures {
-        specs.Kept archive room result × (result.count ≡ 0) × (result.rooms ≡ 0)
-        × ((d : ℕ) → d < 256 → (specs.opened result d).used ≡ false)
-    }
+pub fn none(archive: usize, store: usize) -> Files
+    ensures kept { specs.Kept archive store result × ((d : ℕ) → d < 512 → (specs.slot result d).used ≡ false) }
+    ensures folders { (i : ℕ) → i < 512 → (specs.file result i).used ≡ true → (specs.file result i).folder ≡ true }
 {
-    let file = File { stored: false, at: 0, length: 0, name: [0; 100], name_length: 0 };
-    let open = Open { used: false, read: false, write: false, file: 0, offset: 0 };
-    Files { count: 0, rooms: 0, files: [file; 32], slots: [open; 256] }
+    let file = File { used: false, folder: false, made: false, away: false, mode: 0, stored: false, at: 0, space: 0, length: 0, name: root() };
+    let mut files = [file; 512];
+    files[0] = File { used: true, folder: true, mode: 493, ..file };
+    Files { files, opens: [NOTHING; 128], slots: [CLOSED; 512] }
 }
 
-/// Whether two names are the same.
+/// The entry of this name.
 #[total]
-pub fn same(a: &[u8], b: &[u8]) -> bool
-    ensures { (result ≡ true) ↔ (a.now ≡ b.now) }
+pub fn find(files: &Files, archive: usize, store: usize, name: &[u8]) -> Option<usize>
+    requires { specs.Kept archive store files.now }
+    ensures hit { (i : ℕ) → result ≡ Some i → (i < 512) × specs.Names files.now i name.now }
+    ensures miss { result ≡ None → (i : ℕ) → i < 512 → specs.Names files.now i name.now → ⊥ }
 {
-    if a.len() != b.len() {
-        return false;
-    }
     let mut i = 0;
-    while i < a.len() {
-        if a[i] != b[i] {
+    while i < MOST {
+        let file = &files.files[i];
+        if file.used && same(&file.name.bytes[..file.name.length], name) {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Whether some program has entry `i` open.
+#[total]
+pub fn busy(files: &Files, archive: usize, store: usize, i: usize) -> bool
+    requires { specs.Kept archive store files.now }
+    ensures { (result ≡ true) ↔ specs.Busy files.now i }
+{
+    let mut d = 0;
+    while d < SLOTS {
+        if files.slots[d].used {
+            let open = files.opens[files.slots[d].to];
+            if open.index == i && matches!(open.kind, Kind::File) {
+                return true;
+            }
+        }
+        d += 1;
+    }
+    false
+}
+
+/// Whether some program has the end of pipe `k` open that `write` says.
+#[total]
+pub fn joined(files: &Files, archive: usize, store: usize, k: usize, write: bool) -> bool
+    requires { specs.Kept archive store files.now }
+    ensures { (result ≡ true) ↔ specs.Joined files.now k write }
+{
+    let mut d = 0;
+    while d < SLOTS {
+        if files.slots[d].used {
+            let open = files.opens[files.slots[d].to];
+            if open.index == k && matches!(open.kind, Kind::Pipe) && (if write { open.write } else { open.read }) {
+                return true;
+            }
+        }
+        d += 1;
+    }
+    false
+}
+
+/// Whether some descriptor leads to open thing `o`.
+#[total]
+fn shared(files: &Files, o: usize) -> bool
+    requires { length files.now.slots ≡ 512 }
+    ensures { (result ≡ true) ↔ specs.Shared files.now o }
+{
+    let mut d = 0;
+    while d < SLOTS {
+        if files.slots[d].used && files.slots[d].to == o {
+            return true;
+        }
+        d += 1;
+    }
+    false
+}
+
+/// A place for something open that no descriptor leads to.
+#[total]
+pub fn fresh_open(files: &Files, archive: usize, store: usize) -> Option<usize>
+    requires { specs.Kept archive store files.now }
+    ensures { (o : ℕ) → result ≡ Some o → (o < 128) × (specs.Shared files.now o → ⊥) }
+{
+    let mut o = 0;
+    while o < OPENS {
+        if !shared(files, o) {
+            return Some(o);
+        }
+        o += 1;
+    }
+    None
+}
+
+/// The program's lowest descriptor from `from` on that isn't in use.
+#[total]
+pub fn fresh_slot(files: &Files, who: usize, from: usize) -> Option<usize>
+    requires { (length files.now.slots ≡ 512) × (who < 16) }
+    ensures hit {
+        (d : ℕ) → result ≡ Some d
+        → (from ≤ d) × (d < 32) × ((specs.slot files.now (who * 32 + d)).used ≡ false)
+          × ((c : ℕ) → from ≤ c → c < d → (specs.slot files.now (who * 32 + c)).used ≡ true)
+    }
+    ensures miss { result ≡ None → (d : ℕ) → from ≤ d → d < 32 → (specs.slot files.now (who * 32 + d)).used ≡ true }
+{
+    let mut d = from;
+    while d < DESCRIPTORS {
+        if !files.slots[who * 32 + d].used {
+            return Some(d);
+        }
+        d += 1;
+    }
+    None
+}
+
+/// Whether `need` bytes from `at` on overlap no file's room.
+#[total]
+fn clear_of(files: &Files, archive: usize, store: usize, at: usize, need: usize) -> bool
+    requires { specs.Kept archive store files.now × (at + need ≤ store) }
+    ensures { result ≡ true → specs.ClearOf files.now at need }
+{
+    let mut i = 0;
+    while i < MOST {
+        let file = &files.files[i];
+        if file.stored && at < file.at + file.space && file.at < at + need {
             return false;
         }
         i += 1;
@@ -76,23 +223,136 @@ pub fn same(a: &[u8], b: &[u8]) -> bool
     true
 }
 
-/// The first file of this name.
+/// A place in the store for a room of `need` bytes: at its start, or behind another room.
 #[total]
-pub fn find(files: &Files, archive: usize, room: usize, name: &[u8]) -> Option<usize>
-    requires { specs.Kept archive room files.now }
-    ensures hit { (i : ℕ) → result ≡ Some i → (i < files.now.count) × (specs.name_of files.now i ≡ name.now) }
-    ensures miss { result ≡ None → (i : ℕ) → i < files.now.count → specs.name_of files.now i ≢ name.now }
+fn gap(files: &Files, archive: usize, store: usize, need: usize) -> Option<usize>
+    requires { specs.Kept archive store files.now }
+    ensures { (at : ℕ) → result ≡ Some at → (at + need ≤ store) × specs.ClearOf files.now at need }
+{
+    if store < need {
+        return None;
+    }
+    if clear_of(files, archive, store, 0, need) {
+        return Some(0);
+    }
+    let mut i = 0;
+    while i < MOST {
+        let file = files.files[i];
+        if file.stored {
+            let at = file.at + file.space;
+            if at <= store && need <= store - at && clear_of(files, archive, store, at, need) {
+                return Some(at);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Sees to it that entry `i` has a room of at least `need` bytes, and moves what it holds if it has to. If there is no
+/// place, gives false and nothing changes. No file holds other bytes than before.
+#[total]
+pub fn settle(files: &mut Files, store: &mut [u8], archive: &[u8], i: usize, need: usize) -> bool
+    requires { specs.Ready store.old archive.now files.old × (i < 512) }
+    ensures ready { specs.Ready store.new archive.now files.new }
+    ensures room { result ≡ true → ((specs.file files.new i).stored ≡ true) × (need ≤ (specs.file files.new i).space) }
+    ensures held { specs.Held archive.now store.old files.old store.new files.new }
+    ensures failed { result ≡ false → (files.new ≡ files.old) × (store.new ≡ store.old) }
+{
+    let mut file = files.files[i];
+    let need = if need < file.length { file.length } else { need };
+    if file.stored && need <= file.space {
+        return true;
+    }
+    if store.len() < need {
+        return false;
+    }
+    // Twice as much, so that a file that grows doesn't move each time.
+    let mut space = need * 2 + 4096;
+    let mut found = gap(files, archive.len(), store.len(), space);
+    if found.is_none() {
+        space = need;
+        found = gap(files, archive.len(), store.len(), space);
+    }
+    let at = match found {
+        None => return false,
+        Some(at) => at,
+    };
+    if file.stored {
+        if file.length != 0 {
+            again(store, at, file.at, file.length);
+        }
+    } else {
+        put(store, at, &archive[file.at..file.at + file.length]);
+    }
+    file.stored = true;
+    file.at = at;
+    file.space = space;
+    files.files[i] = file;
+    true
+}
+
+/// Makes the file `size` bytes long. New bytes are zeros. Gives false if there is no room.
+#[total]
+pub fn resize(files: &mut Files, store: &mut [u8], archive: &[u8], i: usize, size: usize) -> bool
+    requires { specs.Ready store.old archive.now files.old × (i < 512) }
+    ensures ready { specs.Ready store.new archive.now files.new }
+    ensures does { specs.DoesResize archive.now store.old files.old store.new files.new i size result }
+{
+    if !settle(files, store, archive, i, size) {
+        return false;
+    }
+    let mut file = files.files[i];
+    if file.length < size {
+        clear(store, file.at + file.length, size - file.length);
+    }
+    file.length = size;
+    file.made = true;
+    files.files[i] = file;
+    true
+}
+
+/// Frees what a file without a name has, if it isn't open any more.
+#[total]
+pub fn reclaim(files: &mut Files, archive: usize, store: usize)
+    requires { specs.Kept archive store files.old }
+    ensures kept { specs.Kept archive store files.new }
+    ensures does { specs.Reclaimed files.old files.new }
 {
     let mut i = 0;
-    while i < files.count {
-        let file = &files.files[i];
-        if same(&file.name[..file.name_length], name) {
+    while i < MOST {
+        if !files.files[i].used && (files.files[i].stored || files.files[i].length != 0) && !busy(files, archive, store, i) {
+            let mut file = files.files[i];
+            file.stored = false;
+            file.at = 0;
+            file.space = 0;
+            file.length = 0;
+            files.files[i] = file;
+        }
+        i += 1;
+    }
+}
+
+/// Makes an empty file or a folder of this name, which nothing has yet. Gives nothing if the table is full.
+#[total]
+pub fn create(files: &mut Files, archive: usize, store: usize, name: &Name, folder: bool, mode: usize) -> Option<usize>
+    requires { specs.Kept archive store files.old × specs.Sized name.now }
+    ensures kept { specs.Kept archive store files.new }
+    ensures made { (i : ℕ) → result ≡ Some i → specs.Created files.old files.new name.now folder i }
+    ensures failed { result ≡ None → files.new ≡ files.old }
+{
+    let mut i = 0;
+    while i < MOST {
+        if !files.files[i].used && !busy(files, archive, store, i) {
+            files.files[i] = File { used: true, folder, made: true, away: false, mode, stored: false, at: 0, space: 0, length: 0, name: *name };
             return Some(i);
         }
         i += 1;
     }
     None
 }
+
+// --- The archive ---
 
 /// The octal number that a field of a tar header begins with.
 #[total]
@@ -115,7 +375,7 @@ fn octal(field: &[u8]) -> usize
 
 /// How many bytes come before the first zero.
 #[total]
-fn text(field: &[u8]) -> usize
+pub fn text(field: &[u8]) -> usize
     ensures { result ≡ specs.text field.now }
 {
     let mut i = 0;
@@ -128,16 +388,117 @@ fn text(field: &[u8]) -> usize
     i
 }
 
-/// The first 32 files of a tar archive.
+/// The whole name in the tar header at `at`: the field for its first part, a slash, and the field for the rest.
 #[total]
-pub fn scan(archive: &[u8], room: usize) -> Files
-    requires { (length archive.now ≤ 4294967296) × (0 < room) × (room ≤ 536870912) }
-    ensures { specs.Kept (length archive.now) room result × (result.rooms ≡ 0) }
-    ensures from { (i : ℕ) → i < result.count → specs.InArchive archive.now (specs.file result i) }
+fn header_name(archive: &[u8], at: usize) -> Option<Name>
+    requires { at + 512 ≤ length archive.now }
+    ensures { (n : _) → result ≡ Some n → specs.Sized n × (specs.spelled n ≡ specs.header_name archive.now at) }
 {
-    let mut files = none(archive.len(), room);
+    let first = &archive[at + 345..at + 500];
+    let rest = &archive[at..at + 100];
+    let base = resolve(&root(), &first[..text(first)])?;
+    // In a name with a first part, the rest never begins with a slash.
+    resolve(&base, &rest[..text(rest)])
+}
+
+/// Makes each folder on the way to `name` that isn't there yet.
+#[total]
+fn lead(files: &mut Files, archive: usize, store: usize, name: &Name)
+    requires { specs.Kept archive store files.old × specs.Sized name.now }
+    ensures kept { specs.Kept archive store files.new }
+    ensures more { specs.OnlyFolders files.old files.new }
+{
+    let mut i = 1;
+    while i < name.length {
+        if name.bytes[i] == 47 && find(files, archive, store, &name.bytes[..i]).is_none() {
+            let part = Name { bytes: name.bytes, length: i };
+            if let Some(k) = create(files, archive, store, &part, true, 493) {
+                files.files[k].made = false;
+            }
+        }
+        i += 1;
+    }
+}
+
+/// The file, not a folder, that the link in the tar header at `at` leads to.
+#[total]
+fn linked(files: &Files, archive: &[u8], store: usize, at: usize) -> Option<usize>
+    requires { specs.Kept (length archive.now) store files.now × (at + 512 ≤ length archive.now) }
+    ensures {
+        (j : ℕ) → result ≡ Some j → (j < 512) × ((specs.file files.now j).used ≡ true) × ((specs.file files.now j).folder ≡ false)
+    }
+{
+    let to = &archive[at + 157..at + 257];
+    let to = resolve(&root(), &to[..text(to)])?;
+    let j = find(files, archive.len(), store, &to.bytes[..to.length])?;
+    if files.files[j].folder { None } else { Some(j) }
+}
+
+/// Adds the file or the folder of the tar header at `at`, whose bytes are the `count` bytes behind it, unless its name is
+/// there already or the table is full.
+#[total]
+fn add(files: &mut Files, archive: &[u8], store: usize, at: usize, count: usize)
+    requires fits { (at + 512 + count ≤ length archive.now) × (length archive.now ≤ 4294967296) }
+    requires size { count ≡ specs.octal 0 (take 12 (drop (at + 124) archive.now)) }
+    requires kept { specs.Kept (length archive.now) store files.old }
+    requires from { (i : ℕ) → i < 512 → specs.FromArchive archive.now files.old i }
+    ensures kept { specs.Kept (length archive.now) store files.new }
+    ensures from { (i : ℕ) → i < 512 → specs.FromArchive archive.now files.new i }
+    ensures slots { files.new.slots ≡ files.old.slots }
+{
+    let kind = archive[at + 156];
+    if kind != 48 && kind != 0 && kind != 49 && kind != 53 {
+        return;
+    }
+    let mode = octal(&archive[at + 100..at + 108]) % 512;
+    let name = match header_name(archive, at) {
+        None => return,
+        Some(name) => name,
+    };
+    lead(files, archive.len(), store, &name);
+    if find(files, archive.len(), store, &name.bytes[..name.length]).is_some() {
+        return;
+    }
+    let mut from = 0;
+    let mut size = 0;
+    if kind == 49 {
+        match linked(files, archive, store, at) {
+            None => return,
+            Some(j) => {
+                from = files.files[j].at;
+                size = files.files[j].length;
+            }
+        }
+    } else if kind != 53 {
+        from = at + 512;
+        size = count;
+    }
+    // Where the bytes lie: behind this header, or behind that of the file that a link leads to.
+    prove! {
+        (from + size ≤ length archive.now)
+        × ((kind ≡ 53)
+           ⊎ ((h : ℕ) × ((at ≡ h) ⊎ (kind ≡ 49)) × (h + 512 ≤ length archive.now) × (from ≡ h + 512)
+              × (size ≡ specs.octal 0 (take 12 (drop (h + 124) archive.now)))))
+    };
+    if let Some(i) = create(files, archive.len(), store, &name, kind == 53, mode) {
+        let mut file = files.files[i];
+        file.made = false;
+        file.at = from;
+        file.length = size;
+        files.files[i] = file;
+    }
+}
+
+/// The files and folders of a tar archive, as many as the table can take. A link to a file before it is another such file.
+#[total]
+pub fn scan(archive: &[u8], store: usize) -> Files
+    requires { (length archive.now ≤ 4294967296) × (store ≤ 4294967296) }
+    ensures kept { specs.Kept (length archive.now) store result × ((d : ℕ) → d < 512 → (specs.slot result d).used ≡ false) }
+    ensures from { (i : ℕ) → i < 512 → specs.FromArchive archive.now result i }
+{
+    let mut files = none(archive.len(), store);
     let mut at = 0;
-    while files.count < MOST && archive.len() - at >= 512 {
+    while archive.len() - at >= 512 {
         if archive[at] == 0 {
             return files;
         }
@@ -146,13 +507,7 @@ pub fn scan(archive: &[u8], room: usize) -> Files
         if rest < length {
             return files;
         }
-        if archive[at + 156] == 48 || archive[at + 156] == 0 {
-            let mut name = [0; 100];
-            put(&mut name, 0, &archive[at..at + 100]);
-            let name_length = text(&name);
-            files.files[files.count] = File { stored: false, at: at + 512, length, name, name_length };
-            files.count += 1;
-        }
+        add(&mut files, archive, store, at, length);
         let blocks = (length + 511) / 512 * 512;
         if rest < blocks {
             return files;
@@ -162,92 +517,84 @@ pub fn scan(archive: &[u8], room: usize) -> Files
     files
 }
 
-/// Makes the file `<stdin>` the first program's standard input, if there is one.
+// --- Descriptors ---
+
+/// Closes each descriptor of program `who`, or only those that close when it becomes another program.
 #[total]
-pub fn take_input(files: &mut Files, archive: usize, room: usize)
-    requires { specs.Kept archive room files.old }
-    ensures kept { specs.Kept archive room files.new }
-    ensures others { ((files.new.files ≡ files.old.files) × (files.new.count ≡ files.old.count)) }
+pub fn leave(files: &mut Files, archive: usize, store: usize, who: usize, all: bool)
+    requires { specs.Kept archive store files.old × (who < 16) }
+    ensures kept { specs.Kept archive store files.new }
+    ensures does { specs.DoesLeave who all files.old files.new }
 {
-    if let Some(file) = find(files, archive, room, b"<stdin>") {
-        files.slots[0] = Open { used: true, read: true, write: false, file, offset: 0 };
+    let mut d = 0;
+    while d < DESCRIPTORS {
+        let mut slot = files.slots[who * 32 + d];
+        if all || slot.closing {
+            slot.used = false;
+            files.slots[who * 32 + d] = slot;
+        }
+        d += 1;
+    }
+    reclaim(files, archive, store);
+}
+
+/// Gives program `to` the same descriptors as program `from` has.
+#[total]
+pub fn inherit(files: &mut Files, archive: usize, store: usize, from: usize, to: usize)
+    requires { specs.Kept archive store files.old × (from < 16) × (to < 16) }
+    ensures kept { specs.Kept archive store files.new }
+    ensures does { specs.DoesInherit from to files.old files.new }
+{
+    let mut d = 0;
+    while d < DESCRIPTORS {
+        files.slots[to * 32 + d] = files.slots[from * 32 + d];
+        d += 1;
     }
 }
 
-/// Whether some program has file `i` open.
+/// Makes descriptor `d` of program `who` lead to something new.
 #[total]
-fn busy(files: &Files, i: usize) -> bool
-    requires { length files.now.slots ≡ 256 }
-    ensures { result ≡ false → (d : ℕ) → d < 256 → (specs.opened files.now d).used ≡ true → (specs.opened files.now d).file ≢ i }
+pub fn attach(files: &mut Files, archive: usize, store: usize, who: usize, d: usize, thing: Open, closing: bool) -> bool
+    requires { specs.Kept archive store files.old × (who < 16) × (d < 32) × (thing.index < 512) × (thing.offset ≡ 0) }
+    ensures kept { specs.Kept archive store files.new }
+    ensures does { specs.DoesAttach who files.old files.new d thing closing result }
 {
-    let mut d = 0;
-    while d < SLOTS {
-        if files.slots[d].used && files.slots[d].file == i {
+    match fresh_open(files, archive, store) {
+        None => false,
+        Some(o) => {
+            files.opens[o] = thing;
+            files.slots[who * 32 + d] = Slot { used: true, closing, to: o };
+            true
+        }
+    }
+}
+
+/// Folder of `name`: whether there is one that a new file of this name can go to.
+#[total]
+pub fn housed(files: &Files, archive: usize, store: usize, name: &Name) -> bool
+    requires { specs.Kept archive store files.now × specs.Sized name.now }
+    ensures { result ≡ true → specs.IsFolder files.now (specs.above (specs.spelled name.now)) }
+{
+    let n = parent(&name.bytes[..name.length]);
+    match find(files, archive, store, &name.bytes[..n]) {
+        None => false,
+        Some(i) => files.files[i].folder,
+    }
+}
+
+/// Whether something lies in the folder.
+#[total]
+pub fn filled(files: &Files, archive: usize, store: usize, name: &[u8]) -> bool
+    requires { specs.Kept archive store files.now }
+    ensures { result ≡ false → (i : ℕ) → i < 512 → (specs.file files.now i).used ≡ true → specs.Within (specs.named files.now i) name.now → ⊥ }
+{
+    let mut i = 0;
+    while i < MOST {
+        let file = &files.files[i];
+        if file.used && within(&file.name.bytes[..file.name.length], name) {
             return true;
         }
-        d += 1;
+        i += 1;
     }
     false
-}
-
-/// Makes `name` an empty file in the store. An error is one of Linux's numbers, and then nothing changes.
-#[total]
-pub fn create(files: &mut Files, archive: usize, room: usize, name: &[u8]) -> Result<usize, u64>
-    requires { specs.Kept archive room files.old }
-    ensures kept { specs.Kept archive room files.new }
-    ensures made { (i : ℕ) → result ≡ Ok i → specs.Created files.old files.new name.now i }
-    ensures failed { (e : ℕ) → result ≡ Err e → (files.new ≡ files.old) × (0 < e) × (e < 4096) }
-{
-    if NAME < name.len() {
-        return Err(36);
-    }
-    match find(files, archive, room, name) {
-        Some(i) => {
-            if busy(files, i) {
-                return Err(16);
-            }
-            let mut file = files.files[i];
-            if !file.stored {
-                if files.rooms == 8 {
-                    return Err(28);
-                }
-                file.stored = true;
-                file.at = files.rooms * room;
-                files.rooms += 1;
-            }
-            file.length = 0;
-            files.files[i] = file;
-            Ok(i)
-        }
-        None => {
-            if files.count == MOST || files.rooms == 8 {
-                return Err(28);
-            }
-            let mut copy = [0; 100];
-            put(&mut copy, 0, name);
-            let i = files.count;
-            files.files[i] = File { stored: true, at: files.rooms * room, length: 0, name: copy, name_length: name.len() };
-            files.rooms += 1;
-            files.count += 1;
-            Ok(i)
-        }
-    }
-}
-
-/// Closes each file that program `who` has open.
-#[total]
-pub fn leave(files: &mut Files, archive: usize, room: usize, who: usize)
-    requires { specs.Kept archive room files.old × (who < 8) }
-    ensures kept { specs.Kept archive room files.new }
-    ensures others {
-        (files.new.files ≡ files.old.files) × (files.new.count ≡ files.old.count)
-        × ((d : ℕ) → (d < who * 32) ⊎ (who * 32 + 32 ≤ d) → specs.opened files.new d ≡ specs.opened files.old d)
-    }
-    ensures closed { (d : ℕ) → d < 32 → (specs.opened files.new (who * 32 + d)).used ≡ false }
-{
-    let mut d = 0;
-    while d < 32 {
-        files.slots[who * 32 + d].used = false;
-        d += 1;
-    }
 }

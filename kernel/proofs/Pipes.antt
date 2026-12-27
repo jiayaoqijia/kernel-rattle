@@ -14,16 +14,25 @@ from native.List use
     take-take, take_of_length-le
 from Rattle.kernel.types use pipes-Pipe
 from Rattle.kernel.specs use Piped, Put, Reaches, Refused, at, byte, error, held, patch, pipe
-from Rattle.kernel.crate.proofs.Files use item-is, range-is
 from Rattle.kernel.crate.proofs.Memory use inside-of
-from Rattle.kernel.crate.proofs.Calls use put-after, still, taken, untouched, whole-length, written
+from Rattle.kernel.crate.proofs.MemoryCalls use put-after, still
+from Rattle.kernel.crate.proofs.Slices use item-is, range-is, taken, untouched, whole-length, written
 from Rattle.kernel.crate.needs use
+    pipes-pull-index-requires-goal,
+    pipes-pull-overflow_add-from-goal,
+    pipes-pull-overflow_add-from-in-Some-goal,
+    pipes-pull-overflow_sub-n-goal,
+    pipes-pull-reach-requires-goal,
     pipes-pull-returns-clause-does-goal,
     pipes-pull-returns-clause-piped-goal,
     pipes-pull-returns-then-start-end-clause-does-goal,
     pipes-push-index-requires-goal,
+    pipes-push-overflow_add-to-goal,
+    pipes-push-overflow_sub-n-goal,
+    pipes-push-reach-requires-goal,
     pipes-push-returns-clause-does-goal,
-    pipes-push-returns-clause-piped-goal
+    pipes-push-returns-clause-piped-goal,
+    pipes-push-returns-then-end-eq65536-clause-does-goal
 
 no_pipe : pipes-Pipe
 no_pipe = record { start = 0; end = 0 }
@@ -44,7 +53,7 @@ nothing n l e = rw e refl
 part : List ℕ → ℕ → ℕ → ℕ → List ℕ
 part room k a b = take (b - a) (drop (k * 65536 + a) room)
 
-part-length : (room : List ℕ) (k a b : ℕ) → length room ≡ 524288 → k < 8 → a ≤ b → b ≤ 65536 → length (take (b - a) (drop (k * 65536 + a) room)) ≡ b - a
+part-length : (room : List ℕ) (k a b : ℕ) → length room ≡ 1048576 → k < 16 → a ≤ b → b ≤ 65536 → length (take (b - a) (drop (k * 65536 + a) room)) ≡ b - a
 part-length room k a b long k< ab most = whole-length room (k * 65536 + a) (b - a) (omega (long, k<, ab, most))
 
 -- After `n` bytes were read, the rest are held.
@@ -189,7 +198,7 @@ pipes-push-returns-clause-piped known =
     let few : known.least-n.result ≤ 65536 - known.element-pipes.value.end = grind (known.least-n.ensures.value) in
     let some : 0 < known.least-n.result
       = grind (known.least-n.ensures.value, known.if-count-eq0.is, known.if-end-eq65536.is, mine.1) in
-    let long : length known.args.room.new ≡ 524288 = ap length known.end-room ∙ known.match-reach.room-keeps_length ∙ ok.0 in
+    let long : length known.args.room.new ≡ 1048576 = ap length known.end-room ∙ known.match-reach.room-keeps_length ∙ ok.0 in
     elim known.match-reach.branch [
       inl way ↦ rw (known.end-pipes, way.pipes-is) (long, ok.1, ok.2)
     | inr way ↦
@@ -270,3 +279,58 @@ pipes-push-returns-clause-does known =
                        elim cases [
                          inl l ↦ inl (omega (l, other.0, other.1))
                        | inr g ↦ inr (omega (g, few, mine.1, b-long)) ]) ) ) ]
+
+-- ## The places stay inside a pipe's room
+
+-- What `Piped` says of the pipe that the code has read.
+fair : (room : List ℕ) (l : List pipes-Pipe) (k : ℕ) {v : pipes-Pipe} → Piped room l → k < 16 → get_elem? l k ≡ Some v
+    → (v.start ≤ v.end) × (v.end ≤ 65536) × (v.start ≡ v.end → v.end ≡ 0)
+fair room l k ok k< is =
+    subst (λ p. (p.start ≤ p.end) × (p.end ≤ 65536) × (p.start ≡ p.end → p.end ≡ 0)) (here l k is) (ok.2 k k<)
+
+pub pipes-pull-overflow_sub-n {𝓁} : pipes-pull-overflow_sub-n-goal {𝓁}
+pipes-pull-overflow_sub-n known =
+    (fair known.args.room.now known.args.pipes.old known.args.k known.requires.3 known.requires.2 known.element-pipes.is).0
+
+pub pipes-pull-reach-requires {𝓁} : pipes-pull-reach-requires-goal {𝓁}
+pipes-pull-reach-requires known =
+    let mine : _ = fair known.args.room.now known.args.pipes.old known.args.k known.requires.3 known.requires.2 known.element-pipes.is in
+    (known.requires.0, known.requires.1, grind (known.least-n.ensures.value, known.if-count-eq0.is, known.if-start-end.is, mine.0))
+
+pub pipes-pull-overflow_add-from {𝓁} : pipes-pull-overflow_add-from-goal {𝓁}
+pipes-pull-overflow_add-from known =
+    let mine : _ = fair known.args.room.now known.args.pipes.old known.args.k known.requires.3 known.requires.2 known.element-pipes.is in
+    omega (mine.0, mine.1, known.requires.2, known.wide_words.address_space)
+
+pub pipes-pull-overflow_add-from-in-Some {𝓁} : pipes-pull-overflow_add-from-in-Some-goal {𝓁}
+pipes-pull-overflow_add-from-in-Some known =
+    let mine : _ = fair known.args.room.now known.args.pipes.old known.args.k known.requires.3 known.requires.2 known.element-pipes.is in
+    let few : known.least-n.result ≤ known.element-pipes.value.end - known.element-pipes.value.start = grind (known.least-n.ensures.value) in
+    omega (mine.0, mine.1, few, known.from.is, known.requires.2, known.wide_words.address_space)
+
+pub pipes-pull-index-requires {𝓁} : pipes-pull-index-requires-goal {𝓁}
+pipes-pull-index-requires known =
+    let mine : _ = fair known.args.room.now known.args.pipes.old known.args.k known.requires.3 known.requires.2 known.element-pipes.is in
+    let few : known.least-n.result ≤ known.element-pipes.value.end - known.element-pipes.value.start = grind (known.least-n.ensures.value) in
+    (omega, omega (mine.0, mine.1, few, known.from.is, known.requires.2, known.requires.3.0))
+
+pub pipes-push-returns-then-end-eq65536-clause-does {𝓁} : pipes-push-returns-then-end-eq65536-clause-does-goal {𝓁}
+pipes-push-returns-then-end-eq65536-clause-does known =
+    inl ( known.end-room, known.end-pipes
+        , inl ( refl
+              , ap (λ p. p.end) (here known.args.pipes.old known.args.k known.element-pipes.is) ∙ known.if-end-eq65536.is
+              , known.if-not-reader.is ) )
+
+pub pipes-push-overflow_sub-n {𝓁} : pipes-push-overflow_sub-n-goal {𝓁}
+pipes-push-overflow_sub-n known =
+    (fair known.args.room.old known.args.pipes.old known.args.k known.requires.3 known.requires.2 known.element-pipes.is).1
+
+pub pipes-push-reach-requires {𝓁} : pipes-push-reach-requires-goal {𝓁}
+pipes-push-reach-requires known =
+    let mine : _ = fair known.args.room.old known.args.pipes.old known.args.k known.requires.3 known.requires.2 known.element-pipes.is in
+    (known.requires.0, known.requires.1, grind (known.least-n.ensures.value, known.if-count-eq0.is, known.if-end-eq65536.is, mine.1))
+
+pub pipes-push-overflow_add-to {𝓁} : pipes-push-overflow_add-to-goal {𝓁}
+pipes-push-overflow_add-to known =
+    let mine : _ = fair known.args.room.old known.args.pipes.old known.args.k known.requires.3 known.requires.2 known.element-pipes.is in
+    omega (mine.1, known.requires.2, known.wide_words.address_space)

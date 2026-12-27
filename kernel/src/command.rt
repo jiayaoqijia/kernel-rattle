@@ -1,0 +1,126 @@
+// Copyright 2026 The kernel-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The kernel's command line: settings, the environment, and the programs with their arguments.
+
+use crate::names::{resolve, root, Name};
+use crate::program::{say, Words};
+
+#[derive(Drop)]
+pub struct Settings {
+    /// The folder that the first programs begin in: `PWD=`, which is in the environment too.
+    pub folder: Name,
+    /// The time of day, in nanoseconds since 1970: `kernel.time=`, in seconds.
+    pub time: u64,
+    /// The size of the terminal, if there is one: `kernel.rows=` and `kernel.columns=`.
+    pub rows: usize,
+    pub columns: usize,
+}
+
+#[total]
+pub fn settings() -> Settings
+    ensures { specs.Sized result.folder }
+{
+    Settings { folder: root(), time: 0, rows: 0, columns: 80 }
+}
+
+/// The word that begins at `at` or after spaces, how long it is, and where it ends. A `\` with three octal digits is one byte.
+#[total]
+pub fn word(text: &[u8], at: usize) -> ([u8; 4096], usize, usize)
+    requires { at ≤ length text.now }
+    ensures { (result.1 ≤ 4096) × (result.2 ≤ length text.now) × (at ≤ result.2) × (0 < result.1 → at < result.2) }
+{
+    let mut out = [0; 4096];
+    let mut n = 0;
+    let mut i = at;
+    while i < text.len() && text[i] == 32 {
+        i += 1;
+    }
+    'letters: while i < text.len() && text[i] != 32 && n < 4096 {
+        let mut c = text[i];
+        if c == 92 && text.len() - i > 3 {
+            let value = text[i + 1] as usize % 8 * 64 + text[i + 2] as usize % 8 * 8 + text[i + 3] as usize % 8;
+            c = (value % 256) as u8;
+            i += 3;
+        }
+        out[n] = c;
+        n += 1;
+        i += 1;
+    }
+    (out, n, i)
+}
+
+/// The number that a text begins with.
+#[total]
+fn decimal(text: &[u8]) -> u64
+    ensures { result < 10000000000 }
+{
+    let mut value = 0;
+    let mut i = 0;
+    while i < text.len() && 48 <= text[i] && text[i] <= 57 && value < 1000000000 {
+        value = value * 10 + (text[i] - 48) as u64;
+        i += 1;
+    }
+    value
+}
+
+/// Whether the text begins with this one.
+#[total]
+fn begins(text: &[u8], with: &[u8]) -> bool
+    ensures { result ≡ true → length with.now ≤ length text.now }
+{
+    if text.len() < with.len() {
+        return false;
+    }
+    crate::names::same(&text[..with.len()], with)
+}
+
+/// Whether the word is `NAME=VALUE`. If so, it is a setting, or goes to the environment.
+#[total]
+pub fn setting(settings: &mut Settings, text: &[u8], environment: &mut Words) -> bool
+    requires { specs.Sized settings.old.folder × specs.Spoken environment.old }
+    ensures { specs.Sized settings.new.folder × specs.Spoken environment.new }
+{
+    let mut i = 0;
+    while i < text.len() && text[i] != 61 {
+        if text[i] == 47 {
+            return false;
+        }
+        i += 1;
+    }
+    if i == text.len() {
+        return false;
+    }
+    if begins(text, b"kernel.time=") {
+        settings.time = decimal(&text[12..]) * 1000000000;
+    } else if begins(text, b"kernel.rows=") {
+        settings.rows = decimal(&text[12..]) as usize;
+    } else if begins(text, b"kernel.columns=") {
+        settings.columns = decimal(&text[15..]) as usize;
+    } else {
+        if begins(text, b"PWD=") {
+            if let Some(name) = resolve(&root(), &text[4..]) {
+                settings.folder = name;
+            }
+        }
+        say(environment, text, false);
+    }
+    true
+}
+
+/// Adds the environment to a program's arguments, as far as there is room.
+#[total]
+pub fn append(words: &mut Words, environment: &Words)
+    requires { specs.Spoken words.old × specs.Spoken environment.now }
+    ensures { specs.Spoken words.new }
+{
+    let mut k = 0;
+    while k < environment.count {
+        let from = environment.starts[k];
+        let to = if k + 1 < environment.count { environment.starts[k + 1] } else { environment.length };
+        if from < to && to <= 65536 {
+            say(words, &environment.bytes[from..to - 1], false);
+        }
+        k += 1;
+    }
+}

@@ -9,16 +9,16 @@ from Rattle.kernel.specs.Bytes use at
 
 -- ## What the processor reads
 
--- An entry that leads to table `t`, which lies `t` pages after the first at 0x4000000. The flags 0x67 are
+-- An entry that leads to table `t`, which lies `t` pages after the first at 0x44000000. The flags 0x67 are
 -- present, writable, for the program, accessed and dirty. The last two are set from the start, so that the
 -- processor never writes to a table.
 abbrev pub link : ℕ → ℕ
-link t = 67108967 + t * 4096
+link t = 1140850791 + t * 4096
 
--- An entry that opens frame `f`, a page of the memory that begins at 0x5400000. Its flags are 0x65, with
+-- An entry that opens frame `f`, a page of the memory that begins at 0x1000000. Its flags are 0x65, with
 -- 2 to allow writing and bit 63 to forbid running.
 abbrev pub leaf : ℕ → Bool → Bool → ℕ
-leaf f write run = 88080384 + f * 4096 + 101 + cond write 2 0 + cond run 0 9223372036854775808
+leaf f write run = 16777216 + f * 4096 + 101 + cond write 2 0 + cond run 0 9223372036854775808
 
 -- A table of the last level: each entry is absent, as its lowest bit is 0, or opens one of the `pages` frames.
 abbrev pub Leaves : ℕ → List ℕ → ℕ → Type 0
@@ -27,28 +27,27 @@ Leaves pages tables t =
     → (at tables (t * 512 + i) % 2 ≡ 0)
       ⊎ ((f : ℕ) × (f < pages) × (write : Bool) × (run : Bool) × (at tables (t * 512 + i) ≡ leaf f write run))
 
--- A table above that: each entry is absent, or leads to a table of the next level.
+-- An entry for the kernel's own memory, 1 GiB of it each time. The program can't use it: 0x63 lacks the flag for that.
+abbrev pub ours : ℕ → ℕ
+ours k = 1075843171 + k * 4096
+
+-- A table above that: each entry is absent, or is one of the kernel's, or leads to a table of the next level.
 abbrev pub Links : (ℕ → Type 0) → List ℕ → ℕ → Type 0
 Links Next tables t =
     (i : ℕ) → i < 512
     → (at tables (t * 512 + i) ≡ 0)
+      ⊎ ((k : ℕ) × (k < 4) × (at tables (t * 512 + i) ≡ ours k))
       ⊎ ((n : ℕ) × (n * 512 + 512 ≤ length tables) × (at tables (t * 512 + i) ≡ link n) × Next n)
 
--- The root of program `who` is table `who * 515`. Its first entry is the kernel's own memory, which the program
--- can't use: 0x201063 lacks the flag for that. Each other one leads through two levels of tables to the last.
+-- The root of program `who` is table `who * 515`, and from there three levels of tables lead to the last.
 abbrev pub Confined : ℕ → ℕ → List ℕ → Type 0
-Confined who pages tables =
-    (at tables (who * 515 * 512) ≡ 2101347)
-    × ((i : ℕ) → 0 < i → i < 512
-       → (at tables (who * 515 * 512 + i) ≡ 0)
-         ⊎ ((n : ℕ) × (n * 512 + 512 ≤ length tables) × (at tables (who * 515 * 512 + i) ≡ link n)
-            × Links (Links (Leaves pages tables) tables) tables n))
+Confined who pages tables = Links (Links (Links (Leaves pages tables) tables) tables) tables (who * 515)
 
 -- From the root of program `who`, four entries lead to frame `f`, and the last one is `leaf f write run`.
 abbrev pub Leads : ℕ → List ℕ → ℕ → Bool → Bool → Type 0
 Leads who tables f write run =
     (i₁ : ℕ) × (n₁ : ℕ) × (i₂ : ℕ) × (n₂ : ℕ) × (i₃ : ℕ) × (n₃ : ℕ) × (i₄ : ℕ)
-    × (0 < i₁) × (i₁ < 512) × (i₂ < 512) × (i₃ < 512) × (i₄ < 512)
+    × (i₁ < 512) × (i₂ < 512) × (i₃ < 512) × (i₄ < 512)
     × (at tables (who * 515 * 512 + i₁) ≡ link n₁) × (at tables (n₁ * 512 + i₂) ≡ link n₂)
     × (at tables (n₂ * 512 + i₃) ≡ link n₃) × (at tables (n₃ * 512 + i₄) ≡ leaf f write run)
 
@@ -58,7 +57,7 @@ MayWrite who tables f = (run : Bool) × Leads who tables f true run
 
 -- ## How this kernel lays them out
 
--- The word that decides about page `v` of program `who`'s window.
+-- The word that decides about page `v` of program `who`.
 abbrev pub entry : List ℕ → ℕ → ℕ → ℕ
 entry tables who v = at tables (who * 263680 + 1536 + v)
 
@@ -70,9 +69,9 @@ promised write run = 512 + cond write 2 0 + cond run 0 9223372036854775808
 -- Each program has 515 tables. The first leads to the second, that to the third, and that to the other 512.
 abbrev pub first_word : ℕ → ℕ → ℕ
 first_word who i =
-    cond (eqb i 0) 2101347
-        (cond (eqb i 1) (link (who * 515 + 1))
-            (cond (eqb i 512) (link (who * 515 + 2))
+    cond (eqb i 0) (link (who * 515 + 1))
+        (cond (eqb i 512) (link (who * 515 + 2))
+            (cond (ltb 512 i && ltb i 516) (ours (i - 512))
                 (cond (leb 1024 i && ltb i 1536) (link (who * 515 + (i - 1021))) 0)))
 
 -- A page is closed, promised or open.
@@ -83,26 +82,26 @@ Entry pages e =
 
 abbrev pub Laid : ℕ → List ℕ → Type 0
 Laid pages tables =
-    (length tables ≡ 2109440)
-    × ((who i : ℕ) → who < 8 → i < 1536 → at tables (who * 263680 + i) ≡ first_word who i)
-    × ((who v : ℕ) → who < 8 → v < 262144 → Entry pages (entry tables who v))
+    (length tables ≡ 4218880)
+    × ((who i : ℕ) → who < 16 → i < 1536 → at tables (who * 263680 + i) ≡ first_word who i)
+    × ((who v : ℕ) → who < 16 → v < 262144 → Entry pages (entry tables who v))
 
 -- The frame that an open page has.
 abbrev pub frame : ℕ → ℕ
-frame e = (e % 9223372036854775808 - 88080384) / 4096
+frame e = (e % 9223372036854775808 - 16777216) / 4096
 
 -- Each frame that is written down belongs to an open page. So none is ever lost.
 unfoldable pub NoneLost : List ℕ → List ℕ → Type 0
 NoneLost owners tables =
     (f : ℕ) → f < 262144 → at owners f ≢ 0
-    → (who v : ℕ) × (who < 8) × (v < 262144) × (entry tables who v % 2 ≡ 1) × (frame (entry tables who v) ≡ f)
+    → (who v : ℕ) × (who < 16) × (v < 262144) × (entry tables who v % 2 ≡ 1) × (frame (entry tables who v) ≡ f)
       × (at owners f ≡ 1 + who * 262144 + v)
 
 -- Each frame is written down for the one page of the one program that has it. So no two pages share a frame.
 abbrev pub Owned : List ℕ → List ℕ → Type 0
 Owned owners tables =
     (length owners ≡ 262145)
-    × ((who v : ℕ) → who < 8 → v < 262144 → entry tables who v % 2 ≡ 1
+    × ((who v : ℕ) → who < 16 → v < 262144 → entry tables who v % 2 ≡ 1
        → at owners (frame (entry tables who v)) ≡ 1 + who * 262144 + v)
     × NoneLost owners tables
 
@@ -113,7 +112,7 @@ Sane pages tables owners user =
 
 -- ## What a program sees
 
--- The byte that program `who` has at `a`, counted from its window's start.
+-- The byte that program `who` has at address `a`.
 abbrev pub byte : List ℕ → List ℕ → ℕ → ℕ → ℕ
 byte tables user who a =
     let e : ℕ = entry tables who (a / 4096) in
@@ -144,7 +143,7 @@ Put who tables user after_tables after_user s b =
 -- Every program but `who` sees the same memory as before, with the same rights. This is what isolation means here.
 abbrev pub Apart : ℕ → List ℕ → List ℕ → List ℕ → List ℕ → Type 0
 Apart who tables user after_tables after_user =
-    (w : ℕ) → w < 8 → w ≢ who → Same w tables user after_tables after_user
+    (w : ℕ) → w < 16 → w ≢ who → Same w tables user after_tables after_user
 
 -- Program `who` sees the same memory as before, but for the `count` pages from `first` on.
 abbrev pub Elsewhere : ℕ → List ℕ → List ℕ → List ℕ → List ℕ → ℕ → ℕ → Type 0
@@ -159,10 +158,10 @@ abbrev pub Closed : ℕ → ℕ → List ℕ → ℕ → ℕ → Type 0
 Closed who limit tables first count =
     (first + count ≤ limit) × ((v : ℕ) → first ≤ v → v < first + count → entry tables who v ≡ 0)
 
--- Program `who` may use the `n` bytes at `address`, and they begin at byte `s` of its window.
+-- Program `who` may use the `n` bytes at `address`, which is `s`.
 abbrev pub Reaches : ℕ → List ℕ → ℕ → ℕ → Bool → ℕ → Type 0
 Reaches who tables address n write s =
-    (address ≡ 549755813888 + s) × (s + n ≤ 1073741824)
+    (address ≡ s) × (s + n ≤ 1073741824)
     × ((v : ℕ) → s / 4096 ≤ v → v * 4096 < s + n → allows write (entry tables who v) ≡ true)
 
 -- Each page that has one of the `n` bytes from `s` on is open.
@@ -172,3 +171,19 @@ Open who tables s n = (v : ℕ) → s / 4096 ≤ v → v * 4096 < s + n → entr
 -- No frame is left.
 abbrev pub Full : ℕ → List ℕ → Type 0
 Full pages owners = (f : ℕ) → f < pages → at owners f ≢ 0
+
+-- The pages have other rights now, and the same bytes. If the program doesn't have all of them, nothing changes.
+abbrev pub DoesProtect : ℕ → List ℕ → List ℕ → List ℕ → ℕ → ℕ → Bool → Bool → Bool → Type 0
+DoesProtect who tables after_tables user first count write run result =
+    ((result ≡ false) × (after_tables ≡ tables) × ((v : ℕ) × (first ≤ v) × (v < first + count) × (entry tables who v ≡ 0)))
+    ⊎ ((result ≡ true)
+       × ((v : ℕ) → v < 262144 → (v < first) ⊎ (first + count ≤ v) → entry after_tables who v ≡ entry tables who v)
+       × ((v : ℕ) → first ≤ v → v < first + count
+          → (entry tables who v ≢ 0) × (rights (entry after_tables who v) ≡ rights (promised write run)))
+       × ((a : ℕ) → a < 1073741824 → byte after_tables user who a ≡ byte tables user who a))
+
+-- Program `to` has the same pages as program `from`, with the same rights and the same bytes.
+abbrev pub Copied : ℕ → ℕ → List ℕ → List ℕ → Type 0
+Copied from_ to tables user =
+    ((v : ℕ) → v < 262144 → rights (entry tables to v) ≡ rights (entry tables from_ v))
+    × ((a : ℕ) → a < 1073741824 → byte tables user to a ≡ byte tables user from_ a)

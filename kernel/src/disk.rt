@@ -28,11 +28,11 @@ fn describe(queue: &mut [u64], sector: u64, count: usize, write: bool)
     requires { (length queue.old ≡ 8) × (count ≤ 65536) }
     ensures { specs.Request queue.new sector count write }
 {
-    queue[0] = 86704176;
+    queue[0] = 1177878576;
     queue[1] = 16 + 4294967296 + 281474976710656;
-    queue[2] = 86769664;
+    queue[2] = 1177944064;
     queue[3] = count as u64 + if write { 4294967296 } else { 3 * 4294967296 } + 2 * 281474976710656;
-    queue[4] = 86704192;
+    queue[4] = 1177878592;
     queue[5] = 1 + 2 * 4294967296;
     queue[6] = if write { 1 } else { 0 };
     queue[7] = sector;

@@ -3,7 +3,7 @@
 
 //! Copies between the memories.
 
-ghost { from native.List use replicate };
+ghost { from native.List use drop, replicate, take };
 
 /// Puts `bytes` at `at`.
 #[total]
@@ -21,6 +21,21 @@ pub fn clear(to: &mut [u8], at: usize, count: usize)
     ensures { to.new ≡ specs.patch to.old at (replicate count 0) }
 {
     to[at..at + count].fill(0);
+}
+
+/// Puts the `count` bytes from `from` on at `at` too. The two places have nothing in common.
+#[total]
+pub fn again(to: &mut [u8], at: usize, from: usize, count: usize)
+    requires { (at + count ≤ length to.old) × (from + count ≤ length to.old) × ((at + count ≤ from) ⊎ (from + count ≤ at)) }
+    ensures { to.new ≡ specs.patch to.old at (take count (drop from to.old)) }
+{
+    if at < from {
+        let (low, high) = to.split_at_mut(from);
+        low[at..at + count].copy_from_slice(&high[..count]);
+    } else {
+        let (low, high) = to.split_at_mut(at);
+        high[..count].copy_from_slice(&low[from..from + count]);
+    }
 }
 
 /// Puts a number at `at`, lowest byte first.

@@ -1,7 +1,7 @@
 // Copyright 2026 The kernel-rattle Authors
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The memory of the programs: a window of 1 GiB for each, and the frames behind it.
+//! The memory of the programs: the first 1 GiB of addresses for each, and the frames behind it.
 //!
 //! Each program has page tables of its own. The ones above the last level never change, and the word
 //! `who * WORDS + LEAVES + v` decides about page `v` of program `who`. A page is closed, or promised, or open.
@@ -10,11 +10,9 @@
 //!
 //! `owners` says of each frame which page of which program has it. Its last word is where to look for the next one.
 
-use crate::memory::{clear, put};
+use crate::memory::{again, clear, put};
 
-/// Where the window begins, for the program.
-pub const BASE: u64 = 549755813888;
-/// How many pages the window has.
+/// How many pages a program can have.
 pub const PAGES: usize = 262144;
 /// How many words the tables of one program take.
 const WORDS: usize = 263680;
@@ -33,16 +31,17 @@ fn flags(write: bool, run: bool) -> u64
 /// The word `i` of program `who`'s tables, with every page closed.
 #[total]
 fn first_word(who: usize, i: usize) -> u64
-    requires { (who < 8) × (i < 263680) }
+    requires { (who < 16) × (i < 263680) }
     ensures { result ≡ specs.first_word who i }
 {
-    let link = 67108967 + who as u64 * 2109440;
+    let link = 1140850791 + who as u64 * 2109440;
     if i == 0 {
-        2101347
-    } else if i == 1 {
         link + 4096
     } else if i == 512 {
         link + 2 * 4096
+    } else if 512 < i && i < 516 {
+        // The kernel's own memory, from 1 GiB on. The program can't use it.
+        1075843171 + (i as u64 - 512) * 4096
     } else if 1024 <= i && i < LEAVES {
         link + (i as u64 - 1021) * 4096
     } else {
@@ -54,14 +53,14 @@ fn first_word(who: usize, i: usize) -> u64
 #[total]
 pub fn prepare(tables: &mut [u64], owners: &mut [u64], user: &[u8], pages: usize)
     requires {
-        (length tables.old ≡ 2109440) × (length owners.old ≡ 262145)
+        (length tables.old ≡ 4218880) × (length owners.old ≡ 262145)
         × (length user.now ≡ pages * 4096) × (0 < pages) × (pages ≤ 262144)
     }
     ensures sane { specs.Sane pages tables.new owners.new user.now }
-    ensures closed { (who v : ℕ) → who < 8 → v < 262144 → specs.entry tables.new who v ≡ 0 }
+    ensures closed { (who v : ℕ) → who < 16 → v < 262144 → specs.entry tables.new who v ≡ 0 }
 {
     let mut who = 0;
-    while who < 8 {
+    while who < 16 {
         let mut i = 0;
         while i < WORDS {
             tables[who * WORDS + i] = first_word(who, i);
@@ -75,7 +74,7 @@ pub fn prepare(tables: &mut [u64], owners: &mut [u64], user: &[u8], pages: usize
 /// The word that decides about page `v` of program `who`.
 #[total]
 pub fn entry_of(tables: &[u64], who: usize, v: usize) -> u64
-    requires { (length tables.now ≡ 2109440) × (who < 8) × (v < 262144) }
+    requires { (length tables.now ≡ 4218880) × (who < 16) × (v < 262144) }
     ensures { result ≡ specs.entry tables.now who v }
 {
     tables[who * WORDS + LEAVES + v]
@@ -110,7 +109,7 @@ fn free(owners: &[u64], pages: usize) -> Option<usize>
 #[total]
 pub fn fill(tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize, v: usize) -> bool
     requires {
-        specs.Sane pages tables.old owners.old user.old × (who < 8) × (v < 262144)
+        specs.Sane pages tables.old owners.old user.old × (who < 16) × (v < 262144)
         × (specs.entry tables.old who v ≢ 0) × (specs.entry tables.old who v % 2 ≡ 0)
     }
     ensures sane { specs.Sane pages tables.new owners.new user.new }
@@ -118,6 +117,7 @@ pub fn fill(tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usiz
     ensures same { specs.Same who tables.old user.old tables.new user.new }
     ensures opened { result ≡ true → specs.entry tables.new who v % 2 ≡ 1 }
     ensures others { (u : ℕ) → u < 262144 → u ≢ v → specs.entry tables.new who u ≡ specs.entry tables.old who u }
+    ensures rest { (w u : ℕ) → w < 16 → u < 262144 → w ≢ who → specs.entry tables.new w u ≡ specs.entry tables.old w u }
     ensures full { result ≡ false → specs.Full pages owners.new }
 {
     match free(owners, pages) {
@@ -126,7 +126,7 @@ pub fn fill(tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usiz
             clear(user, f * 4096, 4096);
             let at = who * WORDS + LEAVES + v;
             // The same rights: a promise has bit 9 where an open page has its address and five flags.
-            tables[at] = tables[at] - 512 + 88080384 + f as u64 * 4096 + 101;
+            tables[at] = tables[at] - 512 + 16777216 + f as u64 * 4096 + 101;
             owners[f] = 1 + who as u64 * 262144 + v as u64;
             owners[PAGES] = f as u64 + 1;
             true
@@ -139,14 +139,14 @@ pub fn fill(tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usiz
 pub fn promise(tables: &mut [u64], owners: &[u64], user: &[u8], pages: usize, who: usize, first: usize, count: usize, write: bool,
     run: bool)
     requires {
-        specs.Sane pages tables.old owners.now user.now × (who < 8) × specs.Closed who 262144 tables.old first count
+        specs.Sane pages tables.old owners.now user.now × (who < 16) × specs.Closed who 262144 tables.old first count
     }
     ensures sane { specs.Sane pages tables.new owners.now user.now }
     ensures inside {
         (v : ℕ) → first ≤ v → v < first + count → specs.entry tables.new who v ≡ specs.promised write run
     }
     ensures outside {
-        (w v : ℕ) → w < 8 → v < 262144 → (w ≢ who) ⊎ (v < first) ⊎ (first + count ≤ v)
+        (w v : ℕ) → w < 16 → v < 262144 → (w ≢ who) ⊎ (v < first) ⊎ (first + count ≤ v)
         → specs.entry tables.new w v ≡ specs.entry tables.old w v
     }
 {
@@ -161,10 +161,10 @@ pub fn promise(tables: &mut [u64], owners: &[u64], user: &[u8], pages: usize, wh
 /// Takes the frames of `count` pages from `first` on. The pages are closed then, or promised again if `keep` says so.
 #[total]
 pub fn discard(tables: &mut [u64], owners: &mut [u64], user: &[u8], pages: usize, who: usize, first: usize, count: usize, keep: bool)
-    requires { specs.Sane pages tables.old owners.old user.now × (who < 8) × (first + count ≤ 262144) }
+    requires { specs.Sane pages tables.old owners.old user.now × (who < 16) × (first + count ≤ 262144) }
     ensures sane { specs.Sane pages tables.new owners.new user.now }
     ensures outside {
-        (w v : ℕ) → w < 8 → v < 262144 → (w ≢ who) ⊎ (v < first) ⊎ (first + count ≤ v)
+        (w v : ℕ) → w < 16 → v < 262144 → (w ≢ who) ⊎ (v < first) ⊎ (first + count ≤ v)
         → specs.entry tables.new w v ≡ specs.entry tables.old w v
     }
     ensures inside {
@@ -178,22 +178,22 @@ pub fn discard(tables: &mut [u64], owners: &mut [u64], user: &[u8], pages: usize
         let at = who * WORDS + LEAVES + v;
         let word = tables[at];
         if word % 2 == 1 {
-            owners[((word % 9223372036854775808 - 88080384) / 4096) as usize] = 0;
+            owners[((word % 9223372036854775808 - 16777216) / 4096) as usize] = 0;
         }
         tables[at] = if keep && word != 0 { 512 + word / 2 % 2 * 2 + word / 9223372036854775808 * 9223372036854775808 } else { 0 };
         v += 1;
     }
 }
 
-/// The lowest `count` pages in a row that are closed, among the first `limit`. The first one is a multiple of `step`.
+/// The lowest `count` pages in a row that are closed, among those from `from` up to `limit`. The first one is a multiple of `step`.
 #[total]
-pub fn find(tables: &[u64], who: usize, limit: usize, count: usize, step: usize) -> Option<usize>
-    requires { (length tables.now ≡ 2109440) × (who < 8) × (limit ≤ 262144) × (0 < count) × (0 < step) }
-    ensures hit { (f : ℕ) → result ≡ Some f → specs.Closed who limit tables.now f count }
-    ensures miss { result ≡ None → (f : ℕ) → f % step ≡ 0 → specs.Closed who limit tables.now f count → ⊥ }
+pub fn find(tables: &[u64], who: usize, from: usize, limit: usize, count: usize, step: usize) -> Option<usize>
+    requires { (length tables.now ≡ 4218880) × (who < 16) × (limit ≤ 262144) × (0 < count) × (0 < step) }
+    ensures hit { (f : ℕ) → result ≡ Some f → (from ≤ f) × specs.Closed who limit tables.now f count }
+    ensures miss { result ≡ None → (f : ℕ) → from ≤ f → f % step ≡ 0 → specs.Closed who limit tables.now f count → ⊥ }
 {
     let mut run = 0;
-    let mut i = 0;
+    let mut i = from;
     while i < limit {
         if tables[who * WORDS + LEAVES + i] == 0 && (run != 0 || i % step == 0) {
             run += 1;
@@ -208,12 +208,70 @@ pub fn find(tables: &[u64], who: usize, limit: usize, count: usize, step: usize)
     None
 }
 
+/// Changes what the program may do with `count` pages from `first` on. Gives whether it has all of them, and if not,
+/// nothing changes.
+#[total]
+pub fn protect(tables: &mut [u64], owners: &[u64], user: &[u8], pages: usize, who: usize, first: usize, count: usize, write: bool,
+    run: bool) -> bool
+    requires { specs.Sane pages tables.old owners.now user.now × (who < 16) × (first + count ≤ 262144) }
+    ensures sane { specs.Sane pages tables.new owners.now user.now }
+    ensures apart { specs.Apart who tables.old user.now tables.new user.now }
+    ensures does { specs.DoesProtect who tables.old tables.new user.now first count write run result }
+{
+    let mut v = first;
+    while v < first + count {
+        if tables[who * WORDS + LEAVES + v] == 0 {
+            return false;
+        }
+        v += 1;
+    }
+    let mut v = first;
+    'change: while v < first + count {
+        let at = who * WORDS + LEAVES + v;
+        let word = tables[at] % 9223372036854775808;
+        tables[at] = word - word / 2 % 2 * 2 + flags(write, run);
+        v += 1;
+    }
+    true
+}
+
+/// Gives program `to`, which has no page, a copy of all that program `from` has. If no memory is left for it, gives
+/// false, and then `to` has a part.
+#[total]
+pub fn copy(tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, from: usize, to: usize) -> bool
+    requires {
+        specs.Sane pages tables.old owners.old user.old × (from < 16) × (to < 16) × (from ≢ to)
+        × ((v : ℕ) → v < 262144 → specs.entry tables.old to v ≡ 0)
+    }
+    ensures sane { specs.Sane pages tables.new owners.new user.new }
+    ensures apart { specs.Apart to tables.old user.old tables.new user.new }
+    ensures copied { result ≡ true → specs.Copied from to tables.new user.new }
+{
+    let mut v = 0;
+    while v < PAGES {
+        let word = tables[from * WORDS + LEAVES + v];
+        if word != 0 {
+            promise(tables, owners, user, pages, to, v, 1, word / 2 % 2 == 1, word < 9223372036854775808);
+            if word % 2 == 1 {
+                if !fill(tables, owners, user, pages, to, v) {
+                    return false;
+                }
+                let source = place(tables, pages, from, v * 4096);
+                let target = place(tables, pages, to, v * 4096);
+                again(user, target, source, 4096);
+            }
+        }
+        v += 1;
+    }
+    true
+}
+
 /// Whether program `who` may read the `length` bytes at `address`, or write them. If so, opens their pages, and gives
 /// where they begin in the window.
 #[total]
 pub fn reach(tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize, address: u64, length: usize,
     write: bool) -> Option<usize>
-    requires { specs.Sane pages tables.old owners.old user.old × (who < 8) × (0 < length) }
+    requires { specs.Sane pages tables.old owners.old user.old × (who < 16) × (0 < length) }
     ensures sane { specs.Sane pages tables.new owners.new user.new }
     ensures apart { specs.Apart who tables.old user.old tables.new user.new }
     ensures same { specs.Same who tables.old user.old tables.new user.new }
@@ -225,14 +283,10 @@ pub fn reach(tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usi
         result ≡ None → (s : ℕ) → specs.Reaches who tables.old address length write s → specs.Full pages owners.new
     }
 {
-    if address < BASE {
+    if 1073741824 < length || 1073741824 - (length as u64) < address {
         return None;
     }
-    let start = address - BASE;
-    if 1073741824 < length || 1073741824 - (length as u64) < start {
-        return None;
-    }
-    let start = start as usize;
+    let start = address as usize;
     let last = (start + length - 1) / 4096;
     let mut page = start / 4096;
     while page <= last {
@@ -252,13 +306,13 @@ pub fn reach(tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usi
 #[total]
 fn place(tables: &[u64], pages: usize, who: usize, a: usize) -> usize
     requires {
-        specs.Laid pages tables.now × (pages ≤ 262144) × (who < 8) × (a < 1073741824) × (specs.entry tables.now who (a / 4096) % 2 ≡ 1)
+        specs.Laid pages tables.now × (pages ≤ 262144) × (who < 16) × (a < 1073741824) × (specs.entry tables.now who (a / 4096) % 2 ≡ 1)
     }
     ensures { result ≡ specs.frame (specs.entry tables.now who (a / 4096)) * 4096 + a % 4096 }
     ensures inside { specs.frame (specs.entry tables.now who (a / 4096)) < pages }
 {
     let word = tables[who * WORDS + LEAVES + a / 4096];
-    ((word % 9223372036854775808 - 88080384) / 4096) as usize * 4096 + a % 4096
+    ((word % 9223372036854775808 - 16777216) / 4096) as usize * 4096 + a % 4096
 }
 
 /// How many of the `rest` bytes at `a` lie in its page.
@@ -274,7 +328,7 @@ fn chunk(a: usize, rest: usize) -> usize
 #[total]
 pub fn deliver(tables: &[u64], owners: &[u64], user: &mut [u8], pages: usize, who: usize, s: usize, bytes: &[u8])
     requires {
-        specs.Sane pages tables.now owners.now user.old × (who < 8) × (s + length bytes.now ≤ 1073741824)
+        specs.Sane pages tables.now owners.now user.old × (who < 16) × (s + length bytes.now ≤ 1073741824)
         × specs.Open who tables.now s (length bytes.now)
     }
     ensures long { length user.new ≡ length user.old }
@@ -294,7 +348,7 @@ pub fn deliver(tables: &[u64], owners: &[u64], user: &mut [u8], pages: usize, wh
 #[total]
 pub fn fetch(tables: &[u64], user: &[u8], pages: usize, who: usize, s: usize, out: &mut [u8])
     requires {
-        specs.Laid pages tables.now × (pages ≤ 262144) × (length user.now ≡ pages * 4096) × (who < 8)
+        specs.Laid pages tables.now × (pages ≤ 262144) × (length user.now ≡ pages * 4096) × (who < 16)
         × (s + length out.old ≤ 1073741824) × specs.Open who tables.now s (length out.old)
     }
     ensures long { length out.new ≡ length out.old }

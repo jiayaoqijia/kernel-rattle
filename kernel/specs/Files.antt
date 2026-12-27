@@ -1,51 +1,102 @@
 -- Copyright 2026 The kernel-rattle Authors
 -- SPDX-License-Identifier: GPL-3.0-only
 
--- The files, and what they hold.
+-- The files, what is open, and the descriptors.
 
 from RattleGenerated.Prelude use
-    Bool, List, [], cond, drop, eqb, false, leb, length, take, true, ℕ, ◌&&◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌, ◌∷◌
+    Bool, List, [], cond, drop, eqb, false, leb, length, max, take, true, ℕ, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌, ◌∷◌, ◌||◌
 from Prim.Native.Nat use suc
-from native.List use get_or, replicate
-from Rattle.kernel.types use files-File, files-Files, files-Open
+from native.List use get_or, replicate, set
+from Rattle.kernel.types use files-File, files-Files, files-Kind, Null, files-Open, files-Slot, names-Name
+from Rattle.kernel.types use File as KindFile, Pipe as KindPipe
+from Rattle.kernel.specs.Bytes use at, patch
+from Rattle.kernel.specs.Paths use Sized, Within, resolved, spelled
+
+abbrev pub no_name : names-Name
+no_name = record { bytes = replicate 200 0; length = 0 }
 
 abbrev pub no_file : files-File
-no_file = record { stored = false; at = 0; length = 0; name = replicate 100 0; name_length = 0 }
+no_file =
+    record { used = false; folder = false; made = false; away = false; mode = 0; stored = false; at = 0; space = 0; length = 0
+           ; name = no_name }
 
 abbrev pub file : files-Files → ℕ → files-File
 file files i = get_or files.files i no_file
 
 abbrev pub no_open : files-Open
-no_open = record { used = false; read = false; write = false; file = 0; offset = 0 }
+no_open = record { kind = Null; read = false; write = false; append = false; index = 0; offset = 0 }
+
+abbrev pub opening : files-Files → ℕ → files-Open
+opening files o = get_or files.opens o no_open
+
+abbrev pub no_slot : files-Slot
+no_slot = record { used = false; closing = false; to = 0 }
 
 -- Slot `d`, which is descriptor `d % 32` of program `d / 32`.
-abbrev pub opened : files-Files → ℕ → files-Open
-opened files d = get_or files.slots d no_open
+abbrev pub slot : files-Files → ℕ → files-Slot
+slot files d = get_or files.slots d no_slot
 
-abbrev pub name_of : files-Files → ℕ → List ℕ
-name_of files i = take (file files i).name_length (file files i).name
+abbrev pub named : files-Files → ℕ → List ℕ
+named files i = spelled (file files i).name
 
 -- What file `i` holds.
 abbrev pub contents : List ℕ → List ℕ → files-Files → ℕ → List ℕ
 contents archive store files i =
     take (file files i).length (drop (file files i).at (cond (file files i).stored store archive))
 
--- Each file lies in the archive or in a room of its own, and each open one is there. `room` is a room's size.
+-- ## What is true of the files at any time
+
+abbrev pub Fitting : ℕ → ℕ → files-File → Type 0
+Fitting archive store f =
+    Sized f.name
+    × (f.stored ≡ false → f.at + f.length ≤ archive)
+    × (f.stored ≡ true → (f.at + f.space ≤ store) × (f.length ≤ f.space))
+
+-- Each file lies in the archive or in a room of the store, and no two rooms overlap. What is open and what the descriptors
+-- lead to is there.
 abbrev pub Kept : ℕ → ℕ → files-Files → Type 0
-Kept archive room files =
-    (files.count ≤ 32) × (files.rooms ≤ 8) × (length files.files ≡ 32) × (length files.slots ≡ 256)
-    × ((i : ℕ) → i < files.count → length (file files i).name ≡ 100)
-    × ((i : ℕ) → i < files.count → (file files i).name_length ≤ 100)
-    × ((i : ℕ) → i < files.count → (file files i).stored ≡ false → (file files i).at + (file files i).length ≤ archive)
-    × ((i : ℕ) → i < files.count → (file files i).stored ≡ true
-       → ((n : ℕ) × (n < files.rooms) × ((file files i).at ≡ n * room)) × ((file files i).length ≤ room))
-    × ((i j : ℕ) → i < files.count → j < files.count → i ≢ j
-       → (file files i).stored ≡ true → (file files j).stored ≡ true → (file files i).at ≢ (file files j).at)
-    × ((d : ℕ) → d < 256 → (opened files d).used ≡ true
-       → ((opened files d).file < files.count)
-         × ((opened files d).offset ≤ (file files (opened files d).file).length)
-         × ((opened files d).write ≡ true → (file files (opened files d).file).stored ≡ true))
-    × (0 < room) × (room ≤ 536870912)
+Kept archive store files =
+    (length files.files ≡ 512) × (length files.opens ≡ 128) × (length files.slots ≡ 512)
+    × ((i : ℕ) → i < 512 → Fitting archive store (file files i))
+    × ((i j : ℕ) → i < 512 → j < 512 → i ≢ j → (file files i).stored ≡ true → (file files j).stored ≡ true
+       → ((file files i).at + (file files i).space ≤ (file files j).at)
+         ⊎ ((file files j).at + (file files j).space ≤ (file files i).at))
+    × ((o : ℕ) → o < 128 → ((opening files o).index < 512) × ((opening files o).offset ≤ 4294967296))
+    × ((d : ℕ) → d < 512 → (slot files d).to < 128)
+
+abbrev pub Ready : List ℕ → List ℕ → files-Files → Type 0
+Ready store archive files =
+    Kept (length archive) (length store) files × (length archive ≤ 4294967296) × (length store ≤ 4294967296)
+
+-- ## Questions about them
+
+abbrev pub Names : files-Files → ℕ → List ℕ → Type 0
+Names files i name = ((file files i).used ≡ true) × (named files i ≡ name)
+
+abbrev pub IsFolder : files-Files → List ℕ → Type 0
+IsFolder files name = (i : ℕ) × (i < 512) × Names files i name × ((file files i).folder ≡ true)
+
+-- Some descriptor leads to open thing `o`.
+abbrev pub Shared : files-Files → ℕ → Type 0
+Shared files o = (d : ℕ) × (d < 512) × ((slot files d).used ≡ true) × ((slot files d).to ≡ o)
+
+-- Some program has file `i` open.
+abbrev pub Busy : files-Files → ℕ → Type 0
+Busy files i =
+    (d : ℕ) × (d < 512) × ((slot files d).used ≡ true)
+    × ((opening files (slot files d).to).index ≡ i) × ((opening files (slot files d).to).kind ≡ KindFile)
+
+-- Some program has an end of pipe `k` open: the one to write, or the one to read.
+abbrev pub Joined : files-Files → ℕ → Bool → Type 0
+Joined files k write =
+    (d : ℕ) × (d < 512) × ((slot files d).used ≡ true)
+    × ((opening files (slot files d).to).index ≡ k) × ((opening files (slot files d).to).kind ≡ KindPipe)
+    × (cond write (opening files (slot files d).to).write (opening files (slot files d).to).read ≡ true)
+
+abbrev pub ClearOf : files-Files → ℕ → ℕ → Type 0
+ClearOf files at need =
+    (i : ℕ) → i < 512 → (file files i).stored ≡ true
+    → (at + need ≤ (file files i).at) ⊎ ((file files i).at + (file files i).space ≤ at)
 
 -- ## The archive, in tar's format
 
@@ -59,18 +110,132 @@ abbrev pub text : List ℕ → ℕ
 text [] = 0
 text (c ∷ rest) = cond (eqb c 0) 0 (suc (text rest))
 
--- The file has the name, the size and the bytes that a header at `h` gives.
-abbrev pub InArchive : List ℕ → files-File → Type 0
-InArchive archive f =
-    (h : ℕ)
-    × (f.stored ≡ false) × (f.at ≡ h + 512) × (f.length ≡ octal 0 (take 12 (drop (h + 124) archive)))
-    × (f.name ≡ take 100 (drop h archive)) × (f.name_length ≡ text (take 100 (drop h archive)))
+-- A field's text, up to its first zero.
+abbrev pub cut : List ℕ → List ℕ
+cut l = take (text l) l
+
+-- The name that the header at `h` gives.
+abbrev pub header_name : List ℕ → ℕ → List ℕ
+header_name archive h =
+    resolved (resolved [] (cut (take 155 (drop (h + 345) archive)))) (cut (take 100 (drop h archive)))
+
+-- File `i` has the name that some header gives, and the size and the bytes of that header too, or of another if that one
+-- is a link. Folders have only a name.
+abbrev pub FromArchive : List ℕ → files-Files → ℕ → Type 0
+FromArchive archive files i =
+    (file files i).used ≡ true
+    → ((file files i).folder ≡ true)
+      ⊎ ((g h : ℕ) × (named files i ≡ header_name archive g) × ((g ≡ h) ⊎ (at archive (g + 156) ≡ 49))
+         × (h + 512 ≤ length archive) × ((file files i).stored ≡ false) × ((file files i).at ≡ h + 512)
+         × ((file files i).length ≡ octal 0 (take 12 (drop (h + 124) archive))))
 
 -- ## Changes
 
--- `i` is now an empty file of this name, and every other file and every descriptor is as it was.
-abbrev pub Created : files-Files → files-Files → List ℕ → ℕ → Type 0
-Created old new name i =
-    (i < new.count) × (name_of new i ≡ name) × ((file new i).stored ≡ true) × ((file new i).length ≡ 0)
-    × (new.slots ≡ old.slots) × (old.count ≤ new.count)
-    × ((j : ℕ) → j < new.count → j ≢ i → (j < old.count) × (file new j ≡ file old j))
+-- The same file, but for where its bytes lie.
+abbrev pub Alike : files-File → files-File → Type 0
+Alike f g = g ≡ record f { stored = g.stored; at = g.at; space = g.space }
+
+-- Every file holds the same as before, and nothing else about it changed but the place.
+abbrev pub Held : List ℕ → List ℕ → files-Files → List ℕ → files-Files → Type 0
+Held archive store files after_store after_files =
+    (after_files.opens ≡ files.opens) × (after_files.slots ≡ files.slots)
+    × ((i : ℕ) → i < 512
+       → Alike (file files i) (file after_files i) × (contents archive after_store after_files i ≡ contents archive store files i))
+
+-- The first `n` bytes, with zeros if there are fewer.
+abbrev pub extend : List ℕ → ℕ → List ℕ
+extend l n = take n (l ++ replicate n 0)
+
+-- `l` with `b` from byte `to` on. Zeros fill a gap before it.
+abbrev pub written : List ℕ → ℕ → List ℕ → List ℕ
+written l to b = patch (extend l (max (length l) (to + length b))) to b
+
+-- File `i` holds `l` now, and lies in the store. The others hold what they held.
+abbrev pub Rewritten : List ℕ → List ℕ → files-Files → List ℕ → files-Files → ℕ → List ℕ → Type 0
+Rewritten archive store files after_store after_files i l =
+    (contents archive after_store after_files i ≡ l) × ((file after_files i).length ≡ length l)
+    × ((file after_files i).stored ≡ true)
+    × Alike (record (file files i) { length = length l; made = true }) (file after_files i)
+    × ((j : ℕ) → j < 512 → j ≢ i
+       → Alike (file files j) (file after_files j) × (contents archive after_store after_files j ≡ contents archive store files j))
+    × (after_files.slots ≡ files.slots)
+
+abbrev pub DoesResize : List ℕ → List ℕ → files-Files → List ℕ → files-Files → ℕ → ℕ → Bool → Type 0
+DoesResize archive store files after_store after_files i size result =
+    ((result ≡ false) × (after_files ≡ files) × (after_store ≡ store))
+    ⊎ ((result ≡ true) × Rewritten archive store files after_store after_files i (extend (contents archive store files i) size)
+       × (after_files.opens ≡ files.opens))
+
+-- Only files without a name that nobody has open lost what they held.
+abbrev pub Cleared : files-Files → files-Files → Type 0
+Cleared files after_files =
+    (after_files.opens ≡ files.opens)
+    × ((i : ℕ) → i < 512
+       → (file after_files i ≡ file files i)
+         ⊎ (((file files i).used ≡ false) × ((file after_files i).used ≡ false) × (Busy after_files i → ⊥)))
+
+abbrev pub Reclaimed : files-Files → files-Files → Type 0
+Reclaimed files after_files = Cleared files after_files × (after_files.slots ≡ files.slots)
+
+-- `i`, which was free, is now an empty file or folder of this name. Nothing else changed.
+abbrev pub Created : files-Files → files-Files → names-Name → Bool → ℕ → Type 0
+Created files after_files name folder i =
+    (i < 512) × ((file files i).used ≡ false) × (Busy files i → ⊥)
+    × (after_files ≡ record files { files = set files.files i (file after_files i) })
+    × ((file after_files i).used ≡ true) × ((file after_files i).folder ≡ folder) × ((file after_files i).name ≡ name)
+    × ((file after_files i).stored ≡ false) × ((file after_files i).length ≡ 0) × ((file after_files i).away ≡ false)
+
+-- Some folders are new, and nothing else changed.
+abbrev pub OnlyFolders : files-Files → files-Files → Type 0
+OnlyFolders files after_files =
+    (after_files.opens ≡ files.opens) × (after_files.slots ≡ files.slots)
+    × ((i : ℕ) → i < 512
+       → (file after_files i ≡ file files i)
+         ⊎ (((file files i).used ≡ false) × ((file after_files i).used ≡ true) × ((file after_files i).folder ≡ true)))
+
+-- Program `who` has none of its descriptors any more, or only those that don't close. The other programs have theirs.
+abbrev pub DoesLeave : ℕ → Bool → files-Files → files-Files → Type 0
+DoesLeave who all files after_files =
+    Cleared files after_files
+    × ((d : ℕ) → d < 512 → (d < who * 32) ⊎ (who * 32 + 32 ≤ d) → slot after_files d ≡ slot files d)
+    × ((d : ℕ) → d < 32
+       → slot after_files (who * 32 + d)
+         ≡ cond (all || (slot files (who * 32 + d)).closing) (record (slot files (who * 32 + d)) { used = false })
+             (slot files (who * 32 + d)))
+
+-- Program `to` has the same descriptors as program `from_`, and they share what is open.
+abbrev pub DoesInherit : ℕ → ℕ → files-Files → files-Files → Type 0
+DoesInherit from_ to files after_files =
+    (after_files.files ≡ files.files) × (after_files.opens ≡ files.opens)
+    × ((d : ℕ) → d < 32 → slot after_files (to * 32 + d) ≡ slot files (from_ * 32 + d))
+    × ((d : ℕ) → d < 512 → (d < to * 32) ⊎ (to * 32 + 32 ≤ d) → slot after_files d ≡ slot files d)
+
+-- Descriptor `d` leads to something new, which nothing else leads to.
+abbrev pub DoesAttach : ℕ → files-Files → files-Files → ℕ → files-Open → Bool → Bool → Type 0
+DoesAttach who files after_files d open_ closing result =
+    ((result ≡ false) × (after_files ≡ files))
+    ⊎ ((result ≡ true)
+       × ((o : ℕ) × (o < 128) × (Shared files o → ⊥)
+          × (after_files
+             ≡ record files
+                 { opens = set files.opens o open_
+                 ; slots = set files.slots (who * 32 + d) (record { used = true; closing = closing; to = o }) })))
+
+-- A new folder, where nothing had this name.
+abbrev pub DoesMakeFolder : files-Files → files-Files → names-Name → ℕ → Type 0
+DoesMakeFolder files after_files name result =
+    ((result ≢ 0) × (after_files ≡ files))
+    ⊎ ((result ≡ 0) × ((i : ℕ) → i < 512 → Names files i (spelled name) → ⊥)
+       × ((i : ℕ) × Created files after_files name true i))
+
+-- The file or the empty folder has no name any more. Who has it open can still use it.
+abbrev pub DoesRemove : files-Files → files-Files → names-Name → Bool → ℕ → Type 0
+DoesRemove files after_files name folder result =
+    ((result ≢ 0) × (after_files ≡ files))
+    ⊎ ((result ≡ 0)
+       × ((i : ℕ) × (i < 512) × Names files i (spelled name) × ((file files i).folder ≡ folder)
+          × ((file after_files i).used ≡ false)
+          × (folder ≡ true → (j : ℕ) → j < 512 → (file files j).used ≡ true → Within (named files j) (spelled name) → ⊥)
+          × ((j : ℕ) → j < 512 → j ≢ i → (file files j).used ≡ true → file after_files j ≡ file files j)
+          × ((j : ℕ) → j < 512 → Busy files j → file after_files j ≡ record (file files j) { used = (file after_files j).used }))
+       × (after_files.opens ≡ files.opens) × (after_files.slots ≡ files.slots))
