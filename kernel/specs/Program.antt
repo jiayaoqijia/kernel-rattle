@@ -6,7 +6,7 @@
 from RattleGenerated.Prelude use List, cond, eqb, ltb, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌
 from Rattle.kernel.types use program-Segment
 from Rattle.kernel.specs.Bytes use at, number
-from Rattle.kernel.specs.Paging use entry, leaf
+from Rattle.kernel.specs.Paging use byte, entry, promised, rights
 
 -- Program header `k` of the table at `table`.
 abbrev pub segment : List ℕ → ℕ → ℕ → program-Segment
@@ -15,16 +15,16 @@ segment image table k =
            ; offset = number image (table + k * 56 + 8) 8; address = number image (table + k * 56 + 16) 8
            ; kept = number image (table + k * 56 + 32) 8; size = number image (table + k * 56 + 40) 8 }
 
--- The bytes of a segment come from the file, and then they are zeros. Its pages allow what its flags say.
-abbrev pub InPlace : List ℕ → List ℕ → List ℕ → program-Segment → Type 0
-InPlace image tables user s =
-    ((i : ℕ) → i < s.size → at user (s.address + i) ≡ cond (ltb i s.kept) (at image (s.offset + i)) 0)
-    × ((p : ℕ) → s.address / 4096 ≤ p → p * 4096 < s.address + s.size
-       → entry tables p ≡ leaf p (eqb (s.flags / 2 % 2) 1) (eqb (s.flags % 2) 1))
+-- The program sees the bytes of the segment from the file, and then zeros. It may do with them what the flags say.
+abbrev pub InPlace : List ℕ → List ℕ → List ℕ → ℕ → program-Segment → Type 0
+InPlace image tables user who s =
+    ((i : ℕ) → i < s.size → byte tables user who (s.address + i) ≡ cond (ltb i s.kept) (at image (s.offset + i)) 0)
+    × ((v : ℕ) → s.address / 4096 ≤ v → v * 4096 < s.address + s.size
+       → rights (entry tables who v) ≡ rights (promised (eqb (s.flags / 2 % 2) 1) (eqb (s.flags % 2) 1)))
 
 -- Each segment to load is in its place.
-abbrev pub Loaded : List ℕ → List ℕ → List ℕ → Type 0
-Loaded image tables user =
+abbrev pub Loaded : List ℕ → List ℕ → List ℕ → ℕ → Type 0
+Loaded image tables user who =
     (k : ℕ) → k < number image 56 2
     → (segment image (number image 32 8) k).kind ≡ 1 → (segment image (number image 32 8) k).size ≢ 0
-    → InPlace image tables user (segment image (number image 32 8) k)
+    → InPlace image tables user who (segment image (number image 32 8) k)

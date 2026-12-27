@@ -12,3 +12,11 @@ local_path_override(
     module_name = "rattle",
     path = "../rattle/rattle",
 )
+
+# The FAT file system, with its own proofs.
+bazel_dep(name = "fatfs_rattle")
+git_override(
+    module_name = "fatfs_rattle",
+    commit = "ba3e5505ddf7356deffcef2d62c848904d1defea",
+    remote = "https://github.com/jiayaoqijia/fatfs-rattle.git",
+)

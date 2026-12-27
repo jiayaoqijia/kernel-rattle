@@ -1,16 +1,18 @@
 // Copyright 2026 The kernel-rattle Authors
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Files: the ones in the archive, which nobody can change, and the ones that the program makes.
+//! Files: the ones in the archive, which nobody can change, and the ones that the programs make.
 //!
-//! The store has eight rooms of the same size, and each file that the program makes gets one.
+//! The store has eight rooms of the same size, and each file that a program makes gets one.
 
 use crate::memory::put;
 
 ghost { from native.List use drop, take };
 
-/// How many files there can be, and how many can be open.
+/// How many files there can be.
 const MOST: usize = 32;
+/// How many can be open: 32 for each program. Descriptor `d` of program `who` is slot `who * 32 + d`.
+const SLOTS: usize = 256;
 /// The longest name.
 const NAME: usize = 100;
 
@@ -33,12 +35,13 @@ pub struct Open {
     pub offset: usize,
 }
 
+#[derive(Drop)]
 pub struct Files {
     pub count: usize,
     /// How many rooms of the store are taken.
     pub rooms: usize,
     pub files: [File; 32],
-    pub slots: [Open; 32],
+    pub slots: [Open; 256],
 }
 
 /// No files.
@@ -47,17 +50,17 @@ pub fn none(archive: usize, room: usize) -> Files
     requires { (0 < room) × (room ≤ 536870912) }
     ensures {
         specs.Kept archive room result × (result.count ≡ 0) × (result.rooms ≡ 0)
-        × ((d : ℕ) → d < 32 → (specs.opened result d).used ≡ false)
+        × ((d : ℕ) → d < 256 → (specs.opened result d).used ≡ false)
     }
 {
     let file = File { stored: false, at: 0, length: 0, name: [0; 100], name_length: 0 };
     let open = Open { used: false, read: false, write: false, file: 0, offset: 0 };
-    Files { count: 0, rooms: 0, files: [file; 32], slots: [open; 32] }
+    Files { count: 0, rooms: 0, files: [file; 32], slots: [open; 256] }
 }
 
 /// Whether two names are the same.
 #[total]
-fn same(a: &[u8], b: &[u8]) -> bool
+pub fn same(a: &[u8], b: &[u8]) -> bool
     ensures { (result ≡ true) ↔ (a.now ≡ b.now) }
 {
     if a.len() != b.len() {
@@ -159,7 +162,7 @@ pub fn scan(archive: &[u8], room: usize) -> Files
     files
 }
 
-/// Makes the file `<stdin>` the standard input, if there is one.
+/// Makes the file `<stdin>` the first program's standard input, if there is one.
 #[total]
 pub fn take_input(files: &mut Files, archive: usize, room: usize)
     requires { specs.Kept archive room files.old }
@@ -171,14 +174,14 @@ pub fn take_input(files: &mut Files, archive: usize, room: usize)
     }
 }
 
-/// Whether some descriptor has file `i` open.
+/// Whether some program has file `i` open.
 #[total]
 fn busy(files: &Files, i: usize) -> bool
-    requires { length files.now.slots ≡ 32 }
-    ensures { result ≡ false → (d : ℕ) → d < 32 → (specs.opened files.now d).used ≡ true → (specs.opened files.now d).file ≢ i }
+    requires { length files.now.slots ≡ 256 }
+    ensures { result ≡ false → (d : ℕ) → d < 256 → (specs.opened files.now d).used ≡ true → (specs.opened files.now d).file ≢ i }
 {
     let mut d = 0;
-    while d < MOST {
+    while d < SLOTS {
         if files.slots[d].used && files.slots[d].file == i {
             return true;
         }
@@ -228,5 +231,23 @@ pub fn create(files: &mut Files, archive: usize, room: usize, name: &[u8]) -> Re
             files.count += 1;
             Ok(i)
         }
+    }
+}
+
+/// Closes each file that program `who` has open.
+#[total]
+pub fn leave(files: &mut Files, archive: usize, room: usize, who: usize)
+    requires { specs.Kept archive room files.old × (who < 8) }
+    ensures kept { specs.Kept archive room files.new }
+    ensures others {
+        (files.new.files ≡ files.old.files) × (files.new.count ≡ files.old.count)
+        × ((d : ℕ) → (d < who * 32) ⊎ (who * 32 + 32 ≤ d) → specs.opened files.new d ≡ specs.opened files.old d)
+    }
+    ensures closed { (d : ℕ) → d < 32 → (specs.opened files.new (who * 32 + d)).used ≡ false }
+{
+    let mut d = 0;
+    while d < 32 {
+        files.slots[who * 32 + d].used = false;
+        d += 1;
     }
 }

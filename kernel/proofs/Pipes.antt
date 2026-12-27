@@ -1,0 +1,272 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod Pipes ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use List, Some, [], drop, false, inl, inr, length, min, refl, take, true, ℕ, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.List use get_elem?, set
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+from native.List use
+    drop-drop, drop-length, drop-take, get_or-set-ne, get_or-set_same, length-append, length-drop, length-set, length-take, length-take_of_le,
+    take-take, take_of_length-le
+from Rattle.kernel.types use pipes-Pipe
+from Rattle.kernel.specs use Piped, Put, Reaches, Refused, at, byte, error, held, patch, pipe
+from Rattle.kernel.crate.proofs.Files use item-is, range-is
+from Rattle.kernel.crate.proofs.Memory use inside-of
+from Rattle.kernel.crate.proofs.Calls use put-after, still, taken, untouched, whole-length, written
+from Rattle.kernel.crate.needs use
+    pipes-pull-returns-clause-does-goal,
+    pipes-pull-returns-clause-piped-goal,
+    pipes-pull-returns-then-start-end-clause-does-goal,
+    pipes-push-index-requires-goal,
+    pipes-push-returns-clause-does-goal,
+    pipes-push-returns-clause-piped-goal
+
+no_pipe : pipes-Pipe
+no_pipe = record { start = 0; end = 0 }
+
+here : (l : List pipes-Pipe) (k : ℕ) {v : pipes-Pipe} → get_elem? l k ≡ Some v → pipe l k ≡ v
+here l k is = item-is l (record { start = 0; end = 0 }) k is
+
+pipe-new : (l : List pipes-Pipe) (k : ℕ) (v : pipes-Pipe) → k < length l → pipe (set l k v) k ≡ v
+pipe-new l k v k< = get_or-set_same l k v (record { start = 0; end = 0 }) k<
+
+pipe-old : (l : List pipes-Pipe) (k j : ℕ) (v : pipes-Pipe) → j ≢ k → pipe (set l k v) j ≡ pipe l j
+pipe-old l k j v ne = get_or-set-ne l k j v (record { start = 0; end = 0 }) (λ e. ne (sym e))
+
+nothing : (n : ℕ) (l : List ℕ) → n ≡ 0 → take n l ≡ []
+nothing n l e = rw e refl
+
+-- The bytes from `a` to `b` in a pipe's room.
+part : List ℕ → ℕ → ℕ → ℕ → List ℕ
+part room k a b = take (b - a) (drop (k * 65536 + a) room)
+
+part-length : (room : List ℕ) (k a b : ℕ) → length room ≡ 524288 → k < 8 → a ≤ b → b ≤ 65536 → length (take (b - a) (drop (k * 65536 + a) room)) ≡ b - a
+part-length room k a b long k< ab most = whole-length room (k * 65536 + a) (b - a) (omega (long, k<, ab, most))
+
+-- After `n` bytes were read, the rest are held.
+rest-is : (room : List ℕ) (k a b n : ℕ) → a + n ≤ b
+    → take (b - (a + n)) (drop (k * 65536 + (a + n)) room) ≡ drop n (take (b - a) (drop (k * 65536 + a) room))
+rest-is room k a b n fits =
+    let one : b - (a + n) ≡ b - a - n = omega in
+    let two : k * 65536 + (a + n) ≡ k * 65536 + a + n = omega in
+    ap (λ m. take m (drop (k * 65536 + (a + n)) room)) one
+    ∙ ap (λ m. take (b - a - n) (drop m room)) two
+    ∙ sym (drop-take n (b - a) (drop (k * 65536 + a) room) ∙ ap (take (b - a - n)) (drop-drop n (k * 65536 + a) room))
+
+-- New bytes after `len` others.
+grown : (room b : List ℕ) (i len : ℕ) → i + len + length b ≤ length room
+    → take (len + length b) (drop i (patch room (i + len) b)) ≡ take len (drop i room) ++ b
+grown room b i len fits =
+    let c : List ℕ = take len (drop i room) in
+    let long : length c ≡ len = whole-length room i len (omega fits) in
+    written room b i len len (len + length b) omega (omega fits) (omega fits)
+      (elim (some (length b)) [ inl z ↦ inr (omega z, omega z) | inr p ↦ inl (omega p, refl) ])
+    ∙ (let front : take len c ≡ c = take_of_length-le c (omega long) in
+       let back : drop (len + length b) c ≡ [] = drop_past c (len + length b) (omega long) in
+       rw (front, back) (ap (λ x. c ++ x) (append-nil b)))
+  where
+    some : (n : ℕ) → (n ≡ 0) ⊎ (0 < n)
+    some n = omega
+    drop_past : (l : List ℕ) (n : ℕ) → length l ≤ n → drop n l ≡ []
+    drop_past [] zero _ = refl
+    drop_past [] (suc n) _ = refl
+    drop_past (x ∷ l) zero h = absurd (omega h)
+    drop_past (x ∷ l) (suc n) h = drop_past l n (omega h)
+
+pub pipes-pull-returns-then-start-end-clause-does {𝓁} : pipes-pull-returns-then-start-end-clause-does-goal {𝓁}
+pipes-pull-returns-then-start-end-clause-does known =
+    let o : _ = here known.args.pipes.old known.args.k known.element-pipes.is in
+    let same : (pipe known.args.pipes.old known.args.k).start ≡ (pipe known.args.pipes.old known.args.k).end
+      = ap (λ p. p.start) o ∙ known.if-start-end.is ∙ sym (ap (λ p. p.end) o) in
+    let empty : held known.args.room.now known.args.pipes.old known.args.k ≡ []
+      = nothing _ _ (omega same) in
+    inl ( still known.args.who known.args.tables.old known.args.user.old known.end-tables known.end-user, known.end-pipes
+        , elim known.if-writer.branch [
+            inl way ↦ inl (way.value-is, empty, same, way.if-writer.is)
+          | inr way ↦ inr (inl (way.value-is, inr (empty, way.if-writer.is))) ] )
+
+pub pipes-pull-returns-clause-piped {𝓁} : pipes-pull-returns-clause-piped-goal {𝓁}
+pipes-pull-returns-clause-piped known =
+    let ok : _ = known.requires.3 in
+    let o : _ = here known.args.pipes.old known.args.k known.element-pipes.is in
+    let mine : _ = subst (λ p. (p.start ≤ p.end) × (p.end ≤ 65536) × (p.start ≡ p.end → p.end ≡ 0)) o (ok.2 known.args.k known.requires.2) in
+    let few : known.least-n.result ≤ known.element-pipes.value.end - known.element-pipes.value.start = grind (known.least-n.ensures.value) in
+    elim known.match-reach.branch [
+      inl way ↦ rw (known.end-pipes, way.pipes-is) ok
+    | inr way ↦
+        let good : (way.if-start-end-in-Some.value.start ≤ way.if-start-end-in-Some.value.end) × (way.if-start-end-in-Some.value.end ≤ 65536)
+              × (way.if-start-end-in-Some.value.start ≡ way.if-start-end-in-Some.value.end → way.if-start-end-in-Some.value.end ≡ 0)
+          = elim way.if-start-end-in-Some.branch [
+              inl w ↦ rw w.value-is (omega, omega, (λ _. refl))
+            | inr w ↦ rw w.value-is (omega (few, mine.0), mine.1, (λ e. absurd (w.if-start-end-in-Some.is e))) ] in
+        rw (known.end-pipes, way.pipes-is)
+          ( ok.0, length-set known.args.pipes.old known.args.k way.if-start-end-in-Some.value ∙ ok.1
+          , λ j j<.
+              let cases : (j ≡ known.args.k) ⊎ (j ≢ known.args.k) = grind in
+              elim cases [
+                inl e ↦ rw e (rw (pipe-new known.args.pipes.old known.args.k way.if-start-end-in-Some.value (omega (ok.1, known.requires.2))) good)
+              | inr ne ↦ rw (pipe-old known.args.pipes.old known.args.k j way.if-start-end-in-Some.value ne) (ok.2 j j<) ] ) ]
+
+pub pipes-pull-returns-clause-does {𝓁} : pipes-pull-returns-clause-does-goal {𝓁}
+pipes-pull-returns-clause-does known =
+    let ok : _ = known.requires.3 in
+    let k : ℕ = known.args.k in
+    let v : pipes-Pipe = known.element-pipes.value in
+    let room : List ℕ = known.args.room.now in
+    let o : pipe known.args.pipes.old k ≡ v = here known.args.pipes.old known.args.k known.element-pipes.is in
+    let mine : _ = subst (λ p. (p.start ≤ p.end) × (p.end ≤ 65536) × (p.start ≡ p.end → p.end ≡ 0)) o (ok.2 known.args.k known.requires.2) in
+    let few : known.least-n.result ≤ v.end - v.start = grind (known.least-n.ensures.value) in
+    let is : held room known.args.pipes.old k ≡ take (v.end - v.start) (drop (k * 65536 + v.start) room)
+      = ap (λ p. take (p.end - p.start) (drop (k * 65536 + p.start) room)) o in
+    let long : length (held room known.args.pipes.old k) ≡ v.end - v.start
+      = ap length is ∙ part-length room k v.start v.end ok.0 known.requires.2 mine.0 mine.1 in
+    let n : known.least-n.result ≡ min known.args.count (length (held room known.args.pipes.old k))
+      = known.least-n.ensures.value ∙ ap (min known.args.count) (sym long) in
+    elim known.match-reach.branch [
+      inl way ↦
+        inl ( rw (known.end-tables, known.end-user, way.user-is) known.reach.ensures.same
+            , known.end-pipes ∙ way.pipes-is
+            , inr (inr ( way.value-is ∙ ap Some way.error.ensures.value
+                       , rw known.end-owners
+                           (subst (λ m. Refused known.args.pages known.args.who known.args.tables.old known.borrow-reach-3.new known.args.address m true) n
+                             (known.reach.ensures.miss way.in-None.is)) )) )
+    | inr way ↦
+        let hit : _ = (known.reach.ensures.hit way.in-Some.field-0 way.in-Some.is).0 in
+        let bytes : way.index.result.now ≡ take known.least-n.result (held room known.args.pipes.old k)
+          = way.index.ensures.value
+            ∙ ap (λ i. drop i (take (i + known.least-n.result) room)) way.from.is
+            ∙ range-is room (k * 65536 + v.start) known.least-n.result (omega (few, mine.0, mine.1, ok.0, known.requires.2))
+            ∙ sym (take-take known.least-n.result (v.end - v.start) (drop (k * 65536 + v.start) room)
+                   ∙ ap (λ m. take m (drop (k * 65536 + v.start) room)) (grind (few)))
+            ∙ ap (take known.least-n.result) (sym is) in
+        let size : length way.index.result.now ≤ known.least-n.result
+          = grind only (ap length bytes, length-take known.least-n.result (held room known.args.pipes.old k)) in
+        inr ( known.least-n.result, way.value-is, omega (known.least-n.ensures.value, some_ known.args.count (v.end - v.start) known.if-count-eq0.is (omega (known.if-start-end.is, mine.0)))
+            , n
+            , ( way.in-Some.field-0, hit
+              , rw (known.end-tables, known.end-user, way.user-is)
+                  (subst (Put known.args.who known.args.tables.old known.args.user.old known.borrow-reach-2.new way.borrow-deliver.new way.in-Some.field-0) bytes
+                    (put-after known.args.who known.args.tables.old known.args.user.old known.borrow-reach-2.new known.borrow-reach.new
+                      way.borrow-deliver.new way.index.result.now way.in-Some.field-0 (omega (hit.1, size)) known.reach.ensures.same
+                      way.deliver.ensures.put)) )
+            , (let new : pipe known.args.pipes.new k ≡ way.if-start-end-in-Some.value
+                 = ap (λ l. pipe l k) (known.end-pipes ∙ way.pipes-is)
+                   ∙ pipe-new known.args.pipes.old k way.if-start-end-in-Some.value (omega (ok.1, known.requires.2)) in
+               ap (λ p. take (p.end - p.start) (drop (k * 65536 + p.start) room)) new
+               ∙ elim way.if-start-end-in-Some.branch [
+                   inl w ↦
+                     ap (λ p. take (p.end - p.start) (drop (k * 65536 + p.start) room)) w.value-is
+                     ∙ nothing 0 (drop (k * 65536 + 0) room) refl
+                     ∙ sym (ap (λ m. drop m (held room known.args.pipes.old k)) (omega (long, w.if-start-end-in-Some.is))
+                            ∙ drop-length (held room known.args.pipes.old k))
+                 | inr w ↦
+                     ap (λ p. take (p.end - p.start) (drop (k * 65536 + p.start) room)) w.value-is
+                     ∙ rest-is room k v.start v.end known.least-n.result (omega (few, mine.0))
+                     ∙ ap (drop known.least-n.result) (sym is) ])
+            , λ j ne.
+                ap (λ l. pipe l j) (known.end-pipes ∙ way.pipes-is) ∙ pipe-old known.args.pipes.old k j way.if-start-end-in-Some.value ne ) ]
+  where
+    some_ : (a b : ℕ) → a ≢ 0 → b ≢ 0 → 0 < min a b
+    some_ a b x y = grind (x, y)
+
+pub pipes-push-index-requires {𝓁} : pipes-push-index-requires-goal {𝓁}
+pipes-push-index-requires known =
+    let ok : _ = known.requires.3 in
+    let o : _ = here known.args.pipes.old known.args.k known.element-pipes.is in
+    let mine : _ = subst (λ p. (p.start ≤ p.end) × (p.end ≤ 65536)) o ((ok.2 known.args.k known.requires.2).0, (ok.2 known.args.k known.requires.2).1) in
+    let few : known.least-n.result ≤ 65536 - known.element-pipes.value.end = grind (known.least-n.ensures.value) in
+    (omega, omega (known.to.is, few, mine.1, ok.0, known.requires.2))
+
+pub pipes-push-returns-clause-piped {𝓁} : pipes-push-returns-clause-piped-goal {𝓁}
+pipes-push-returns-clause-piped known =
+    let ok : _ = known.requires.3 in
+    let o : _ = here known.args.pipes.old known.args.k known.element-pipes.is in
+    let mine : _ = subst (λ p. (p.start ≤ p.end) × (p.end ≤ 65536) × (p.start ≡ p.end → p.end ≡ 0)) o (ok.2 known.args.k known.requires.2) in
+    let few : known.least-n.result ≤ 65536 - known.element-pipes.value.end = grind (known.least-n.ensures.value) in
+    let some : 0 < known.least-n.result
+      = grind (known.least-n.ensures.value, known.if-count-eq0.is, known.if-end-eq65536.is, mine.1) in
+    let long : length known.args.room.new ≡ 524288 = ap length known.end-room ∙ known.match-reach.room-keeps_length ∙ ok.0 in
+    elim known.match-reach.branch [
+      inl way ↦ rw (known.end-pipes, way.pipes-is) (long, ok.1, ok.2)
+    | inr way ↦
+        let new : pipes-Pipe = record { start = known.element-pipes.value.start; end = known.element-pipes.value.end + known.least-n.result } in
+        rw (known.end-pipes, way.pipes-is)
+          ( long, length-set known.args.pipes.old known.args.k new ∙ ok.1
+          , λ j j<.
+              let cases : (j ≡ known.args.k) ⊎ (j ≢ known.args.k) = grind in
+              elim cases [
+                inl e ↦ rw e (rw (pipe-new known.args.pipes.old known.args.k new (omega (ok.1, known.requires.2)))
+                                (omega (mine.0), omega (few, mine.1), (λ q. absurd (omega (q, some, mine.0)))))
+              | inr ne ↦ rw (pipe-old known.args.pipes.old known.args.k j new ne) (ok.2 j j<) ] ) ]
+
+pub pipes-push-returns-clause-does {𝓁} : pipes-push-returns-clause-does-goal {𝓁}
+pipes-push-returns-clause-does known =
+    let ok : _ = known.requires.3 in
+    let k : ℕ = known.args.k in
+    let v : pipes-Pipe = known.element-pipes.value in
+    let room : List ℕ = known.args.room.old in
+    let o : pipe known.args.pipes.old k ≡ v = here known.args.pipes.old known.args.k known.element-pipes.is in
+    let mine : _ = subst (λ p. (p.start ≤ p.end) × (p.end ≤ 65536) × (p.start ≡ p.end → p.end ≡ 0)) o (ok.2 known.args.k known.requires.2) in
+    let few : known.least-n.result ≤ 65536 - v.end = grind (known.least-n.ensures.value) in
+    let n : known.least-n.result ≡ min known.args.count (65536 - (pipe known.args.pipes.old k).end)
+      = known.least-n.ensures.value ∙ ap (λ p. min known.args.count (65536 - p.end)) (sym o) in
+    elim known.match-reach.branch [
+      inl way ↦
+        inl ( known.end-room ∙ way.room-is
+            , known.end-pipes ∙ way.pipes-is
+            , inr (inr (inr ( way.value-is ∙ ap Some way.error-in-None.ensures.value
+                       , rw known.end-owners
+                           (subst (λ m. Refused known.args.pages known.args.who known.args.tables.old known.borrow-reach-3.new known.args.address m false) n
+                             (known.reach.ensures.miss way.in-None.is)) ))) )
+    | inr way ↦
+        let hit : _ = (known.reach.ensures.hit way.in-Some.field-0 way.in-Some.is).0 in
+        let b : List ℕ = way.borrow.new in
+        let old-long : length way.index.result.old ≡ known.least-n.result
+          = ap length way.index.ensures.value.0
+            ∙ taken room way.to.result known.least-n.result (omega (way.to.is, few, mine.1, ok.0, known.requires.2)) in
+        let b-long : length b ≡ known.least-n.result = way.borrow.length ∙ old-long in
+        let store : known.args.room.new ≡ patch room (k * 65536 + v.end) b
+          = known.end-room ∙ way.room-is ∙ way.index.ensures.value.1
+            ∙ (let front : take way.to.result (take (way.to.result + known.least-n.result) room) ≡ take way.to.result room
+                 = take-take way.to.result (way.to.result + known.least-n.result) room ∙ ap (λ m. take m room) grind in
+               let back : way.to.result + known.least-n.result ≡ way.to.result + length b = omega (b-long) in
+               rw (front, way.end-value, back)
+                 (append_assoc (take way.to.result room) b (drop (way.to.result + length b) room))
+               ∙ ap (λ m. patch room m b) way.to.is) in
+        let new : pipes-Pipe = record { start = v.start; end = v.end + known.least-n.result } in
+        let to : known.args.pipes.new ≡ set known.args.pipes.old k new = known.end-pipes ∙ way.pipes-is in
+        inr ( known.least-n.result, way.value-is
+            , grind (known.least-n.ensures.value, known.if-count-eq0.is, known.if-end-eq65536.is, mine.1)
+            , grind (known.least-n.ensures.value)
+            , ( way.in-Some.field-0, b, hit, b-long
+              , (λ i i<.
+                  way.fetch.ensures.bytes i (omega (old-long, i<))
+                  ∙ known.reach.ensures.same.1 (way.in-Some.field-0 + i) (omega (hit.1, i<)))
+              , ap (λ p. take (p.end - p.start) (drop (k * 65536 + p.start) known.args.room.new))
+                  (ap (λ l. pipe l k) to ∙ pipe-new known.args.pipes.old k new (omega (ok.1, known.requires.2)))
+                ∙ ap (λ r. take (v.end + known.least-n.result - v.start) (drop (k * 65536 + v.start) r)) store
+                ∙ (let one : k * 65536 + v.end ≡ k * 65536 + v.start + (v.end - v.start) = omega (mine.0) in
+                   let two : v.end + known.least-n.result - v.start ≡ v.end - v.start + length b = omega (mine.0, b-long) in
+                   rw (one, two)
+                     (grown room b (k * 65536 + v.start) (v.end - v.start) (omega (mine.0, few, mine.1, b-long, ok.0, known.requires.2))))
+                ∙ ap (λ p. take (p.end - p.start) (drop (k * 65536 + p.start) room) ++ b) (sym o) )
+            , λ j j< ne.
+                let same : pipe known.args.pipes.new j ≡ pipe known.args.pipes.old j
+                  = ap (λ l. pipe l j) to ∙ pipe-old known.args.pipes.old k j new ne in
+                let other : _ = ok.2 j j< in
+                ( same
+                , ap (λ p. take (p.end - p.start) (drop (j * 65536 + p.start) known.args.room.new)) same
+                  ∙ ap (λ r. take ((pipe known.args.pipes.old j).end - (pipe known.args.pipes.old j).start)
+                               (drop (j * 65536 + (pipe known.args.pipes.old j).start) r)) store
+                  ∙ untouched room b (j * 65536 + (pipe known.args.pipes.old j).start)
+                      ((pipe known.args.pipes.old j).end - (pipe known.args.pipes.old j).start) (k * 65536 + v.end)
+                      (omega (mine.1, ok.0, known.requires.2)) (omega (other.0, other.1, ok.0, j<))
+                      (omega (few, mine.1, b-long, ok.0, known.requires.2))
+                      (let cases : (j < k) ⊎ (k < j) = omega (ne) in
+                       elim cases [
+                         inl l ↦ inl (omega (l, other.0, other.1))
+                       | inr g ↦ inr (omega (g, few, mine.1, b-long)) ]) ) ) ]

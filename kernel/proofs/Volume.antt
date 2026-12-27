@@ -1,0 +1,254 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod Volume ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use Err, List, Ok, Some, [], cond, drop, inl, inr, length, take, true, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from native.List use get_elem?, get_elem?-eq-get_or
+from std.Path use ap, subst, sym, ◌∙◌
+from native.List use drop-length, get_or-drop, get_or-eq_default, get_or-take, length-take, length-take_of_le
+from Rattle.fatfs.specs use read_file
+from Rattle.kernel.types use files-File, files-Files
+from Rattle.kernel.specs use Holds, Kept, Named, OnDisk, at, contents, file, name_of, opened
+from Rattle.kernel.specs.Files use no_file
+from Rattle.kernel.crate.proofs.Files use in-store, item-is, place-kept, placed, range-is
+from Rattle.kernel.crate.needs use
+    disk-impl-Device-for-Disk-read_at-returns-goal,
+    disk-impl-Device-for-Disk-size-returns-goal,
+    volume-bring-put-requires-goal,
+    volume-bring-returns-goal,
+    volume-holds-loop-at-preserved-goal,
+    volume-keep-check-preserved-goal,
+    volume-keep-index-requires-goal,
+    volume-keep-index-then-on_disk-2-requires-goal,
+    volume-keep-index-then-on_disk-3-requires-goal,
+    volume-keep-index-then-on_disk-4-requires-goal,
+    volume-keep-index-then-on_disk-requires-goal,
+    volume-keep-index-then-stored-requires-goal,
+    volume-keep-overflow_add-at-goal,
+    volume-keep-overflow_add-at-then-on_disk-goal
+
+-- ## The device
+
+pub disk-impl-Device-for-Disk-size-returns {𝓁} : disk-impl-Device-for-Disk-size-returns-goal {𝓁}
+disk-impl-Device-for-Disk-size-returns known =
+    let d : List ℕ = known.args.self.now.data in
+    record {
+      value = known.len.ensures.value;
+      small = λ i.
+        let c : (i < length d) ⊎ (length d ≤ i) = omega in
+        elim c [
+          inl l ↦ known.ranges.self-data-facts.1 i (at d i) (get_elem?-eq-get_or d 0 l)
+        | inr l ↦ rw (get_or-eq_default d 0 l) omega ] }
+
+pub disk-impl-Device-for-Disk-read_at-returns {𝓁} : disk-impl-Device-for-Disk-read_at-returns-goal {𝓁}
+disk-impl-Device-for-Disk-read_at-returns known =
+    record {
+      value = ap length known.end-buf ∙ known.borrow-copy_from_slice.length;
+      unnamed-2 =
+        known.end-buf ∙ known.copy_from_slice.ensures.value ∙ known.index.ensures.value
+        ∙ ap (λ l. drop known.off.result (take (known.off.result + known.len.result) l)) known.deref.ensures.value
+        ∙ rw (known.off.is, known.len.ensures.value)
+            (range-is known.args.self.now.data known.args.off (length known.args.buf.old) known.requires) }
+
+-- ## A file of the table
+
+-- What the table says of a file that the code has read from it.
+seen : (archive room : ℕ) (f : files-Files) (i : ℕ) {v : files-File} → Kept archive room f → i < f.count → get_elem? f.files i ≡ Some v
+    → (file f i ≡ v) × (length v.name ≡ 100) × (v.name_length ≤ 100)
+seen archive room f i {v} k i< here =
+    let is : file f i ≡ v = item-is f.files no_file i here in
+    (is, ap (λ x. length x.name) (sym is) ∙ k.4 i i<, subst (λ x. x.name_length ≤ 100) is (k.5 i i<))
+
+seen-store : (archive room : ℕ) (f : files-Files) (i : ℕ) {v : files-File} → Kept archive room f → i < f.count
+    → get_elem? f.files i ≡ Some v → v.stored ≡ true → (v.at + room ≤ room * 8) × (v.length ≤ room)
+seen-store archive room f i {v} k i< here s =
+    let is : file f i ≡ v = item-is f.files no_file i here in
+    subst (λ x. (x.at + room ≤ room * 8) × (x.length ≤ room)) is (in-store archive room f k i i< (ap (λ x. x.stored) is ∙ s))
+
+long-name : (n : ℕ) (l : List ℕ) → Named (take n l) → 6 ≤ n
+long-name n l named =
+    let six : length (take 6 (take n l)) ≡ 6 = ap length named in
+    grind (length-take 6 (take n l), length-take n l, six)
+
+-- ## Bringing a file
+
+-- The same table, but for the length of a file in the store.
+longer : files-Files → ℕ → files-File → ℕ → files-Files
+longer f i v new =
+    placed f i (record { stored = v.stored; at = v.at; length = new; name = v.name; name_length = v.name_length }) f.count f.rooms
+
+longer-kept : (archive room : ℕ) (f : files-Files) (i : ℕ) (v : files-File) (new : ℕ) → Kept archive room f → i < f.count
+    → file f i ≡ v → v.stored ≡ true → v.length ≤ new → new ≤ room
+    → Kept archive room
+        (placed f i (record { stored = v.stored; at = v.at; length = new; name = v.name; name_length = v.name_length }) f.count f.rooms)
+longer-kept archive room f i v new k i< is stored grows fits =
+    place-kept archive room f i
+      (record { stored = v.stored; at = v.at; length = new; name = v.name; name_length = v.name_length })
+      f.count f.rooms k i< k.0 omega (λ _ j< _. j<) omega k.1
+      (sym (ap (λ x. length x.name) is) ∙ k.4 i i<) (rw (sym is) (k.5 i i<))
+      (inr ( stored
+           , subst (λ x. (n : ℕ) × (n < f.rooms) × (x.at ≡ n * room)) is (k.7 i i< (ap (λ x. x.stored) is ∙ stored)).0
+           , fits
+           , λ j j< ne s same.
+               k.8 j i j< i< ne s (ap (λ x. x.stored) is ∙ stored) (same ∙ sym (ap (λ x. x.at) is)) ))
+      (λ e e< used.
+        let was : _ = k.9 e e< used in
+        let cases : ((opened f e).file ≡ i) ⊎ ((opened f e).file < i) ⊎ (i < (opened f e).file) = omega in
+        elim cases [
+          inl same ↦ inr ( omega (was.1, ap (λ n. (file f n).length) same, ap (λ x. x.length) is, grows), λ _. stored )
+        | inr way ↦ inl (λ q. elim way [ inl l ↦ absurd (omega (l, q)) | inr g ↦ absurd (omega (g, q)) ]) ])
+
+pub volume-bring-put-requires {𝓁} : volume-bring-put-requires-goal {𝓁}
+volume-bring-put-requires known =
+    let made : _ = known.create.ensures.made known.in-Ok-create.field-0 known.in-Ok-create.is in
+    let s : _ = seen known.args.archive known.args.room known.borrow-create.new known.in-Ok-create.field-0 known.create.ensures.kept made.0
+          known.element-files-files.is in
+    let q : _ = seen-store known.args.archive known.args.room known.borrow-create.new known.in-Ok-create.field-0 known.create.ensures.kept
+          made.0 known.element-files-files.is (ap (λ x. x.stored) (sym s.0) ∙ made.2) in
+    omega (q.0, known.loop-fs.invariant.1, ap length known.deref-in-Ok.ensures.value, known.requires.1)
+
+pub volume-bring-returns {𝓁} : volume-bring-returns-goal {𝓁}
+volume-bring-returns known =
+    elim known.match-create.branch [
+      inl way ↦ rw (known.end-files, way.files-files-is) known.create.ensures.kept
+    | inr way ↦
+        let made : _ = known.create.ensures.made way.in-Ok-create.field-0 way.in-Ok-create.is in
+        let s : _ = seen known.args.archive known.args.room known.borrow-create.new way.in-Ok-create.field-0 known.create.ensures.kept made.0
+              way.element-files-files.is in
+        rw (known.end-files, way.files-files-is)
+          (longer-kept known.args.archive known.args.room known.borrow-create.new way.in-Ok-create.field-0 way.element-files-files.value
+            way.len-length.result known.create.ensures.kept made.0 s.0 (ap (λ x. x.stored) (sym s.0) ∙ made.2)
+            (omega (ap (λ x. x.length) s.0, made.3)) (omega (way.len-length.ensures.value, known.loop-fs.invariant.1))) ]
+
+-- ## Reading it again
+
+pub volume-holds-loop-at-preserved {𝓁} : volume-holds-loop-at-preserved-goal {𝓁}
+volume-holds-loop-at-preserved known =
+    let old : _ = known.loop-at.invariant in
+    let b : List ℕ = known.in-Ok-read.field-0 in
+    let e : _ = old.3 in
+    let move : _ = known.read.ensures.moved in
+    let long : length b ≡ known.len-5.result = sym known.len-5.ensures.value in
+    let went : known.borrow-read.new.pos ≡ known.at.result
+      = move.2 ∙ ap (λ r. known.loop-at.file.pos + elim r [ Err _ ↦ 0 | Ok x ↦ length x ]) known.in-Ok-read.is
+        ∙ omega (old.2, long, known.at.is) in
+    let same_ : b ≡ drop known.loop-at.at (take (known.loop-at.at + known.len-else-len-len.result) known.args.contents.now)
+      = sym known.deref.ensures.value ∙ known.same.ensures.value.0 known.if-not-same.is ∙ known.index.ensures.value in
+    let fits : known.loop-at.at + length b ≤ length known.args.contents.now
+      = omega (known.if-len-len-else-len-eq0.is, known.len-else-len-eq0.ensures.value, known.len-else-len-eq0-2.ensures.value
+              , known.loop-at-test.is, known.len-3.ensures.value) in
+    let read_ : read_file known.args.fs.now.0.data known.args.fs.now.1 e.0.first e.0.size known.loop-at.at 65536 ≡ Ok b
+      = rw (sym e.3, sym e.4, sym old.2)
+          (elim known.read.ensures.value [
+              inl s ↦ sym s ∙ known.in-Ok-read.is
+            | inr f ↦ absurd (grind_qf only (f.1, known.in-Ok-read.is)) ]) in
+    ( known.read.ensures.kept
+    , omega (known.at.is, long, fits)
+    , went
+    , ( e.0, e.1, e.2, move.0 ∙ e.3, move.1 ∙ e.4
+      , λ i i<.
+          let cases : (i < known.loop-at.at) ⊎ (known.loop-at.at ≤ i) = omega in
+          elim cases [
+            inl before ↦ e.5 i before
+          | inr new ↦
+              let j< : i - known.loop-at.at < length b = omega (new, i<, known.at.is, long) in
+              let j<n : i - known.loop-at.at < known.len-else-len-len.result = omega (j<, known.len-else-len-len.ensures.value) in
+              ( known.loop-at.at, 65536, b, read_, new, omega (i<, known.at.is, long)
+              , ap (λ l. at l (i - known.loop-at.at))
+                  (same_ ∙ range-is known.args.contents.now known.loop-at.at known.len-else-len-len.result
+                             (omega (fits, known.len-else-len-len.ensures.value)))
+                ∙ get_or-take known.len-else-len-len.result (drop known.loop-at.at known.args.contents.now) (i - known.loop-at.at) 0 j<n
+                ∙ get_or-drop known.loop-at.at known.args.contents.now (i - known.loop-at.at) 0
+                ∙ ap (at known.args.contents.now) (omega new) ) ] ) )
+
+-- ## Giving all files back
+
+pub volume-keep-index-requires {𝓁} : volume-keep-index-requires-goal {𝓁}
+volume-keep-index-requires known =
+    let s : _ = seen known.args.archive known.args.room known.args.files.now known.loop-i.i known.requires.0 known.loop-i-test.is
+          known.element-files-files.is in
+    omega (s.1, s.2)
+
+pub volume-keep-index-then-on_disk-requires {𝓁} : volume-keep-index-then-on_disk-requires-goal {𝓁}
+volume-keep-index-then-on_disk-requires known =
+    let s : _ = seen known.args.archive known.args.room known.args.files.now known.loop-i.i known.requires.0 known.loop-i-test.is
+          known.element-files-files.is in
+    ( long-name known.element-files-files.value.name_length known.element-files-files.value.name
+        (subst Named known.index.ensures.value (known.on_disk.ensures.value.0 known.if-on_disk.is))
+    , omega (s.1, s.2) )
+
+pub volume-keep-overflow_add-at {𝓁} : volume-keep-overflow_add-at-goal {𝓁}
+volume-keep-overflow_add-at known =
+    let q : _ = seen-store known.args.archive known.args.room known.args.files.now known.loop-i.i known.requires.0 known.loop-i-test.is
+          known.element-files-files.is known.if-stored.is in
+    omega (q.0, q.1, known.requires.1, known.ranges.store-length)
+
+pub volume-keep-index-then-on_disk-2-requires {𝓁} : volume-keep-index-then-on_disk-2-requires-goal {𝓁}
+volume-keep-index-then-on_disk-2-requires known =
+    let q : _ = seen-store known.args.archive known.args.room known.args.files.now known.loop-i.i known.requires.0 known.loop-i-test.is
+          known.element-files-files.is known.if-stored.is in
+    (omega, omega (q.0, q.1, known.requires.1))
+
+pub volume-keep-index-then-stored-requires {𝓁} : volume-keep-index-then-stored-requires-goal {𝓁}
+volume-keep-index-then-stored-requires known =
+    let s : _ = seen known.args.archive known.args.room known.args.files.now known.check.i known.requires.0 known.check-test.is
+          known.element-files-files.is in
+    omega (s.1, s.2)
+
+pub volume-keep-index-then-on_disk-3-requires {𝓁} : volume-keep-index-then-on_disk-3-requires-goal {𝓁}
+volume-keep-index-then-on_disk-3-requires known =
+    let s : _ = seen known.args.archive known.args.room known.args.files.now known.check.i known.requires.0 known.check-test.is
+          known.element-files-files.is in
+    ( long-name known.element-files-files.value.name_length known.element-files-files.value.name
+        (subst Named known.index-then-stored.ensures.value (known.on_disk-then-stored.ensures.value.0 known.if-on_disk-then-stored.is))
+    , omega (s.1, s.2) )
+
+pub volume-keep-overflow_add-at-then-on_disk {𝓁} : volume-keep-overflow_add-at-then-on_disk-goal {𝓁}
+volume-keep-overflow_add-at-then-on_disk known =
+    let q : _ = seen-store known.args.archive known.args.room known.args.files.now known.check.i known.requires.0 known.check-test.is
+          known.element-files-files.is known.if-stored-2.is in
+    omega (q.0, q.1, known.requires.1, known.ranges.store-length)
+
+pub volume-keep-index-then-on_disk-4-requires {𝓁} : volume-keep-index-then-on_disk-4-requires-goal {𝓁}
+volume-keep-index-then-on_disk-4-requires known =
+    let q : _ = seen-store known.args.archive known.args.room known.args.files.now known.check.i known.requires.0 known.check-test.is
+          known.element-files-files.is known.if-stored-2.is in
+    (omega, omega (q.0, q.1, known.requires.1))
+
+pub volume-keep-check-preserved {𝓁} : volume-keep-check-preserved-goal {𝓁}
+volume-keep-check-preserved known =
+    let old : _ = known.check.invariant in
+    let f : files-Files = known.args.files.now in
+    let v : files-File = known.element-files-files.value in
+    let is : file f known.check.i ≡ v = item-is f.files no_file known.check.i known.element-files-files.is in
+    ( omega (known.i.is, known.check-test.is)
+    , λ j j< on.
+        let cases : (j < known.check.i) ⊎ (j ≡ known.check.i) = omega (j<, known.i.is) in
+        elim cases [
+          inl before ↦ old.1 j before on
+        | inr last ↦
+            let here : file f j ≡ v = ap (file f) last ∙ is in
+            let stored : v.stored ≡ true = ap (λ x. x.stored) (sym here) ∙ on.0 in
+            let named : Named (take v.name_length v.name) = subst (λ x. Named (take x.name_length x.name)) here on.1 in
+            elim known.after-if-stored-2.branch [
+              inl way ↦
+                let q : _ = seen-store known.args.archive known.args.room f known.check.i known.requires.0 known.check-test.is
+                      known.element-files-files.is stored in
+                let path : way.index-then-on_disk-3.result.now ≡ drop 6 (name_of f j)
+                  = way.index-then-on_disk-3.ensures.value ∙ ap (λ x. drop 6 (take x.name_length x.name)) (sym here) in
+                let what : way.index-then-on_disk-4.result.now ≡ contents [] known.args.store.now f j
+                  = way.index-then-on_disk-4.ensures.value
+                    ∙ range-is known.args.store.now v.at v.length (omega (q.0, q.1, known.requires.1))
+                    ∙ ap (λ b. take v.length (drop v.at (cond b known.args.store.now []))) (sym stored)
+                    ∙ ap (λ x. take x.length (drop x.at (cond x.stored known.args.store.now []))) (sym here) in
+                subst (λ p. Holds known.borrow-flush.new.0.data known.borrow-flush.new.1 p (contents [] known.args.store.now f j)) path
+                  (subst (Holds known.borrow-flush.new.0.data known.borrow-flush.new.1 way.index-then-on_disk-3.result.now) what
+                    (way.holds.ensures.value way.if-not-holds.is))
+            | inr way ↦ absurd (elim way.not-then-stored-2.branch [
+                inl n ↦ grind_qf only (stored, n.if-stored-2.is)
+              | inr n ↦
+                  let yes_ : n.on_disk-then-stored.result ≡ true
+                    = n.on_disk-then-stored.ensures.value.1 (subst Named (sym n.index-then-stored.ensures.value) named) in
+                  grind_qf only (yes_, n.if-on_disk-then-stored.is) ]) ] ] )

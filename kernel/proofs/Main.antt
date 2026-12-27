@@ -4,49 +4,56 @@
 from RattleGenerated.Prelude use ThisTarget
 mod Main ⦃this_target : ThisTarget⦄ where
 
-from RattleGenerated.Prelude use List, Some, length, ℕ, ◌+◌, ◌/◌, ◌<◌, ◌≡◌, ◌≤◌
-from native.List use get_elem?
+from RattleGenerated.Prelude use List, [], false, inl, inr, length, true, ℕ, ◌+◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from native.List use set
 from std.Path use ap, subst, sym, ◌∙◌
-from Rattle.kernel.types use files-File, files-Files
-from Rattle.kernel.specs use Confined, InArchive, Kept, file
+from native.List use get_or-set-ne, get_or-set_same, length-set
+from Rattle.kernel.types use programs-Program
+from Rattle.kernel.specs use Sound, entry, file, no_program, program, rights
 from Rattle.kernel.specs.Files use no_file
 from Rattle.kernel.crate.proofs.Files use item-is
-from Rattle.kernel.crate.proofs.Paging use confined
+from Rattle.kernel.crate.proofs.Tables use rights-none
 from Rattle.kernel.crate.needs use
-    main-index-image-requires-goal,
-    main-machine_run-requires-goal,
-    main-overflow_add-image-goal,
-    report-files-index-requires-goal,
+    main-loop-at-preserved-goal,
+    report-files-index-else-kept-requires-goal,
     report-files-overflow_add-at-goal
 
--- The program's file lies in the archive.
-within : (archive : List ℕ) (room : ℕ) (f : files-Files) (i : ℕ) {v : files-File} → Kept (length archive) room f
-    → ((i : ℕ) → i < f.count → InArchive archive (file f i)) → i < f.count → get_elem? f.files i ≡ Some v
-    → v.at + v.length ≤ length archive
-within archive room f i {v} k from i< here =
-    subst (λ x. x.at + x.length ≤ length archive) (item-is f.files no_file i here) (k.6 i i< (from i i<).1)
-
-pub main-overflow_add-image {𝓁} : main-overflow_add-image-goal {𝓁}
-main-overflow_add-image known =
-    let archive : List ℕ = known.machine_memory-memory.result.archive.now in
-    omega ( within archive known.room.result known.scan-files.result known.in-Some.field-0 known.scan-files.ensures.value.0
-              known.scan-files.ensures.from (known.find.ensures.hit known.in-Some.field-0 known.in-Some.is).0 known.element-files-files.is
-          , known.machine_memory-memory.ensures.value.4, known.wide_words.address_space )
-
-pub main-index-image-requires {𝓁} : main-index-image-requires-goal {𝓁}
-main-index-image-requires known =
-    ( omega
-    , within known.machine_memory-memory.result.archive.now known.room.result known.scan-files.result known.in-Some.field-0
-        known.scan-files.ensures.value.0 known.scan-files.ensures.from
-        (known.find.ensures.hit known.in-Some.field-0 known.in-Some.is).0 known.element-files-files.is )
-
--- Each time the program runs, its page tables lead only to its own memory.
-pub main-machine_run-requires {𝓁} : main-machine_run-requires-goal {𝓁}
-main-machine_run-requires known =
-    let ready : _ = known.loop-frame.invariant.0 in
-    let pages : length known.loop-frame.user / 4096 ≡ known.pages.result = omega (ready.2) in
-    ( subst (λ n. Confined n known.loop-frame.tables) (sym pages) (confined known.pages.result known.loop-frame.tables ready.0)
-    , known.loop-frame.invariant.1 )
+pub main-loop-at-preserved {𝓁} : main-loop-at-preserved-goal {𝓁}
+main-loop-at-preserved known =
+    let old : _ = known.loop-at.invariant in
+    let n : ℕ = known.loop-at.count in
+    let l : List programs-Program = known.loop-at.programs in
+    let n< : n < 8 = omega (old.2, known.if-count-eq8.is) in
+    let new : programs-Program = record { frame = known.launch-frame.result; live = true; waits = false; joined = known.loop-at.joined; status = 0 } in
+    let here : program (set l n new) n ≡ new
+      = get_or-set_same l n new no_program (at_bound l n known.element-programs.is) in
+    let there : (w : ℕ) → w ≢ n → program (set l n new) w ≡ program l w
+      = λ w ne. get_or-set-ne l n w new no_program (λ e. ne (sym e)) in
+    ( known.launch-frame.ensures.sane
+    , grind
+    , omega (known.count.is, n<)
+    , (λ w v low w< v<.
+        rights-none (entry known.borrow-launch.new w v)
+          ((known.launch-frame.ensures.apart w w< (λ e. absurd (omega (e, low, known.count.is)))).0 v v<
+           ∙ ap rights (old.3 w v (omega (low, known.count.is)) w< v<)))
+    , (λ w w< live_.
+        let cases : (w ≡ n) ⊎ (w ≢ n) = grind in
+        elim cases [
+          inl e ↦ subst (λ p. p.frame.next < 140737488355328) (sym (ap (program (set l n new)) e ∙ here)) known.launch-frame.ensures.starts
+        | inr ne ↦
+            subst (λ p. p.frame.next < 140737488355328) (sym (there w ne))
+              (old.4 w w< (ap (λ p. p.live) (sym (there w ne)) ∙ live_)) ])
+    , (λ w w<.
+        let cases : (w ≡ n) ⊎ (w ≢ n) = grind in
+        elim cases [
+          inl e ↦ ap (λ p. p.live) (ap (program (set l n new)) e ∙ here)
+        | inr ne ↦ ap (λ p. p.live) (there w ne) ∙ old.5 w (omega (w<, known.count.is, ne)) ])
+    , λ w.
+        let cases : (w ≡ n) ⊎ (w ≢ n) = grind in
+        elim cases [
+          inl e ↦ ap (λ p. p.waits) (ap (program (set l n new)) e ∙ here)
+        | inr ne ↦ ap (λ p. p.waits) (there w ne) ∙ old.6 w ] )
 
 pub report-files-overflow_add-at {𝓁} : report-files-overflow_add-at-goal {𝓁}
 report-files-overflow_add-at known =
@@ -55,8 +62,8 @@ report-files-overflow_add-at known =
               (known.requires.3 known.loop-i.i known.loop-i-test.is (ap (λ x. x.stored) is ∙ known.if-stored.is))
           , known.requires.2, known.wide_words.address_space )
 
-pub report-files-index-requires {𝓁} : report-files-index-requires-goal {𝓁}
-report-files-index-requires known =
+pub report-files-index-else-kept-requires {𝓁} : report-files-index-else-kept-requires-goal {𝓁}
+report-files-index-else-kept-requires known =
     let is : _ = item-is known.args.files.now.files no_file known.loop-i.i known.element-files-files.is in
     ( omega
     , subst (λ x. x.at + x.length ≤ length known.args.store.now) is

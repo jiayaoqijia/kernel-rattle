@@ -1,0 +1,402 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod Programs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Bool, List, Some, [], cond, drop, eqb, false, inl, inr, length, ltb, refl, take, true, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from native.List use get_elem?
+from std.Path use ap, subst, sym, ◌∙◌
+from native.List use get_or-append, get_or-drop, get_or-take, get_or-set-ne, get_or-set_same, length-set
+from Rattle.kernel.types use Waits, files-File, files-Files, pipes-Pipe, program-Segment, programs-Outcome, programs-Program
+from Rattle.kernel.specs use
+    Apart, Blocked, Confined, InArchive, InPlace, Kept, Next, Piped, Put, Same, Sane, at, byte, entry, file, no_program, number, pipe,
+    program, promised, rights, segment
+from Rattle.kernel.specs.Files use no_file
+from Rattle.kernel.crate.proofs.Files use item-is, range-is
+from Rattle.kernel.crate.proofs.Calls use put-after, whole-length
+from Rattle.kernel.crate.proofs.Tables use
+    apart-trans, byte-absent, byte-same, confined, kept-same, page-in, promised-even, ran-apart, rights-none, same-refl, same-trans
+from Rattle.kernel.crate.needs use
+    program-arrange-returns-clause-apart-goal,
+    program-load-loop-k-preserved-goal,
+    program-load-returns-in-None-clause-apart-goal,
+    programs-enter-machine_run-requires-goal,
+    programs-enter-returns-clause-apart-goal,
+    programs-launch-index-image-requires-goal,
+    programs-launch-overflow_add-image-goal,
+    programs-launch-returns-clause-apart-goal,
+    programs-next-loop-i-preserved-goal,
+    programs-next-returns-clause-miss-goal,
+    programs-next-returns-then-live-clause-hit-goal,
+    programs-serve-returns-in-None-2-clause-waits-goal,
+    programs-serve-returns-in-None-clause-waits-goal,
+    programs-step-returns-clause-apart-goal,
+    programs-step-returns-clause-freed-goal,
+    programs-step-returns-clause-goes_on-goal
+
+-- ## Loading
+
+-- Promised pages change nothing for the others.
+promise-apart : (tables after user : List ℕ) (who first count : ℕ)
+    → ((w v : ℕ) → w < 8 → v < 262144 → (w ≢ who) ⊎ (v < first) ⊎ (first + count ≤ v) → entry after w v ≡ entry tables w v)
+    → Apart who tables user after user
+promise-apart tables after user who first count h w w< ne = kept-same tables after user w (λ v v<. h w v w< v< (inl ne))
+
+pub program-load-returns-in-None-clause-apart {𝓁} : program-load-returns-in-None-clause-apart-goal {𝓁}
+program-load-returns-in-None-clause-apart known =
+    rw (known.end-tables, known.end-user)
+      (apart-trans known.args.who known.args.tables.old known.args.user.old known.loop-k.tables known.loop-k.user _ _
+        known.loop-k.invariant.1
+        (apart-trans known.args.who known.loop-k.tables known.loop-k.user known.borrow-promise.new known.loop-k.user _ _
+          (promise-apart known.loop-k.tables known.borrow-promise.new known.loop-k.user known.args.who _ _ known.promise.ensures.outside)
+          known.reach.ensures.apart))
+
+pub program-load-loop-k-preserved {𝓁} : program-load-loop-k-preserved-goal {𝓁}
+program-load-loop-k-preserved known =
+    let old : _ = known.loop-k.invariant in
+    let who : ℕ = known.args.who in
+    let s : program-Segment = known.segment-s.result in
+    let image : List ℕ = known.args.image.now in
+    let this : segment image known.table.result known.loop-k.k ≡ s = sym known.segment-s.ensures.value in
+    elim known.after-if-kind-eq1.branch [
+      inl way ↦
+        let first : ℕ = way.first.result in
+        let last : ℕ = way.last.result in
+        let t₀ : List ℕ = known.loop-k.tables in
+        let u₀ : List ℕ = known.loop-k.user in
+        let t₁ : List ℕ = way.borrow-promise.new in
+        let w : Bool = eqb (s.flags / 2 % 2) 1 in
+        let r : Bool = eqb (s.flags % 2) 1 in
+        let size : 0 < s.size = omega (way.if-size-ne0.is) in
+        let ends : s.address + s.size ≤ known.args.limit * 4096
+          = omega (way.if-top-address.is, way.if-top-size.is, known.top.is) in
+        let last< : last ≤ known.args.limit = omega (ends, way.last.is) in
+        let below : known.loop-k.floor ≤ first = omega (way.if-address-floor.is, way.first.is) in
+        let some : first ≤ last = omega (way.first.is, way.last.is) in
+        let count : first + (last - first) ≡ last = omega (some) in
+        let in_ : (v : ℕ) → first ≤ v → v < last → entry t₁ who v ≡ promised w r
+          = λ v a b. way.promise.ensures.inside v a (omega (b, count)) in
+        let out : (v : ℕ) → v < 262144 → (v < first) ⊎ (last ≤ v) → entry t₁ who v ≡ entry t₀ who v
+          = λ v v< c. way.promise.ensures.outside who v known.requires.1 v<
+              (inr (elim c [ inl a ↦ inl a | inr b ↦ inr (omega (b, count)) ])) in
+        let zero_ : (a : ℕ) → first ≤ a / 4096 → a / 4096 < last → byte t₁ u₀ who a ≡ 0
+          = λ a x y. byte-absent t₁ u₀ who a (ap (λ e. e % 2) (in_ (a / 4096) x y) ∙ promised-even w r) in
+        let calm : (a : ℕ) → a < 1073741824 → (a / 4096 < first) ⊎ (last ≤ a / 4096) → byte t₁ u₀ who a ≡ byte t₀ u₀ who a
+          = λ a a< c. byte-same t₀ u₀ t₁ u₀ who a (out (a / 4096) (page-in a a<) c) (λ _. refl) in
+        let t : List ℕ = way.if-kept-ne0.tables in
+        let u : List ℕ = way.if-kept-ne0.user in
+        let step : Sane known.args.pages t way.if-kept-ne0.owners u × Apart who t₁ u₀ t u
+              × ((v : ℕ) → v < 262144 → rights (entry t who v) ≡ rights (entry t₁ who v))
+              × ((i : ℕ) → i < s.size → byte t u who (s.address + i) ≡ cond (ltb i s.kept) (at image (s.offset + i)) 0)
+              × ((a : ℕ) → a < 1073741824 → (a / 4096 < first) ⊎ (last ≤ a / 4096) → byte t u who a ≡ byte t₁ u₀ who a)
+          = elim way.if-kept-ne0.branch [
+              inl x ↦
+                let hit : _ = (x.reach.ensures.hit x.in-Some.field-0 x.in-Some.is).0 in
+                let place : x.in-Some.field-0 ≡ s.address = omega (hit.0) in
+                let b : List ℕ = x.index-bytes.result.now in
+                let fits : s.offset + s.kept ≤ length image
+                  = omega (way.if-len-kept.is, way.if-len-offset.is, way.len-then-size-ne0.ensures.value, way.len-else-len-offset.ensures.value) in
+                let b-is : b ≡ take s.kept (drop s.offset image)
+                  = x.index-bytes.ensures.value ∙ range-is image s.offset s.kept fits in
+                let b-long : length b ≡ s.kept = ap length b-is ∙ whole-length image s.offset s.kept fits in
+                let put : Put who t₁ u₀ x.borrow-reach.new x.borrow-deliver.new s.address b
+                  = subst (λ n. Put who t₁ u₀ x.borrow-reach.new x.borrow-deliver.new n b) place
+                      (put-after who t₁ u₀ x.borrow-reach.new x.borrow-reach-then-kept-ne0-2.new x.borrow-deliver.new b x.in-Some.field-0
+                        (omega (hit.1, b-long)) x.reach.ensures.same x.deliver.ensures.put) in
+                rw (x.tables-is, x.owners-is, x.user-is)
+                  ( ( x.reach.ensures.sane.0, x.reach.ensures.sane.1, x.deliver.ensures.long ∙ x.reach.ensures.sane.2
+                    , x.reach.ensures.sane.3, x.reach.ensures.sane.4 )
+                  , apart-trans who t₁ u₀ x.borrow-reach.new x.borrow-reach-then-kept-ne0-2.new x.borrow-reach.new x.borrow-deliver.new
+                      x.reach.ensures.apart x.deliver.ensures.apart
+                  , put.0
+                  , (λ i i<.
+                      let cases : (i < s.kept) ⊎ (s.kept ≤ i) = omega in
+                      elim cases [
+                        inl a ↦
+                          put.1 i (omega (a, b-long)) ∙ ap (λ l. at l i) b-is
+                          ∙ get_or-take s.kept (drop s.offset image) i 0 a ∙ get_or-drop s.offset image i 0
+                          ∙ sym (yes_ i s.kept (at image (s.offset + i)) a)
+                      | inr z ↦
+                          put.2 (s.address + i) (omega (i<, ends, known.requires.2)) (inr (omega (z, b-long)))
+                          ∙ zero_ (s.address + i) (omega (way.first.is)) (omega (way.last.is, i<))
+                          ∙ sym (no_ i s.kept (at image (s.offset + i)) z) ])
+                  , λ a a< c.
+                      put.2 a a<
+                        (elim c [
+                          inl l ↦ inl (omega (l, way.first.is))
+                        | inr g ↦ inr (omega (g, way.last.is, b-long, way.if-size-kept.is)) ]) )
+            | inr x ↦
+                rw (x.tables-is, x.owners-is, x.user-is)
+                  ( way.promise.ensures.sane, (λ w _ _. same-refl t₁ u₀ w), (λ _ _. refl)
+                  , (λ i i<.
+                      zero_ (s.address + i) (omega (way.first.is)) (omega (way.last.is, i<))
+                      ∙ sym (no_ i s.kept (at image (s.offset + i)) (omega (x.if-kept-ne0.is))))
+                  , (λ _ _ _. refl) ) ] in
+        rw (way.tables-is, way.owners-is, way.user-is, way.floor-is)
+          ( step.0
+          , apart-trans who known.args.tables.old known.args.user.old t₀ u₀ t u old.1
+              (apart-trans who t₀ u₀ t₁ u₀ t u
+                (promise-apart t₀ t₁ u₀ who first (last - first) way.promise.ensures.outside) step.1)
+          , omega (known.k.is, known.loop-k-test.is)
+          , last<
+          , (λ v low v<.
+              rights-none (entry t who v)
+                (step.2 v v< ∙ ap rights (out v v< (inr low) ∙ old.4 v (omega (low, some, below)) v<)))
+          , λ k k< kind_ some_.
+              let cases : (k < known.loop-k.k) ⊎ (k ≡ known.loop-k.k) = omega (k<, known.k.is) in
+              elim cases [
+                inl before ↦
+                  let was : _ = old.5 k before kind_ some_ in
+                  let g : program-Segment = segment image known.table.result k in
+                  ( omega (was.0, below, some)
+                  , ( (λ i i<.
+                      let a< : g.address + i < 1073741824 = omega (i<, was.0, below, some, last<, known.requires.2) in
+                      let low : (g.address + i) / 4096 < first = omega (i<, was.0, below) in
+                      step.4 (g.address + i) a< (inl low) ∙ calm (g.address + i) a< (inl low) ∙ was.1.0 i i<)
+                  , λ v a b.
+                      let low : v < first = omega (b, was.0, below) in
+                      let v< : v < 262144 = omega (low, some, last<, known.requires.2) in
+                      step.2 v v< ∙ ap rights (out v v< (inl low)) ∙ was.1.1 v a b ) )
+              | inr last_ ↦
+                  subst (λ g. (g.address + g.size ≤ last * 4096) × InPlace image t u who g)
+                    (sym (ap (segment image known.table.result) last_ ∙ this))
+                    ( omega (way.last.is)
+                    , ( step.3
+                    , λ v a b.
+                        let v< : v < last = omega (b, way.last.is) in
+                        step.2 v (omega (v<, last<, known.requires.2)) ∙ ap rights (in_ v (omega (a, way.first.is)) v<) ) ) ] )
+    | inr way ↦
+        rw (way.tables-is, way.owners-is, way.user-is, way.floor-is)
+          ( old.0, old.1, omega (known.k.is, known.loop-k-test.is), old.3, old.4
+          , λ k k< kind_ some_.
+              let cases : (k < known.loop-k.k) ⊎ (k ≡ known.loop-k.k) = omega (k<, known.k.is) in
+              elim cases [
+                inl before ↦ old.5 k before kind_ some_
+              | inr last_ ↦
+                  let g : segment image known.table.result k ≡ s = ap (segment image known.table.result) last_ ∙ this in
+                  absurd (elim way.not-then-kind-eq1.branch [
+                      inl n ↦ n.if-kind-eq1.is (ap (λ x. x.kind) (sym g) ∙ kind_)
+                    | inr n ↦ some_ (ap (λ x. x.size) g ∙ n.if-size-ne0.is) ]) ] ) ]
+  where
+    yes_ : (i k x : ℕ) → i < k → cond (ltb i k) x 0 ≡ x
+    yes_ i k x h = grind_qf (h)
+    no_ : (i k x : ℕ) → k ≤ i → cond (ltb i k) x 0 ≡ 0
+    no_ i k x h = grind_qf (h)
+
+pub program-arrange-returns-clause-apart {𝓁} : program-arrange-returns-clause-apart-goal {𝓁}
+program-arrange-returns-clause-apart known =
+    rw (known.end-tables, known.end-user)
+      (apart-trans known.args.who known.args.tables.old known.args.user.old known.borrow-promise.new known.args.user.old _ _
+        (promise-apart known.args.tables.old known.borrow-promise.new known.args.user.old known.args.who 260096 2048 known.promise.ensures.outside)
+        (elim known.match-reach.branch [
+            inl way ↦ rw way.user-is known.reach.ensures.apart
+          | inr way ↦
+              rw way.user-is
+                (apart-trans known.args.who known.borrow-promise.new known.args.user.old known.borrow-reach.new known.borrow-reach-3.new _ _
+                  known.reach.ensures.apart way.deliver.ensures.apart) ]))
+
+-- ## Launching
+
+-- The program's file lies in the archive.
+within : (archive : List ℕ) (room : ℕ) (f : files-Files) (i : ℕ) {v : files-File} → Kept (length archive) room f
+    → ((i : ℕ) → i < f.count → InArchive archive (file f i)) → i < f.count → get_elem? f.files i ≡ Some v
+    → v.at + v.length ≤ length archive
+within archive room f i {v} k from i< is =
+    subst (λ x. x.at + x.length ≤ length archive) (item-is f.files no_file i is) (k.6 i i< (from i i<).1)
+
+pub programs-launch-overflow_add-image {𝓁} : programs-launch-overflow_add-image-goal {𝓁}
+programs-launch-overflow_add-image known =
+    omega ( within known.args.archive.now known.args.room known.args.files.now known.in-Some.field-0 known.requires.2 known.requires.3
+              (known.find.ensures.hit known.in-Some.field-0 known.in-Some.is).0 known.element-files-files.is
+          , known.ranges.archive-length )
+
+pub programs-launch-index-image-requires {𝓁} : programs-launch-index-image-requires-goal {𝓁}
+programs-launch-index-image-requires known =
+    ( omega
+    , within known.args.archive.now known.args.room known.args.files.now known.in-Some.field-0 known.requires.2 known.requires.3
+        (known.find.ensures.hit known.in-Some.field-0 known.in-Some.is).0 known.element-files-files.is )
+
+pub programs-launch-returns-clause-apart {𝓁} : programs-launch-returns-clause-apart-goal {𝓁}
+programs-launch-returns-clause-apart known =
+    rw (known.end-tables, known.end-user)
+      (apart-trans known.args.who known.args.tables.old known.args.user.old known.borrow-load.new known.borrow-load-3.new _ _
+        known.load.ensures.apart known.arrange.ensures.apart)
+
+-- ## Turns
+
+prog-is : (l : List programs-Program) (i : ℕ) {v : programs-Program} → get_elem? l i ≡ Some v → program l i ≡ v
+prog-is l i is = item-is l no_program i is
+
+pub programs-next-returns-then-live-clause-hit {𝓁} : programs-next-returns-then-live-clause-hit-goal {𝓁}
+programs-next-returns-then-live-clause-hit known w is =
+    let same : w ≡ known.w.result = grind_qf only (is) in
+    let old : _ = known.loop-i.invariant in
+    rw same
+      ( omega (known.w.is), ap (λ p. p.live) (prog-is known.args.programs.now known.w.result known.element-programs.is) ∙ known.if-live.is
+      , ( known.loop-i.i, omega (old.0), known.loop-i-test.is, known.w.is, old.2 ) )
+
+pub programs-next-loop-i-preserved {𝓁} : programs-next-loop-i-preserved-goal {𝓁}
+programs-next-loop-i-preserved known =
+    let old : _ = known.loop-i.invariant in
+    ( omega (known.i.is), omega (known.i.is, known.loop-i-test.is)
+    , λ j j> j<.
+        let cases : (j < known.loop-i.i) ⊎ (j ≡ known.loop-i.i) = omega (j<, known.i.is) in
+        elim cases [
+          inl before ↦ old.2 j j> before
+        | inr last ↦
+            ap (λ n. (program known.args.programs.now ((known.args.who + n) % 8)).live) last
+            ∙ ap (λ n. (program known.args.programs.now n).live) (sym known.w.is)
+            ∙ ap (λ p. p.live) (prog-is known.args.programs.now known.w.result known.element-programs.is) ∙ known.if-live.is ] )
+
+pub programs-next-returns-clause-miss {𝓁} : programs-next-returns-clause-miss-goal {𝓁}
+programs-next-returns-clause-miss known _ w w< =
+    let old : _ = known.loop-i.invariant in
+    let far : (j : ℕ) × (0 < j) × (j ≤ 8) × ((known.args.who + j) % 8 ≡ w)
+      = (let cases : (known.args.who < w) ⊎ (w ≤ known.args.who) = omega in
+         elim cases [
+           inl l ↦ (w - known.args.who, omega l, omega (w<), omega (l, w<))
+         | inr g ↦ (w + 8 - known.args.who, omega (known.requires), omega (g), omega (g, w<, known.requires)) ]) in
+    ap (λ n. (program known.args.programs.now n).live) (sym far.3) ∙ old.2 far.0 far.1 (omega (far.2, known.loop-i-test.is))
+
+-- Each time a program runs, its page tables lead only to its own frames.
+pub programs-enter-machine_run-requires {𝓁} : programs-enter-machine_run-requires-goal {𝓁}
+programs-enter-machine_run-requires known =
+    let s : _ = known.requires.0 in
+    let pages : length known.args.user.old / 4096 ≡ known.args.pages = omega (s.2) in
+    ( known.requires.1
+    , subst (λ n. Confined known.args.who n known.args.tables.now) (sym pages)
+        (confined known.args.pages known.args.tables.now known.args.who s.0 known.requires.1)
+    , known.requires.2 )
+
+pub programs-enter-returns-clause-apart {𝓁} : programs-enter-returns-clause-apart-goal {𝓁}
+programs-enter-returns-clause-apart known =
+    rw known.end-user
+      (ran-apart known.args.pages known.args.tables.now known.args.owners.now known.args.user.old known.borrow-machine_run.new
+        known.args.who known.requires.0 known.requires.1 known.machine_run.ensures.value)
+
+pub programs-serve-returns-in-None-clause-waits {𝓁} : programs-serve-returns-in-None-clause-waits-goal {𝓁}
+programs-serve-returns-in-None-clause-waits known _ =
+    let live_ : (program known.args.programs.now (known.args.who - 1)).live ≡ known.element-programs-2.value.live
+      = ap (λ p. p.live) (prog-is known.args.programs.now (known.args.who - 1) known.element-programs-2.is) in
+    elim known.pull.ensures.does [
+      inl same ↦
+        elim same.2 [
+          inl w ↦
+            inl ( known.if-who.is, live_ ∙ w.3
+                , ap (λ l. (pipe l (known.args.who - 1)).start) same.1 ∙ w.2 ∙ sym (ap (λ l. (pipe l (known.args.who - 1)).end) same.1) )
+        | inr x ↦ elim x [
+            inl z ↦ absurd (grind_qf only (z.0, known.in-None.is))
+          | inr e ↦ absurd (grind_qf only (e.0, known.in-None.is)) ] ]
+    | inr did ↦ absurd (grind_qf only (did.1, known.in-None.is)) ]
+
+pub programs-serve-returns-in-None-2-clause-waits {𝓁} : programs-serve-returns-in-None-2-clause-waits-goal {𝓁}
+programs-serve-returns-in-None-2-clause-waits known _ =
+    let live_ : (program known.args.programs.now (known.args.who + 1)).live ≡ known.element-programs.value.live
+      = ap (λ p. p.live) (prog-is known.args.programs.now (known.args.who + 1) known.element-programs.is) in
+    elim known.push.ensures.does [
+      inl same ↦
+        elim same.2 [
+          inl w ↦ inr (known.if-who-lt7.is, live_ ∙ w.2, ap (λ l. (pipe l known.args.who).end) same.1 ∙ w.1)
+        | inr x ↦ elim x [
+            inl z ↦ absurd (grind_qf only (z.0, known.in-None-push.is))
+          | inr y ↦ elim y [
+              inl z ↦ absurd (grind_qf only (z.0, known.in-None-push.is))
+            | inr e ↦ absurd (grind_qf only (e.0, known.in-None-push.is)) ] ] ]
+    | inr did ↦ absurd (grind_qf only (did.1, known.in-None-push.is)) ]
+
+-- Whatever one program does, and whatever the kernel does for it, the others see the same memory as before.
+pub programs-step-returns-clause-apart {𝓁} : programs-step-returns-clause-apart-goal {𝓁}
+programs-step-returns-clause-apart known =
+    let who : ℕ = known.args.who in
+    let ran : Apart who known.args.tables.old known.args.user.old known.args.tables.old known.if-not-waits.user
+      = elim known.if-not-waits.branch [
+          inl way ↦ rw way.user-is way.enter.ensures.apart
+        | inr way ↦ rw way.user-is (λ w _ _. same-refl known.args.tables.old known.args.user.old w) ] in
+    let after : Apart who known.borrow-serve-3.new known.borrow-serve-5.new known.match-outcome.tables known.borrow-serve-5.new
+      = elim known.match-outcome.branch [
+          inl way ↦ rw way.tables-is (λ w _ _. same-refl known.borrow-serve-3.new known.borrow-serve-5.new w)
+        | inr r ↦ elim r [
+            inl way ↦ rw way.tables-is (λ w _ _. same-refl known.borrow-serve-3.new known.borrow-serve-5.new w)
+          | inr r ↦ elim r [
+              inl way ↦ rw way.tables-is (λ w _ _. same-refl known.borrow-serve-3.new known.borrow-serve-5.new w)
+            | inr way ↦
+                rw way.tables-is
+                  (promise-apart known.borrow-serve-3.new way.borrow-discard.new known.borrow-serve-5.new who 0 262144
+                    way.discard.ensures.outside) ] ] ] in
+    rw (known.end-tables, known.end-user)
+      (apart-trans who known.args.tables.old known.args.user.old known.args.tables.old known.if-not-waits.user _ _ ran
+        (apart-trans who known.args.tables.old known.if-not-waits.user known.borrow-serve-3.new known.borrow-serve-5.new _ _
+          known.serve-outcome.ensures.apart after))
+
+pub programs-step-returns-clause-goes_on {𝓁} : programs-step-returns-clause-goes_on-goal {𝓁}
+programs-step-returns-clause-goes_on known going =
+    let p : program known.args.programs.new known.args.who
+          ≡ record { frame = known.borrow-serve.new; live = known.match-outcome.program-live; waits = known.match-outcome.program-waits
+                   ; joined = known.element-programs.value.joined; status = known.match-outcome.program-status }
+      = ap (λ l. program l known.args.who) known.end-programs
+        ∙ get_or-set_same known.args.programs.old known.args.who _ no_program
+            (at_bound known.args.programs.old known.args.who known.element-programs.is) in
+    ap (λ x. x.live) p
+    ∙ elim known.match-outcome.branch [
+        inl way ↦
+          way.program-live-is ∙ ap (λ x. x.live) (sym (prog-is known.args.programs.old known.args.who known.element-programs.is))
+          ∙ known.requires.sound.1
+      | inr r ↦ elim r [
+          inl way ↦ absurd (grind_qf only (going, way.over-is))
+        | inr r ↦ elim r [
+            inl way ↦ absurd (grind_qf only (going, way.over-is))
+          | inr way ↦ absurd (grind_qf only (going, way.over-is)) ] ] ]
+
+pub programs-step-returns-clause-freed {𝓁} : programs-step-returns-clause-freed-goal {𝓁}
+programs-step-returns-clause-freed known gone v v< =
+    let p : program known.args.programs.new known.args.who
+          ≡ record { frame = known.borrow-serve.new; live = known.match-outcome.program-live; waits = known.match-outcome.program-waits
+                   ; joined = known.element-programs.value.joined; status = known.match-outcome.program-status }
+      = ap (λ l. program l known.args.who) known.end-programs
+        ∙ get_or-set_same known.args.programs.old known.args.who _ no_program
+            (at_bound known.args.programs.old known.args.who known.element-programs.is) in
+    let was : known.element-programs.value.live ≡ true
+      = ap (λ x. x.live) (sym (prog-is known.args.programs.old known.args.who known.element-programs.is)) ∙ known.requires.sound.1 in
+    let dead : known.match-outcome.program-live ≡ false = ap (λ x. x.live) (sym p) ∙ gone in
+    elim known.match-outcome.branch [
+      inl way ↦ absurd (grind_qf only (dead, way.program-live-is, was))
+    | inr r ↦ elim r [
+        inl way ↦ absurd (grind_qf only (dead, way.program-live-is, was))
+      | inr r ↦ elim r [
+          inl way ↦ absurd (grind_qf only (dead, way.program-live-is, was))
+        | inr way ↦
+            ap (λ t. rights (entry t known.args.who v)) (known.end-tables ∙ way.tables-is) ∙ (way.discard.ensures.inside v omega v<).1 ] ] ]
+
+-- ## Nobody waits for ever
+
+-- If a program is live, then some live program doesn't have to wait. So the pipes can't bring all of them to a stop.
+pub awake : (room : List ℕ) (programs : List programs-Program) (pipes : List pipes-Pipe) → Piped room pipes
+    → (w : ℕ) → w < 8 → (program programs w).live ≡ true
+    → ((v : ℕ) → v < 8 → (program programs v).live ≡ true → Blocked programs pipes v) → ⊥
+awake room programs pipes ok w w< live_ all = first w w< live_
+  where
+    -- A full pipe isn't empty.
+    full : (k : ℕ) → k < 8 → (pipe pipes k).end ≡ 65536 → (pipe pipes k).start ≡ (pipe pipes k).end → ⊥
+    full k k< e s = absurd (omega (e, (ok.2 k k<).2 s))
+    -- Whoever reads from a full pipe waits for the next reader, and the last one has none.
+    on : (fuel k : ℕ) → 7 ≤ k + fuel → k < 7 → (pipe pipes k).end ≡ 65536 → (program programs (k + 1)).live ≡ true → ⊥
+    on zero k f k< e l = absurd (omega (f, k<))
+    on (suc fuel) k f k< e l =
+        elim (all (k + 1) (omega k<) l) [
+          inl reads ↦
+            full k (omega k<) e
+              (subst (λ n. (pipe pipes n).start ≡ (pipe pipes n).end) (let one : k + 1 - 1 ≡ k = omega in one) reads.2)
+        | inr writes ↦ on fuel (k + 1) (omega f) writes.0 writes.2 writes.1 ]
+    first : (v : ℕ) → v < 8 → (program programs v).live ≡ true → ⊥
+    first zero v< l =
+        elim (all zero v< l) [
+          inl reads ↦ absurd (omega (reads.0))
+        | inr writes ↦ on 8 zero omega writes.0 writes.2 writes.1 ]
+    first (suc v) v< l =
+        elim (all (suc v) v< l) [
+          inl reads ↦
+            first v (omega v<) (subst (λ n. (program programs n).live ≡ true) (let one : suc v - 1 ≡ v = omega in one) reads.1)
+        | inr writes ↦ on 8 (suc v) omega writes.0 writes.2 writes.1 ]

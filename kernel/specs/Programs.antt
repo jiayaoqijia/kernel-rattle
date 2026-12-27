@@ -1,0 +1,36 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The programs and their turns.
+
+from RattleGenerated.Prelude use List, false, true, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from native.List use get_or, replicate
+from Rattle.kernel.types use machine-Frame, pipes-Pipe, programs-Program
+from Rattle.kernel.specs.Pipes use pipe
+
+abbrev pub no_frame : machine-Frame
+no_frame = record { registers = replicate 16 0; next = 0; flags = 0; cause = 0; code = 0; address = 0 }
+
+abbrev pub no_program : programs-Program
+no_program = record { frame = no_frame; live = false; waits = false; joined = false; status = 0 }
+
+abbrev pub program : List programs-Program → ℕ → programs-Program
+program programs w = get_or programs w no_program
+
+-- Each live program goes on at an address that the processor takes.
+abbrev pub Sound : List programs-Program → Type 0
+Sound programs = (w : ℕ) → w < 8 → (program programs w).live ≡ true → (program programs w).frame.next < 140737488355328
+
+-- `w` is live, and in the circle none between `who` and it is.
+abbrev pub Next : List programs-Program → ℕ → ℕ → Type 0
+Next programs who w =
+    (w < 8) × ((program programs w).live ≡ true)
+    × ((i : ℕ) × (0 < i) × (i ≤ 8) × (w ≡ (who + i) % 8)
+       × ((j : ℕ) → 0 < j → j < i → (program programs ((who + j) % 8)).live ≡ false))
+
+-- Program `w` can have to wait only if it reads from an empty pipe that the live program before it writes to, or
+-- writes to a full pipe that the live program after it reads from.
+abbrev pub Blocked : List programs-Program → List pipes-Pipe → ℕ → Type 0
+Blocked programs pipes w =
+    ((0 < w) × ((program programs (w - 1)).live ≡ true) × ((pipe pipes (w - 1)).start ≡ (pipe pipes (w - 1)).end))
+    ⊎ ((w < 7) × ((program programs (w + 1)).live ≡ true) × ((pipe pipes w).end ≡ 65536))

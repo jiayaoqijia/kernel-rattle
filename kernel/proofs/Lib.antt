@@ -9,6 +9,10 @@ pub mod Files
 pub mod Main
 pub mod Memory
 pub mod Paging
+pub mod Pipes
+pub mod Programs
+pub mod Tables
+pub mod Volume
 
 from Rattle.core.specs.Lemmas.Auto use auto
 from native.List use drop-length, elements, lengths, take-length

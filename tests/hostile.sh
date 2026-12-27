@@ -17,8 +17,8 @@ check() {
         [ -s out ] && { echo "$way: it showed something"; bad=$((bad + 1)); }
     done
 }
-check $fault read_kernel write_kernel write_tables read_alias run_kernel read_upper write_code run_stack below_stack \
-    cli hlt out in in_far cr3 set_cr3 wrmsr lgdt iret far int int14 unmap_own after_unmap
+check $fault read_kernel write_kernel write_tables read_alias read_owners write_owners read_pipes read_queue write_queue disk_port stop_timer run_kernel \
+    read_upper write_code run_stack below_stack cli sti hlt out in in_far cr3 set_cr3 wrmsr lgdt iret far int int14 int32 unmap_own after_unmap
 check $none give_kernel give_tables show_kernel show_wrap show_over give_code open_kernel open_far map_huge map_nothing \
     unmap_kernel unmap_far bad_call read_closed read_far flags no_stack kernel_stack clean registers
 check 132 undefined fault_stack

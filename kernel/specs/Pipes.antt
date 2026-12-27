@@ -1,0 +1,59 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Pipes: what each holds, and what the calls on it do.
+
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], drop, false, length, min, take, true, ℕ, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.List use get_or
+from Rattle.kernel.types use pipes-Pipe
+from Rattle.kernel.specs.Bytes use at
+from Rattle.kernel.specs.Calls use Refused, error
+from Rattle.kernel.specs.Paging use Put, Reaches, Same, byte
+
+abbrev pub pipe : List pipes-Pipe → ℕ → pipes-Pipe
+pipe pipes k = get_or pipes k (record { start = 0; end = 0 })
+
+-- The bytes in pipe `k`, the oldest first.
+abbrev pub held : List ℕ → List pipes-Pipe → ℕ → List ℕ
+held room pipes k = take ((pipe pipes k).end - (pipe pipes k).start) (drop (k * 65536 + (pipe pipes k).start) room)
+
+-- An empty pipe begins at its room's start, so it isn't full.
+abbrev pub Piped : List ℕ → List pipes-Pipe → Type 0
+Piped room pipes =
+    (length room ≡ 524288) × (length pipes ≡ 8)
+    × ((k : ℕ) → k < 8
+       → ((pipe pipes k).start ≤ (pipe pipes k).end) × ((pipe pipes k).end ≤ 65536)
+         × ((pipe pipes k).start ≡ (pipe pipes k).end → (pipe pipes k).end ≡ 0))
+
+-- The oldest bytes leave the pipe. The program waits only if there is none, and one may still come.
+abbrev pub DoesPull :
+    ℕ → ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List pipes-Pipe → List pipes-Pipe → ℕ → Bool → ℕ → ℕ
+    → Option ℕ → Type 0
+DoesPull pages who tables user after_tables after_owners after_user room pipes after_pipes k writer address count result =
+    (Same who tables user after_tables after_user × (after_pipes ≡ pipes)
+     × (((result ≡ None) × (held room pipes k ≡ []) × ((pipe pipes k).start ≡ (pipe pipes k).end) × (writer ≡ true))
+        ⊎ ((result ≡ Some 0) × ((count ≡ 0) ⊎ ((held room pipes k ≡ []) × (writer ≡ false))))
+        ⊎ ((result ≡ Some (error 14))
+           × Refused pages who tables after_owners address (min count (length (held room pipes k))) true)))
+    ⊎ ((n : ℕ) × (result ≡ Some n) × (0 < n) × (n ≡ min count (length (held room pipes k)))
+       × ((s : ℕ) × Reaches who tables address n true s
+          × Put who tables user after_tables after_user s (take n (held room pipes k)))
+       × (held room after_pipes k ≡ drop n (held room pipes k))
+       × ((j : ℕ) → j ≢ k → pipe after_pipes j ≡ pipe pipes j))
+
+-- New bytes go behind the others. The program waits only if the pipe's room is used up, and someone still reads.
+abbrev pub DoesPush :
+    ℕ → ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List pipes-Pipe → List pipes-Pipe → ℕ → Bool → ℕ → ℕ → Option ℕ → Type 0
+DoesPush pages who tables user after_owners room after_room pipes after_pipes k reader address count result =
+    ((after_room ≡ room) × (after_pipes ≡ pipes)
+     × (((result ≡ None) × ((pipe pipes k).end ≡ 65536) × (reader ≡ true))
+        ⊎ ((result ≡ Some 0) × (count ≡ 0))
+        ⊎ ((result ≡ Some (error 32)) × (reader ≡ false))
+        ⊎ ((result ≡ Some (error 14))
+           × Refused pages who tables after_owners address (min count (65536 - (pipe pipes k).end)) false)))
+    ⊎ ((n : ℕ) × (result ≡ Some n) × (0 < n) × (n ≤ count)
+       × ((s : ℕ) × (b : List ℕ) × Reaches who tables address n false s
+          × (length b ≡ n) × ((i : ℕ) → i < n → at b i ≡ byte tables user who (s + i))
+          × (held after_room after_pipes k ≡ held room pipes k ++ b))
+       × ((j : ℕ) → j < 8 → j ≢ k → (pipe after_pipes j ≡ pipe pipes j) × (held after_room after_pipes j ≡ held room pipes j)))

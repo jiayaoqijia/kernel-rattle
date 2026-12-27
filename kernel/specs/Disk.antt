@@ -1,0 +1,37 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The disk: how it reads a request, and what the kernel says of the files on it.
+
+from RattleGenerated.Prelude use Bool, List, Ok, [], cond, false, length, take, true, ℕ, ◌∷◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+from Rattle.fatfs.specs use Entry, Geometry, open_file, read_file
+from Rattle.kernel.specs.Bytes use at
+from Rattle.kernel.specs.Files use file, name_of
+from Rattle.kernel.types use files-Files
+
+-- Three parts, each an address and then its length, with 1 << 32 if another part follows, 2 << 32 if the disk writes
+-- to it, and the number of the next part from bit 48 on. The first part is the head, at 0x52b0030: what to do, and the
+-- first sector. The second is the buffer at 0x52c0000, and the third a byte for the answer, at 0x52b0040.
+abbrev pub Request : List ℕ → ℕ → ℕ → Bool → Type 0
+Request r sector count write =
+    (length r ≡ 8)
+    × (at r 0 ≡ 86704176) × (at r 1 ≡ 16 + 4294967296 + 281474976710656)
+    × (at r 2 ≡ 86769664) × (at r 3 ≡ count + (1 + cond write 0 2) * 4294967296 + 2 * 281474976710656)
+    × (at r 4 ≡ 86704192) × (at r 5 ≡ 1 + 2 * 4294967296)
+    × (at r 6 ≡ cond write 1 0) × (at r 7 ≡ sector)
+
+-- On a volume with the bytes `bs`, the file at `path` has these contents: the definition of reading gives each of them.
+abbrev pub Holds : List ℕ → Geometry → List ℕ → List ℕ → Type 0
+Holds bs g path contents =
+    (e : Entry) × (open_file bs g 0 path ≡ Ok e) × (e.size ≡ length contents)
+    × ((i : ℕ) → i < length contents
+       → (pos n : ℕ) × (b : List ℕ) × (read_file bs g e.first e.size pos n ≡ Ok b) × (pos ≤ i) × (i < pos + length b)
+         × (at b (i - pos) ≡ at contents i))
+
+-- The name begins with `/disk/`.
+abbrev pub Named : List ℕ → Type 0
+Named name = take 6 name ≡ [ 47, 100, 105, 115, 107, 47 ]
+
+-- File `i` belongs on the disk.
+abbrev pub OnDisk : files-Files → ℕ → Type 0
+OnDisk files i = ((file files i).stored ≡ true) × Named (name_of files i)

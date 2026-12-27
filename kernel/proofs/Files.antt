@@ -184,7 +184,7 @@ pub place-kept : (archive room : ℕ) (f : files-Files) (i : ℕ) (new : files-F
     → ((j : ℕ) → j < count → j ≢ i → j < f.count)
     → f.rooms ≤ rooms → rooms ≤ 8
     → length new.name ≡ 100 → new.name_length ≤ 100 → Fits archive room f i new rooms
-    → ((d : ℕ) → d < 32 → (opened f d).used ≡ true
+    → ((d : ℕ) → d < 256 → (opened f d).used ≡ true
        → ((opened f d).file ≢ i)
          ⊎ (((opened f d).offset ≤ new.length) × ((opened f d).write ≡ true → new.stored ≡ true)))
     → Kept archive room (placed f i new count rooms)
@@ -287,7 +287,7 @@ files-create-returns-clause-kept known =
           = known.end-files ∙ rw (way.files-count-is, way.files-rooms-is, way.files-files-is) refl in
         let long : length way.element-files-files.value.name ≡ 100 = sym (ap (λ g. length g.name) v) ∙ k.4 i i< in
         let short : way.element-files-files.value.name_length ≤ 100 = rw (sym v) (k.5 i i<) in
-        let free : (d : ℕ) → d < 32 → (opened f d).used ≡ true
+        let free : (d : ℕ) → d < 256 → (opened f d).used ≡ true
             → ((opened f d).file ≢ i)
               ⊎ (((opened f d).offset ≤ 0) × ((opened f d).write ≡ true → way.if-not-stored.file-stored ≡ true))
           = λ d d< used. inl (way.busy.ensures.value way.if-busy.is d d< used) in
@@ -364,7 +364,7 @@ files-create-returns-clause-made known n is =
 abbrev Read : List ℕ → ℕ → files-Files → Type 0
 Read archive room f =
     Kept (length archive) room f × (f.rooms ≡ 0) × ((i : ℕ) → i < f.count → InArchive archive (file f i))
-    × ((d : ℕ) → d < 32 → (opened f d).used ≡ false)
+    × ((d : ℕ) → d < 256 → (opened f d).used ≡ false)
 
 read-one : (archive : List ℕ) (room : ℕ) (f : files-Files) (new : files-File) → Read archive room f
     → f.count < 32 → InArchive archive new → new.at + new.length ≤ length archive → length new.name ≡ 100
@@ -541,7 +541,7 @@ apart-rooms archive room f k i j i< j< ne si sj =
 abbrev pub seated : files-Files → ℕ → files-Open → files-Files
 seated f d new = record f { slots = set f.slots d new }
 
-pub seat-kept : (archive room : ℕ) (f : files-Files) (d : ℕ) (new : files-Open) → Kept archive room f → d < 32
+pub seat-kept : (archive room : ℕ) (f : files-Files) (d : ℕ) (new : files-Open) → Kept archive room f → d < 256
     → (new.used ≡ true
        → (new.file < f.count) × (new.offset ≤ (file f new.file).length)
          × (new.write ≡ true → (file f new.file).stored ≡ true))
