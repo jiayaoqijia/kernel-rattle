@@ -1,0 +1,49 @@
+// Copyright 2026 The kernel-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Copies between the memories.
+
+ghost { from native.List use replicate };
+
+/// Puts `bytes` at `at`.
+#[total]
+pub fn put(to: &mut [u8], at: usize, bytes: &[u8])
+    requires { at + length bytes.now ≤ length to.old }
+    ensures { to.new ≡ specs.patch to.old at bytes.now }
+{
+    to[at..at + bytes.len()].copy_from_slice(bytes);
+}
+
+/// Puts `count` zeros at `at`.
+#[total]
+pub fn clear(to: &mut [u8], at: usize, count: usize)
+    requires { at + count ≤ length to.old }
+    ensures { to.new ≡ specs.patch to.old at (replicate count 0) }
+{
+    to[at..at + count].fill(0);
+}
+
+/// Puts a number at `at`, lowest byte first.
+#[total]
+pub fn put_word(to: &mut [u8], at: usize, value: u64)
+    requires { at + 8 ≤ length to.old }
+    ensures { to.new ≡ specs.patch to.old at (specs.word value) }
+{
+    let bytes = value.to_le_bytes();
+    put(to, at, &bytes);
+}
+
+/// The number of `size` bytes at `at`, lowest byte first.
+#[total]
+pub fn number(from: &[u8], at: usize, size: usize) -> u64
+    requires { (at + size ≤ length from.now) × (size ≤ 8) }
+    ensures { (result ≡ specs.number from.now at size) × (result < 256 ^ size) }
+{
+    let mut value = 0;
+    let mut i = size;
+    while i > 0 {
+        i -= 1;
+        value = value * 256 + from[at + i] as u64;
+    }
+    value
+}

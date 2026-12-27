@@ -1,0 +1,100 @@
+// Copyright 2026 The kernel-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! What the kernel tells the host: why a program died, and the files that it made.
+
+use crate::files::Files;
+use crate::machine::{machine_console, machine_output, Frame};
+use crate::memory::put;
+
+/// Shows a number in base 16.
+#[total]
+fn hexadecimal(value: u64) {
+    let mut text = [48; 18];
+    text[1] = 120;
+    let mut rest = value;
+    let mut i = 18;
+    while i > 2 {
+        i -= 1;
+        let digit = (rest % 16) as u8;
+        text[i] = if digit < 10 { 48 + digit } else { 87 + digit };
+        rest /= 16;
+    }
+    machine_console(&text, true);
+}
+
+/// Says which exception ended the program. Gives the status that a shell shows for Linux's signal.
+#[total]
+pub fn exception(frame: &Frame) -> u64
+    ensures { result < 256 }
+{
+    machine_console(b"kernel: the program caused exception ", true);
+    hexadecimal(frame.cause);
+    machine_console(b" at ", true);
+    hexadecimal(frame.next);
+    if frame.cause == 14 {
+        machine_console(b", using address ", true);
+        hexadecimal(frame.address);
+    }
+    machine_console(b"\n", true);
+    match frame.cause {
+        0 | 16 | 19 => 136,
+        3 => 133,
+        6 => 132,
+        _ => 139,
+    }
+}
+
+/// Puts `digits` octal digits of a number in a header.
+#[total]
+fn octal(header: &mut [u8; 512], at: usize, digits: usize, value: usize)
+    requires { at + digits ≤ 512 }
+{
+    let mut rest = value;
+    let mut i = digits;
+    while i > 0 {
+        i -= 1;
+        header[at + i] = 48 + (rest % 8) as u8;
+        rest /= 8;
+    }
+}
+
+/// Gives the host each file that the program made, as a tar archive.
+pub fn files(files: &Files, store: &[u8])
+    requires {
+        (files.now.count ≤ 32) × (length files.now.files ≡ 32) × (length store.now ≤ 4294967296)
+        × ((i : ℕ) → i < files.now.count → (specs.file files.now i).stored ≡ true
+           → (specs.file files.now i).at + (specs.file files.now i).length ≤ length store.now)
+    }
+{
+    let mut i = 0;
+    while i < files.count {
+        let file = files.files[i];
+        if file.stored {
+            let mut header = [0; 512];
+            put(&mut header, 0, &file.name);
+            octal(&mut header, 100, 7, 420);
+            octal(&mut header, 108, 7, 0);
+            octal(&mut header, 116, 7, 0);
+            octal(&mut header, 124, 11, file.length);
+            octal(&mut header, 136, 11, 0);
+            put(&mut header, 148, b"        0");
+            put(&mut header, 257, b"ustar\x0000");
+            let mut sum = 0;
+            let mut j = 0;
+            while j < 512 {
+                sum += header[j] as usize;
+                j += 1;
+            }
+            octal(&mut header, 148, 6, sum);
+            header[154] = 0;
+            machine_output(&header);
+            machine_output(&store[file.at..file.at + file.length]);
+            let rest = (512 - file.length % 512) % 512;
+            machine_output(&[0; 512][..rest]);
+        }
+        i += 1;
+    }
+    machine_output(&[0; 512]);
+    machine_output(&[0; 512]);
+}

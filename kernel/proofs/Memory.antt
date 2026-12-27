@@ -1,0 +1,113 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod Memory ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc
+from RattleGenerated.Prelude use List, Some, [], drop, inl, inr, length, min, refl, take, ℕ, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from native.List use get_elem?, get_elem?-eq-get_or, lengths, replicate
+from std.List use append_assoc
+from std.Path use ap, sym, ◌∙◌
+from Rattle.core.specs.Traits.Clone use AreClones, Equal, or_itself
+from native.Nat use pow-le-pow_right
+from native.List use drop-drop, drop-take, length-append, length-replicate, length-take, take-take, take-append-drop, take_left, get_or-append, get_or-append_right, get_or-take, get_or-drop, length-drop, length-take_of_le
+from Rattle.kernel.specs use at, number, patch
+from Rattle.kernel.crate.needs use memory-clear-returns-goal, memory-number-loop-i-preserved-goal, memory-put-returns-goal
+
+pub at-is : (l : List ℕ) (i : ℕ) {v : ℕ} → get_elem? l i ≡ Some v → at l i ≡ v
+at-is l i {v} is = grind (get_elem?-eq-get_or l 0 {n = i}, at_bound l i is, is)
+
+pub clones : (l m : List ℕ) → AreClones (or_itself Equal) l m → m ≡ l
+clones [] [] _ = refl
+clones [] (_ ∷ _) never = absurd never
+clones (_ ∷ _) [] never = absurd never
+clones (a ∷ l) (b ∷ m) h = grind_qf (h.0, clones l m h.1)
+
+-- ## A patch, element by element
+
+pub patch-length : (l : List ℕ) (i : ℕ) (s : List ℕ) → i + length s ≤ length l → length (patch l i s) ≡ length l
+patch-length l i s h = grind (lengths, h)
+
+pub patch-inside : (l : List ℕ) (i : ℕ) (s : List ℕ) → i ≤ length l → (j : ℕ) → j < length s
+    → at (patch l i s) (i + j) ≡ at s j
+patch-inside l i s h j j< =
+    let front : length (take i l) ≡ i = length-take_of_le i l h in
+    get_or-append_right (take i l) (s ++ drop (i + length s) l) 0 (i + j) (omega front)
+    ∙ ap (λ k. at (s ++ drop (i + length s) l) k) (omega front)
+    ∙ get_or-append s (drop (i + length s) l) 0 j j<
+
+pub patch-before : (l : List ℕ) (i : ℕ) (s : List ℕ) → i ≤ length l → (j : ℕ) → j < i
+    → at (patch l i s) j ≡ at l j
+patch-before l i s h j j< =
+    let front : length (take i l) ≡ i = length-take_of_le i l h in
+    get_or-append (take i l) (s ++ drop (i + length s) l) 0 j (omega (front, j<)) ∙ get_or-take i l j 0 j<
+
+pub patch-after : (l : List ℕ) (i : ℕ) (s : List ℕ) → i ≤ length l → (j : ℕ) → i + length s ≤ j
+    → at (patch l i s) j ≡ at l j
+patch-after l i s h j after =
+    let front : length (take i l) ≡ i = length-take_of_le i l h in
+    get_or-append_right (take i l) (s ++ drop (i + length s) l) 0 j (omega (front, after))
+    ∙ get_or-append_right s (drop (i + length s) l) 0 (j - length (take i l)) (omega (front, after))
+    ∙ get_or-drop (i + length s) l (j - length (take i l) - length s) 0
+    ∙ ap (λ k. at l k) (omega (front, after))
+
+pub patch-outside : (l : List ℕ) (i : ℕ) (s : List ℕ) → i ≤ length l → (j : ℕ)
+    → (j < i) ⊎ (i + length s ≤ j) → at (patch l i s) j ≡ at l j
+patch-outside l i s h j (inl before) = patch-before l i s h j before
+patch-outside l i s h j (inr after) = patch-after l i s h j after
+
+-- `n` bytes from `o` on, of the `len` bytes that lie at `i`.
+pub inside-of : (l : List ℕ) (i len o n : ℕ) → o + n ≤ len
+    → drop (i + o) (take (i + o + n) l) ≡ take n (drop o (take len (drop i l)))
+inside-of l i len o n h =
+    let one : i + o + n - (i + o) ≡ n = omega in
+    let two : min n (len - o) ≡ n = grind (h) in
+    drop-take (i + o) (i + o + n) l
+    ∙ ap (λ k. take k (drop (i + o) l)) one
+    ∙ sym (ap (λ x. take n x) (drop-take o len (drop i l) ∙ ap (take (len - o)) (drop-drop o i l))
+           ∙ take-take n (len - o) (drop (i + o) l) ∙ ap (λ k. take k (drop (i + o) l)) two)
+
+-- ## The copies
+
+pub memory-put-returns {𝓁} : memory-put-returns-goal {𝓁}
+memory-put-returns known =
+    let lent : _ = known.index.ensures.value in
+    let front : take known.args.at (take (known.args.at + known.len.result) known.args.to.old) ≡ take known.args.at known.args.to.old
+      = take-take known.args.at (known.args.at + known.len.result) known.args.to.old ∙ ap (λ k. take k known.args.to.old) grind in
+    known.end-to ∙ lent.1
+    ∙ rw (front, known.copy_from_slice.ensures.value, known.len.ensures.value)
+        (append_assoc (take known.args.at known.args.to.old) known.args.bytes.now
+          (drop (known.args.at + length known.args.bytes.now) known.args.to.old))
+
+pub memory-clear-returns {𝓁} : memory-clear-returns-goal {𝓁}
+memory-clear-returns known =
+    let lent : _ = known.index.ensures.value in
+    let front : take known.args.at (take (known.args.at + known.args.count) known.args.to.old) ≡ take known.args.at known.args.to.old
+      = take-take known.args.at (known.args.at + known.args.count) known.args.to.old ∙ ap (λ k. take k known.args.to.old) grind in
+    let size : length known.index.result.old ≡ known.args.count
+      = ap length lent.0 ∙ grind (lengths, known.requires) in
+    let filled : known.index.result.new ≡ replicate known.args.count 0
+      = clones _ _ known.fill.ensures.value ∙ ap (λ k. replicate k 0) size in
+    known.end-to ∙ lent.1
+    ∙ rw (front, filled, length-replicate {A = ℕ} known.args.count 0)
+        (append_assoc (take known.args.at known.args.to.old) (replicate known.args.count 0)
+          (drop (known.args.at + known.args.count) known.args.to.old))
+
+-- ## Numbers
+
+pub number-step : (l : List ℕ) (i k : ℕ) → number l i (suc k) ≡ at l i + 256 * number l (suc i) k
+number-step l i k = refl
+
+pub memory-number-loop-i-preserved {𝓁} : memory-number-loop-i-preserved-goal {𝓁}
+memory-number-loop-i-preserved known =
+    let old : _ = known.loop-i.invariant in
+    let k : known.args.size - known.i.result ≡ suc (known.args.size - known.loop-i.i)
+      = omega (known.i.is, known.loop-i-test.is, old.0) in
+    let next : suc (known.args.at + known.i.result) ≡ known.args.at + known.loop-i.i = omega (known.i.is, known.loop-i-test.is) in
+    let byte : at known.args.from.now (known.args.at + known.i.result) ≡ known.element-from.value
+      = at-is known.args.from.now (known.args.at + known.i.result) known.element-from.is in
+    ( omega (known.i.is, old.0)
+    , rw (k, next, byte) (known.value.is ∙ omega (old.1))
+    , rw k (omega (known.value.is, old.2, known.ranges-from.value)) )

@@ -1,0 +1,20 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+# These options also reach the kernel's own link: no libc, no start files, and our addresses.
+cc_library(
+    name = "stub",
+    srcs = ["stub.S"],
+    additional_linker_inputs = ["kernel.ld"],
+    alwayslink = True,
+    linkopts = [
+        "-no-pie",
+        "-nostdlib",
+        "-nostartfiles",
+        "-fuse-ld=bfd",
+        "-Wl,-T,$(location kernel.ld)",
+        "-Wl,--build-id=none",
+        "-Wl,--no-dynamic-linker",
+        "-Wl,--strip-debug",
+    ],
+    visibility = ["//visibility:public"],
+)

@@ -1,0 +1,16 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Calls
+pub mod Files
+pub mod Main
+pub mod Memory
+pub mod Paging
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from native.List use drop-length, elements, lengths, take-length
+
+pub ruleset default_tactic = (auto, elements, lengths)

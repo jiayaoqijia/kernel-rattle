@@ -1,0 +1,18 @@
+#!/bin/bash
+# Copyright 2026 The kernel-rattle Authors
+# SPDX-License-Identifier: GPL-3.0-only
+
+# exec.sh PROGRAM [ARGUMENT..]: runs a program on the kernel as if it ran here. Each argument that names a file is put in
+# the archive, under that name. The files that the program makes are written here afterwards.
+# A standard input that isn't a terminal goes along whole.
+# KERNEL names the kernel, and MEMORY the machine's size.
+set -u
+here=$(cd "$(dirname "$0")" && pwd); kernel=${KERNEL:-$here/bazel-bin/kernel/kernel}
+box=$(mktemp -d); trap 'rm -rf "$box"' EXIT
+names=("$1"); for a in "${@:2}"; do [ -f "$a" ] && names+=("$a"); done
+input=()
+if [ ! -t 0 ] && [ "$(readlink /proc/self/fd/0)" != /dev/null ]; then cat > "$box/<stdin>"; input=(-C "$box" "<stdin>"); fi
+tar -chf "$box/in.tar" -P --format=ustar "${names[@]}" "${input[@]}" || exit 126
+"$here/run.sh" "$kernel" "$box/in.tar" "$box/out.tar" "$@"; status=$?
+tar -xf "$box/out.tar" -P --no-same-owner --touch 2>/dev/null
+exit $status

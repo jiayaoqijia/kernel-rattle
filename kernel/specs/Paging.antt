@@ -1,0 +1,84 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Page tables, first as the processor reads them, and then as this kernel lays them out.
+
+from RattleGenerated.Prelude use
+    Bool, List, cond, eqb, false, length, leb, ltb, not, true, ℕ, ◌&&◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌||◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.kernel.specs.Bytes use at
+
+-- ## What the processor reads
+
+-- An entry that leads to table `t`, which lies `t` pages after the first at 0x4000000. The flags 0x67 are
+-- present, writable, for the program, accessed and dirty. The last two are set from the start, so that the
+-- processor never writes to a table.
+abbrev pub link : ℕ → ℕ
+link t = 67108967 + t * 4096
+
+-- An entry that opens page `p` of the program's memory, which begins at 0x4400000. Its flags are 0x65, with
+-- 2 to allow writing and bit 63 to forbid running.
+abbrev pub leaf : ℕ → Bool → Bool → ℕ
+leaf p write run = 71303168 + p * 4096 + 101 + cond write 2 0 + cond run 0 9223372036854775808
+
+-- A table of the last level: each entry is absent, or opens one of the program's `pages` pages.
+abbrev pub Leaves : ℕ → List ℕ → ℕ → Type 0
+Leaves pages tables t =
+    (i : ℕ) → i < 512
+    → (at tables (t * 512 + i) ≡ 0)
+      ⊎ ((p : ℕ) × (p < pages) × (write : Bool) × (run : Bool) × (at tables (t * 512 + i) ≡ leaf p write run))
+
+-- A table above that: each entry is absent, or leads to a table of the next level.
+abbrev pub Links : (ℕ → Type 0) → List ℕ → ℕ → Type 0
+Links Next tables t =
+    (i : ℕ) → i < 512
+    → (at tables (t * 512 + i) ≡ 0)
+      ⊎ ((n : ℕ) × (n * 512 + 512 ≤ length tables) × (at tables (t * 512 + i) ≡ link n) × Next n)
+
+-- The root is table 0. Its first entry is the kernel's own memory, which the program can't use: 0x201063 lacks
+-- the flag for that. Each other one leads through two levels of tables to the last.
+abbrev pub Confined : ℕ → List ℕ → Type 0
+Confined pages tables =
+    (at tables 0 ≡ 2101347)
+    × ((i : ℕ) → 0 < i → i < 512
+       → (at tables i ≡ 0)
+         ⊎ ((n : ℕ) × (n * 512 + 512 ≤ length tables) × (at tables i ≡ link n)
+            × Links (Links (Leaves pages tables) tables) tables n))
+
+-- Some entry lets the program write to page `p`.
+abbrev pub MayWrite : List ℕ → ℕ → Type 0
+MayWrite tables p = (i : ℕ) × (run : Bool) × (at tables i ≡ leaf p true run)
+
+-- ## How this kernel lays them out
+
+-- The word that decides about page `p`.
+abbrev pub entry : List ℕ → ℕ → ℕ
+entry tables p = at tables (1536 + p)
+
+-- Table 0 leads to table 1, that to table 2, and that to tables 3 to 514.
+abbrev pub first_word : ℕ → ℕ
+first_word i =
+    cond (eqb i 0) 2101347
+        (cond (eqb i 1) (link 1)
+            (cond (eqb i 512) (link 2)
+                (cond (leb 1024 i && ltb i 1536) (link (i - 1021)) 0)))
+
+abbrev pub Laid : ℕ → List ℕ → Type 0
+Laid pages tables =
+    (length tables ≡ 263680)
+    × ((i : ℕ) → i < 1536 → at tables i ≡ first_word i)
+    × ((p : ℕ) → p < 262144
+       → (entry tables p ≡ 0) ⊎ ((p < pages) × (write : Bool) × (run : Bool) × (entry tables p ≡ leaf p write run)))
+
+-- `count` pages from `f` on are closed.
+abbrev pub Free : ℕ → List ℕ → ℕ → ℕ → Type 0
+Free pages tables f count = (f + count ≤ pages) × ((p : ℕ) → f ≤ p → p < f + count → entry tables p ≡ 0)
+
+-- Whether an entry lets the program read its page, or write to it.
+abbrev pub allows : Bool → ℕ → Bool
+allows write e = not (eqb e 0) && (not write || eqb (e / 2 % 2) 1)
+
+-- The program may use the `n` bytes at `address`, and they begin at byte `s` of its memory.
+abbrev pub Reaches : ℕ → List ℕ → ℕ → ℕ → Bool → ℕ → Type 0
+Reaches pages tables address n write s =
+    (address ≡ 549755813888 + s) × (s + n ≤ pages * 4096)
+    × ((p : ℕ) → s / 4096 ≤ p → p * 4096 < s + n → allows write (entry tables p) ≡ true)

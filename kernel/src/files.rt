@@ -1,0 +1,232 @@
+// Copyright 2026 The kernel-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Files: the ones in the archive, which nobody can change, and the ones that the program makes.
+//!
+//! The store has eight rooms of the same size, and each file that the program makes gets one.
+
+use crate::memory::put;
+
+ghost { from native.List use drop, take };
+
+/// How many files there can be, and how many can be open.
+const MOST: usize = 32;
+/// The longest name.
+const NAME: usize = 100;
+
+#[derive(Clone, Copy)]
+pub struct File {
+    /// Whether it lies in the store, and not in the archive.
+    pub stored: bool,
+    pub at: usize,
+    pub length: usize,
+    pub name: [u8; 100],
+    pub name_length: usize,
+}
+
+#[derive(Clone, Copy)]
+pub struct Open {
+    pub used: bool,
+    pub read: bool,
+    pub write: bool,
+    pub file: usize,
+    pub offset: usize,
+}
+
+pub struct Files {
+    pub count: usize,
+    /// How many rooms of the store are taken.
+    pub rooms: usize,
+    pub files: [File; 32],
+    pub slots: [Open; 32],
+}
+
+/// No files.
+#[total]
+pub fn none(archive: usize, room: usize) -> Files
+    requires { (0 < room) × (room ≤ 536870912) }
+    ensures {
+        specs.Kept archive room result × (result.count ≡ 0) × (result.rooms ≡ 0)
+        × ((d : ℕ) → d < 32 → (specs.opened result d).used ≡ false)
+    }
+{
+    let file = File { stored: false, at: 0, length: 0, name: [0; 100], name_length: 0 };
+    let open = Open { used: false, read: false, write: false, file: 0, offset: 0 };
+    Files { count: 0, rooms: 0, files: [file; 32], slots: [open; 32] }
+}
+
+/// Whether two names are the same.
+#[total]
+fn same(a: &[u8], b: &[u8]) -> bool
+    ensures { (result ≡ true) ↔ (a.now ≡ b.now) }
+{
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// The first file of this name.
+#[total]
+pub fn find(files: &Files, archive: usize, room: usize, name: &[u8]) -> Option<usize>
+    requires { specs.Kept archive room files.now }
+    ensures hit { (i : ℕ) → result ≡ Some i → (i < files.now.count) × (specs.name_of files.now i ≡ name.now) }
+    ensures miss { result ≡ None → (i : ℕ) → i < files.now.count → specs.name_of files.now i ≢ name.now }
+{
+    let mut i = 0;
+    while i < files.count {
+        let file = &files.files[i];
+        if same(&file.name[..file.name_length], name) {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The octal number that a field of a tar header begins with.
+#[total]
+fn octal(field: &[u8]) -> usize
+    requires { length field.now ≤ 12 }
+    ensures { result ≡ specs.octal 0 field.now }
+{
+    let mut value = 0;
+    let mut i = 0;
+    while i < field.len() {
+        let digit = field[i];
+        if digit < 48 || 55 < digit {
+            return value;
+        }
+        value = value * 8 + (digit - 48) as usize;
+        i += 1;
+    }
+    value
+}
+
+/// How many bytes come before the first zero.
+#[total]
+fn text(field: &[u8]) -> usize
+    ensures { result ≡ specs.text field.now }
+{
+    let mut i = 0;
+    while i < field.len() {
+        if field[i] == 0 {
+            return i;
+        }
+        i += 1;
+    }
+    i
+}
+
+/// The first 32 files of a tar archive.
+#[total]
+pub fn scan(archive: &[u8], room: usize) -> Files
+    requires { (length archive.now ≤ 4294967296) × (0 < room) × (room ≤ 536870912) }
+    ensures { specs.Kept (length archive.now) room result × (result.rooms ≡ 0) }
+    ensures from { (i : ℕ) → i < result.count → specs.InArchive archive.now (specs.file result i) }
+{
+    let mut files = none(archive.len(), room);
+    let mut at = 0;
+    while files.count < MOST && archive.len() - at >= 512 {
+        if archive[at] == 0 {
+            return files;
+        }
+        let length = octal(&archive[at + 124..at + 136]);
+        let rest = archive.len() - at - 512;
+        if rest < length {
+            return files;
+        }
+        if archive[at + 156] == 48 || archive[at + 156] == 0 {
+            let mut name = [0; 100];
+            put(&mut name, 0, &archive[at..at + 100]);
+            let name_length = text(&name);
+            files.files[files.count] = File { stored: false, at: at + 512, length, name, name_length };
+            files.count += 1;
+        }
+        let blocks = (length + 511) / 512 * 512;
+        if rest < blocks {
+            return files;
+        }
+        at += 512 + blocks;
+    }
+    files
+}
+
+/// Makes the file `<stdin>` the standard input, if there is one.
+#[total]
+pub fn take_input(files: &mut Files, archive: usize, room: usize)
+    requires { specs.Kept archive room files.old }
+    ensures kept { specs.Kept archive room files.new }
+    ensures others { ((files.new.files ≡ files.old.files) × (files.new.count ≡ files.old.count)) }
+{
+    if let Some(file) = find(files, archive, room, b"<stdin>") {
+        files.slots[0] = Open { used: true, read: true, write: false, file, offset: 0 };
+    }
+}
+
+/// Whether some descriptor has file `i` open.
+#[total]
+fn busy(files: &Files, i: usize) -> bool
+    requires { length files.now.slots ≡ 32 }
+    ensures { result ≡ false → (d : ℕ) → d < 32 → (specs.opened files.now d).used ≡ true → (specs.opened files.now d).file ≢ i }
+{
+    let mut d = 0;
+    while d < MOST {
+        if files.slots[d].used && files.slots[d].file == i {
+            return true;
+        }
+        d += 1;
+    }
+    false
+}
+
+/// Makes `name` an empty file in the store. An error is one of Linux's numbers, and then nothing changes.
+#[total]
+pub fn create(files: &mut Files, archive: usize, room: usize, name: &[u8]) -> Result<usize, u64>
+    requires { specs.Kept archive room files.old }
+    ensures kept { specs.Kept archive room files.new }
+    ensures made { (i : ℕ) → result ≡ Ok i → specs.Created files.old files.new name.now i }
+    ensures failed { (e : ℕ) → result ≡ Err e → (files.new ≡ files.old) × (0 < e) × (e < 4096) }
+{
+    if NAME < name.len() {
+        return Err(36);
+    }
+    match find(files, archive, room, name) {
+        Some(i) => {
+            if busy(files, i) {
+                return Err(16);
+            }
+            let mut file = files.files[i];
+            if !file.stored {
+                if files.rooms == 8 {
+                    return Err(28);
+                }
+                file.stored = true;
+                file.at = files.rooms * room;
+                files.rooms += 1;
+            }
+            file.length = 0;
+            files.files[i] = file;
+            Ok(i)
+        }
+        None => {
+            if files.count == MOST || files.rooms == 8 {
+                return Err(28);
+            }
+            let mut copy = [0; 100];
+            put(&mut copy, 0, name);
+            let i = files.count;
+            files.files[i] = File { stored: true, at: files.rooms * room, length: 0, name: copy, name_length: name.len() };
+            files.rooms += 1;
+            files.count += 1;
+            Ok(i)
+        }
+    }
+}

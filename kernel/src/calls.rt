@@ -1,0 +1,442 @@
+// Copyright 2026 The kernel-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The system calls. Each has the number, the arguments and the answers that it has on Linux.
+//!
+//! An error is a number below 4096, and the program gets it negated.
+
+use crate::files::{create, find, Files, Open};
+use crate::machine::{machine_clock, machine_console, Frame};
+use crate::memory::{clear, put, put_word};
+use crate::paging::{self, reach, BASE};
+
+ghost { from native.List use drop, replicate, set, take };
+
+const NO_FILE: u64 = 2;
+const BAD_DESCRIPTOR: u64 = 9;
+const NO_MEMORY: u64 = 12;
+const BAD_ADDRESS: u64 = 14;
+const INVALID: u64 = 22;
+const TOO_MANY_OPEN: u64 = 24;
+const NO_ROOM: u64 = 28;
+const READ_ONLY: u64 = 30;
+const TOO_LONG: u64 = 36;
+const NO_CALL: u64 = 38;
+
+/// How the program sees an error.
+#[total]
+fn error(number: u64) -> u64
+    requires { (0 < number) × (number < 4096) }
+    ensures { result ≡ specs.error number }
+{
+    18446744073709551615 - number + 1
+}
+
+#[total]
+fn least(a: u64, b: usize) -> usize
+    ensures { result ≡ min a b }
+{
+    if a < b as u64 { a as usize } else { b }
+}
+
+/// read(d, address, count)
+#[total]
+fn read(tables: &[u64], pages: usize, user: &mut [u8], store: &[u8], archive: &[u8], room: usize, files: &mut Files,
+    d: u64, address: u64, count: u64) -> u64
+    requires { specs.Ready pages tables.now user.old store.now archive.now room files.old }
+    ensures kept { specs.Kept (length archive.now) room files.new }
+    ensures does {
+        specs.DoesRead pages tables.now user.old user.new archive.now store.now files.old files.new
+            d address count result
+    }
+{
+    if d >= 32 {
+        return error(BAD_DESCRIPTOR);
+    }
+    let open = files.slots[d as usize];
+    // Without a file for the standard input, there is nothing in it.
+    if d == 0 && !open.used {
+        return 0;
+    }
+    if !open.used || !open.read {
+        return error(BAD_DESCRIPTOR);
+    }
+    let file = files.files[open.file];
+    let n = least(count, file.length - open.offset);
+    if n == 0 {
+        return 0;
+    }
+    match reach(tables, pages, address, n, true) {
+        None => error(BAD_ADDRESS),
+        Some(s) => {
+            let from = file.at + open.offset;
+            let bytes = if file.stored { &store[from..from + n] } else { &archive[from..from + n] };
+            put(user, s, bytes);
+            files.slots[d as usize].offset = open.offset + n;
+            n as u64
+        }
+    }
+}
+
+/// write(d, address, count)
+#[total]
+fn write(tables: &[u64], pages: usize, user: &[u8], store: &mut [u8], archive: &[u8], room: usize, files: &mut Files,
+    d: u64, address: u64, count: u64) -> u64
+    requires { specs.Ready pages tables.now user.now store.old archive.now room files.old }
+    ensures kept { specs.Kept (length archive.now) room files.new }
+    ensures does {
+        specs.DoesWrite pages tables.now user.now archive.now store.old store.new files.old files.new room d address count result
+    }
+{
+    if d == 1 || d == 2 {
+        let n = least(count, pages * 4096);
+        if n == 0 {
+            return 0;
+        }
+        return match reach(tables, pages, address, n, false) {
+            None => error(BAD_ADDRESS),
+            Some(s) => {
+                machine_console(&user[s..s + n], d == 2);
+                n as u64
+            }
+        };
+    }
+    if d >= 32 {
+        return error(BAD_DESCRIPTOR);
+    }
+    let open = files.slots[d as usize];
+    if !open.used || !open.write {
+        return error(BAD_DESCRIPTOR);
+    }
+    let mut file = files.files[open.file];
+    if count == 0 {
+        return 0;
+    }
+    let n = least(count, room - open.offset);
+    if n == 0 {
+        return error(NO_ROOM);
+    }
+    match reach(tables, pages, address, n, false) {
+        None => error(BAD_ADDRESS),
+        Some(s) => {
+            put(store, file.at + open.offset, &user[s..s + n]);
+            let end = open.offset + n;
+            if file.length < end {
+                file.length = end;
+            }
+            files.files[open.file] = file;
+            files.slots[d as usize].offset = end;
+            n as u64
+        }
+    }
+}
+
+/// The text at `address`, up to its zero, in `name`. Gives its length.
+#[total]
+fn text_at(tables: &[u64], pages: usize, user: &[u8], address: u64, name: &mut [u8; 100]) -> Result<usize, u64>
+    requires { specs.Laid pages tables.now × (pages ≤ 262144) × (length user.now ≡ pages * 4096) × (address < 140737488355328) }
+    ensures hit {
+        (n : ℕ) → result ≡ Ok n
+        → (n ≤ 100)
+          × ((i : ℕ) → i < n
+             → (s : ℕ) × specs.Reaches pages tables.now (address + i) 1 false s × (specs.at name.new i ≡ specs.at user.now s))
+          × ((s : ℕ) × specs.Reaches pages tables.now (address + n) 1 false s × (specs.at user.now s ≡ 0))
+    }
+    ensures failed { (e : ℕ) → result ≡ Err e → (0 < e) × (e < 4096) }
+{
+    let mut i = 0;
+    loop {
+        match reach(tables, pages, address + i as u64, 1, false) {
+            None => return Err(BAD_ADDRESS),
+            Some(s) => {
+                let c = user[s];
+                if c == 0 {
+                    return Ok(i);
+                }
+                if i == 100 {
+                    return Err(TOO_LONG);
+                }
+                name[i] = c;
+            }
+        }
+        i += 1;
+    }
+}
+
+/// The lowest descriptor from 3 on that isn't in use.
+#[total]
+fn free_slot(files: &Files) -> Option<usize>
+    requires { length files.now.slots ≡ 32 }
+    ensures { (d : ℕ) → result ≡ Some d → (3 ≤ d) × (d < 32) × ((specs.opened files.now d).used ≡ false) }
+{
+    let mut d = 3;
+    while d < 32 {
+        if !files.slots[d].used {
+            return Some(d);
+        }
+        d += 1;
+    }
+    None
+}
+
+/// Opens the file `name`. The flags are Linux's: 1 and 2 write, 0x40 makes it, 0x200 empties it.
+#[total]
+fn open_name(files: &mut Files, archive: usize, room: usize, name: &[u8], flags: u64) -> u64
+    requires { specs.Kept archive room files.old }
+    ensures kept { specs.Kept archive room files.new }
+    ensures does { specs.DoesOpen files.old files.new name.now flags result }
+{
+    if name.len() == 0 {
+        return error(NO_FILE);
+    }
+    let d = match free_slot(files) {
+        None => return error(TOO_MANY_OPEN),
+        Some(d) => d,
+    };
+    let write = flags % 4 != 0;
+    let read = flags % 4 != 1;
+    if flags % 4 == 3 || flags / 1024 % 2 == 1 || flags / 65536 % 2 == 1 {
+        return error(INVALID);
+    }
+    let empty = flags / 512 % 2 == 1 && write;
+    let i = match find(files, archive, room, name) {
+        Some(i) if !empty => {
+            if write && !files.files[i].stored {
+                return error(READ_ONLY);
+            }
+            i
+        }
+        found => {
+            if found.is_none() && flags / 64 % 2 == 0 {
+                return error(NO_FILE);
+            }
+            match create(files, archive, room, name) {
+                Err(e) => return error(e),
+                Ok(i) => i,
+            }
+        }
+    };
+    files.slots[d] = Open { used: true, read, write, file: i, offset: 0 };
+    d as u64
+}
+
+/// close(d)
+#[total]
+fn close(files: &mut Files, archive: usize, room: usize, d: u64) -> u64
+    requires { specs.Kept archive room files.old }
+    ensures kept { specs.Kept archive room files.new }
+    ensures does { specs.DoesClose files.old files.new d result }
+{
+    if d < 3 {
+        return 0;
+    }
+    if d >= 32 || !files.slots[d as usize].used {
+        return error(BAD_DESCRIPTOR);
+    }
+    files.slots[d as usize].used = false;
+    0
+}
+
+/// mmap(_, size, protection, flags, ..), for new memory only.
+#[total]
+fn map(tables: &mut [u64], pages: usize, limit: usize, user: &mut [u8], size: u64, protection: u64, flags: u64) -> u64
+    requires { specs.Laid pages tables.old × (pages ≤ 262144) × (length user.old ≡ pages * 4096) × (limit ≤ pages) }
+    ensures laid { specs.Laid pages tables.new }
+    ensures does { specs.DoesMap limit tables.old tables.new user.old user.new size protection result }
+{
+    // Private and anonymous, at an address that the kernel chooses, and for some use.
+    if size == 0 || flags % 4 != 2 || flags / 16 % 4 != 2 || protection % 8 == 0 {
+        return error(INVALID);
+    }
+    if 1073741824 < size {
+        return error(NO_MEMORY);
+    }
+    let count = (size as usize + 4095) / 4096;
+    // Like Linux, large ones begin at a multiple of 2 MiB.
+    let step = if count < 512 { 1 } else { 512 };
+    match paging::find(tables, limit, count, step) {
+        None => error(NO_MEMORY),
+        Some(first) => {
+            clear(user, first * 4096, count * 4096);
+            paging::open(tables, pages, first, count, protection / 2 % 2 == 1, protection / 4 % 2 == 1);
+            BASE + first as u64 * 4096
+        }
+    }
+}
+
+/// munmap(address, size)
+#[total]
+fn unmap(tables: &mut [u64], pages: usize, address: u64, size: u64) -> u64
+    requires { specs.Laid pages tables.old × (pages ≤ 262144) }
+    ensures laid { specs.Laid pages tables.new }
+    ensures does { specs.DoesUnmap pages tables.old tables.new address size result }
+{
+    if address % 4096 != 0 || address < BASE || size == 0 || 1073741824 < size {
+        return error(INVALID);
+    }
+    let first = (address - BASE) / 4096;
+    let count = (size + 4095) / 4096;
+    if (pages as u64) < count || pages as u64 - count < first {
+        return error(INVALID);
+    }
+    paging::close(tables, pages, first as usize, count as usize);
+    0
+}
+
+/// madvise(address, size, advice): 4 is that the bytes can go, so they are zeros from now on.
+/// 14 and 15 are about huge pages, which there are none of.
+#[total]
+fn advise(tables: &[u64], pages: usize, user: &mut [u8], address: u64, size: u64, advice: u64) -> u64
+    requires { specs.Laid pages tables.now × (pages ≤ 262144) × (length user.old ≡ pages * 4096) }
+    ensures { specs.DoesAdvise pages tables.now user.old user.new address size advice result }
+{
+    if advice == 14 || advice == 15 || (advice == 4 && size == 0) {
+        return 0;
+    }
+    if advice != 4 || address % 4096 != 0 || 1073741824 < size {
+        return error(INVALID);
+    }
+    let n = (size as usize + 4095) / 4096 * 4096;
+    match reach(tables, pages, address, n, true) {
+        None => error(NO_MEMORY),
+        Some(s) => {
+            clear(user, s, n);
+            0
+        }
+    }
+}
+
+/// Puts an answer of some call at `address`.
+#[total]
+fn give(tables: &[u64], pages: usize, user: &mut [u8], address: u64, bytes: &[u8]) -> u64
+    requires { specs.Laid pages tables.now × (pages ≤ 262144) × (length user.old ≡ pages * 4096) × (0 < length bytes.now) }
+    ensures { specs.DoesGive pages tables.now user.old user.new address bytes.now result }
+{
+    match reach(tables, pages, address, bytes.len(), true) {
+        None => error(BAD_ADDRESS),
+        Some(s) => {
+            put(user, s, bytes);
+            0
+        }
+    }
+}
+
+/// What fstat tells: the mode, the size and the size of a block.
+#[total]
+fn status(files: &Files, archive: usize, room: usize, d: u64) -> Option<[u8; 144]>
+    requires { specs.Kept archive room files.now }
+{
+    let mut out = [0; 144];
+    if d < 3 {
+        put_word(&mut out, 24, 8630);
+    } else if 32 <= d || !files.slots[d as usize].used {
+        return None;
+    } else {
+        put_word(&mut out, 24, 33188);
+        put_word(&mut out, 48, files.files[files.slots[d as usize].file].length as u64);
+    }
+    put_word(&mut out, 56, 4096);
+    Some(out)
+}
+
+/// Answers the call in `frame`. Gives the status if the program ends.
+#[total]
+pub fn answer(frame: &mut Frame, tables: &mut [u64], pages: usize, limit: usize, user: &mut [u8], store: &mut [u8],
+    archive: &[u8], room: usize, files: &mut Files) -> Option<u64>
+    requires { specs.Ready pages tables.old user.old store.old archive.now room files.old × (limit ≤ pages) }
+    ensures ready { specs.Ready pages tables.new user.new store.new archive.now room files.new }
+    ensures ended { (e : ℕ) → result ≡ Some e → e < 256 }
+    ensures only { (r : ℕ) × (frame.new ≡ record frame.old { registers = set frame.old.registers 0 r }) }
+{
+    let number = frame.registers[0];
+    let a = frame.registers[5];
+    let b = frame.registers[4];
+    let c = frame.registers[3];
+    let d = frame.registers[10];
+    let mut end = None;
+    let result = match number {
+        0 => read(tables, pages, user, store, archive, room, files, a, b, c),
+        1 => write(tables, pages, user, store, archive, room, files, a, b, c),
+        3 => close(files, archive.len(), room, a),
+        5 => match status(files, archive.len(), room, a) {
+            None => error(BAD_DESCRIPTOR),
+            Some(out) => give(tables, pages, user, b, &out),
+        },
+        9 => map(tables, pages, limit, user, b, c, d),
+        11 => unmap(tables, pages, a, b),
+        // rt_sigaction: nothing sends a signal, so no handler ever runs.
+        13 => {
+            if a == 0 || 64 < a || d != 8 {
+                error(INVALID)
+            } else if c == 0 {
+                0
+            } else {
+                give(tables, pages, user, c, &[0; 32])
+            }
+        }
+        // rt_sigprocmask
+        14 => {
+            if d != 8 {
+                error(INVALID)
+            } else if b != 0 && reach(tables, pages, b, 8, false).is_none() {
+                error(BAD_ADDRESS)
+            } else if b != 0 && 2 < a {
+                error(INVALID)
+            } else if c == 0 {
+                0
+            } else {
+                give(tables, pages, user, c, &[0; 8])
+            }
+        }
+        28 => advise(tables, pages, user, a, b, c),
+        // exit, exit_group
+        60 | 231 => {
+            end = Some(a % 256);
+            0
+        }
+        // getrlimit
+        97 => {
+            let mut out = [255; 16];
+            if a == 3 {
+                put_word(&mut out, 0, 8388608);
+            }
+            give(tables, pages, user, b, &out)
+        }
+        // sysinfo
+        99 => {
+            let mut out = [0; 112];
+            put_word(&mut out, 32, pages as u64 * 4096);
+            put_word(&mut out, 40, limit as u64 * 4096);
+            put_word(&mut out, 80, 1);
+            put_word(&mut out, 104, 1);
+            give(tables, pages, user, a, &out)
+        }
+        // clock_gettime, for the clocks that count from the start
+        228 => {
+            if a == 1 || a == 4 || a == 6 || a == 7 {
+                let now = machine_clock();
+                let mut out = [0; 16];
+                put_word(&mut out, 0, now / 1000000000);
+                put_word(&mut out, 8, now % 1000000000);
+                give(tables, pages, user, b, &out)
+            } else {
+                error(INVALID)
+            }
+        }
+        // openat, whose first argument matters only for a directory
+        257 => {
+            let mut name = [0; 100];
+            if 140737488355328 <= b {
+                error(BAD_ADDRESS)
+            } else {
+                match text_at(tables, pages, user, b, &mut name) {
+                    Err(e) => error(e),
+                    Ok(n) => open_name(files, archive.len(), room, &name[..n], c),
+                }
+            }
+        }
+        _ => error(NO_CALL),
+    };
+    frame.registers[0] = result;
+    end
+}

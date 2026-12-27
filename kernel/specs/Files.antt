@@ -1,0 +1,75 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The files, and what they hold.
+
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, drop, eqb, false, leb, length, take, true, ℕ, ◌&&◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌, ◌∷◌
+from Prim.Native.Nat use suc
+from native.List use get_or, replicate
+from Rattle.kernel.types use files-File, files-Files, files-Open
+
+abbrev pub no_file : files-File
+no_file = record { stored = false; at = 0; length = 0; name = replicate 100 0; name_length = 0 }
+
+abbrev pub file : files-Files → ℕ → files-File
+file files i = get_or files.files i no_file
+
+abbrev pub no_open : files-Open
+no_open = record { used = false; read = false; write = false; file = 0; offset = 0 }
+
+abbrev pub opened : files-Files → ℕ → files-Open
+opened files d = get_or files.slots d no_open
+
+abbrev pub name_of : files-Files → ℕ → List ℕ
+name_of files i = take (file files i).name_length (file files i).name
+
+-- What file `i` holds.
+abbrev pub contents : List ℕ → List ℕ → files-Files → ℕ → List ℕ
+contents archive store files i =
+    take (file files i).length (drop (file files i).at (cond (file files i).stored store archive))
+
+-- Each file lies in the archive or in a room of its own, and each open one is there. `room` is a room's size.
+abbrev pub Kept : ℕ → ℕ → files-Files → Type 0
+Kept archive room files =
+    (files.count ≤ 32) × (files.rooms ≤ 8) × (length files.files ≡ 32) × (length files.slots ≡ 32)
+    × ((i : ℕ) → i < files.count → length (file files i).name ≡ 100)
+    × ((i : ℕ) → i < files.count → (file files i).name_length ≤ 100)
+    × ((i : ℕ) → i < files.count → (file files i).stored ≡ false → (file files i).at + (file files i).length ≤ archive)
+    × ((i : ℕ) → i < files.count → (file files i).stored ≡ true
+       → ((n : ℕ) × (n < files.rooms) × ((file files i).at ≡ n * room)) × ((file files i).length ≤ room))
+    × ((i j : ℕ) → i < files.count → j < files.count → i ≢ j
+       → (file files i).stored ≡ true → (file files j).stored ≡ true → (file files i).at ≢ (file files j).at)
+    × ((d : ℕ) → d < 32 → (opened files d).used ≡ true
+       → ((opened files d).file < files.count)
+         × ((opened files d).offset ≤ (file files (opened files d).file).length)
+         × ((opened files d).write ≡ true → (file files (opened files d).file).stored ≡ true))
+    × (0 < room) × (room ≤ 536870912)
+
+-- ## The archive, in tar's format
+
+-- The octal digits that a field begins with, after `value`.
+abbrev pub octal : ℕ → List ℕ → ℕ
+octal value [] = value
+octal value (d ∷ rest) = cond (leb 48 d && leb d 55) (octal (value * 8 + (d - 48)) rest) value
+
+-- How many bytes come before the first zero.
+abbrev pub text : List ℕ → ℕ
+text [] = 0
+text (c ∷ rest) = cond (eqb c 0) 0 (suc (text rest))
+
+-- The file has the name, the size and the bytes that a header at `h` gives.
+abbrev pub InArchive : List ℕ → files-File → Type 0
+InArchive archive f =
+    (h : ℕ)
+    × (f.stored ≡ false) × (f.at ≡ h + 512) × (f.length ≡ octal 0 (take 12 (drop (h + 124) archive)))
+    × (f.name ≡ take 100 (drop h archive)) × (f.name_length ≡ text (take 100 (drop h archive)))
+
+-- ## Changes
+
+-- `i` is now an empty file of this name, and every other file and every descriptor is as it was.
+abbrev pub Created : files-Files → files-Files → List ℕ → ℕ → Type 0
+Created old new name i =
+    (i < new.count) × (name_of new i ≡ name) × ((file new i).stored ≡ true) × ((file new i).length ≡ 0)
+    × (new.slots ≡ old.slots) × (old.count ≤ new.count)
+    × ((j : ℕ) → j < new.count → j ≢ i → (j < old.count) × (file new j ≡ file old j))

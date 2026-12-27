@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="kernel-rattle: a chip with a ring around its core, and a check mark">
+  <rect width="128" height="128" rx="28" fill="#1d2230"/>
+  <g stroke="#8fa3e0" stroke-width="5" stroke-linecap="round">
+    <path d="M44 14 V26 M64 14 V26 M84 14 V26 M44 102 V114 M64 102 V114 M84 102 V114 M14 44 H26 M14 64 H26 M14 84 H26 M102 44 H114 M102 64 H114 M102 84 H114"/>
+  </g>
+  <rect x="27" y="27" width="74" height="74" rx="10" fill="#2d3550" stroke="#8fa3e0" stroke-width="4"/>
+  <circle cx="64" cy="64" r="25" fill="none" stroke="#c9d4ff" stroke-width="4" stroke-dasharray="9 5"/>
+  <circle cx="64" cy="64" r="15" fill="#1d2230"/>
+  <path d="M56 64 L62 70 L73 58" fill="none" stroke="#5fe3a1" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

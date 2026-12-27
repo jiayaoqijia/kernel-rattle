@@ -1,0 +1,83 @@
+// Copyright 2026 The kernel-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! A small kernel: it runs one Linux program in user mode, and answers its system calls.
+
+#![targets("x86_64-linux")]
+
+mod calls;
+mod files;
+mod machine;
+mod memory;
+mod paging;
+mod program;
+mod report;
+
+use machine::{machine_console, machine_memory, machine_off, machine_run};
+use paging::BASE;
+
+/// Says why there is nothing to run, and ends.
+fn refuse(why: &[u8]) -> ! {
+    machine_console(b"kernel: ", true);
+    machine_console(why, true);
+    machine_console(b"\n", true);
+    machine_off(127)
+}
+
+fn main() {
+    let memory = machine_memory();
+    let tables = memory.tables;
+    let user = memory.user;
+    let store = memory.store;
+    let archive = memory.archive;
+    let command = memory.command;
+
+    let pages = user.len() / 4096;
+    let room = store.len() / 8;
+    if pages < 2 * program::STACK || room == 0 {
+        refuse(b"too little memory");
+    }
+    // The stack takes the end of the window. The page before it stays closed, so an overflow is an exception.
+    let limit = pages - program::STACK - 1;
+
+    let mut files = files::scan(archive, room);
+    let mut words = 0;
+    while words < command.len() && command[words] != 32 {
+        words += 1;
+    }
+    let i = match files::find(&files, archive.len(), room, &command[..words]) {
+        Some(i) => i,
+        None => refuse(b"no such program in the archive"),
+    };
+    let image = &archive[files.files[i].at..files.files[i].at + files.files[i].length];
+    files::take_input(&mut files, archive.len(), room);
+
+    paging::prepare(tables, pages);
+    let entry = match program::load(image, tables, pages, limit, user) {
+        Some(entry) => entry,
+        None => refuse(b"not a program that this kernel can load"),
+    };
+    let stack = match program::arrange(command, tables, pages, user) {
+        Some(stack) => stack,
+        None => refuse(b"too many arguments"),
+    };
+    if limit as u64 * 4096 <= entry {
+        refuse(b"no such start");
+    }
+
+    let mut frame = program::start(BASE + entry, BASE + stack);
+    loop {
+        machine_run(&mut frame, tables, user);
+        let end = if frame.cause == 256 {
+            calls::answer(&mut frame, tables, pages, limit, user, store, archive, room, &mut files)
+        } else {
+            Some(report::exception(&frame))
+        };
+        // Only a call at the last address of the window's half can lead there.
+        let end = if 140737488355328 <= frame.next && end.is_none() { Some(139) } else { end };
+        if let Some(status) = end {
+            report::files(&files, store);
+            machine_off(status as u32);
+        }
+    }
+}

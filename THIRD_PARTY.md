@@ -1,0 +1,12 @@
+# Third-party sources
+
+The code here is new, under the [GNU General Public License, version 3](LICENSE). None of it comes from Linux or another
+kernel. The numbers and meanings of the system calls follow Linux's documented interface, and the assembly follows Intel's
+and AMD's manuals and the PVH boot protocol.
+
+[Rattle](https://github.com/anthropics/rattle) and its standard library are under the Apache License 2.0. They aren't part of
+this repository, but the kernel that you build contains parts of them, and an unused start-up routine of Rust's standard
+library.
+
+[RattleOS](https://github.com/johnmai-dev/RattleOS) (MIT) showed that a Rattle program can be joined to an image without
+libc. No code comes from it. It is a much larger system, with a desktop and a network, and without a verdict.

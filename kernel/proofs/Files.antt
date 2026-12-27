@@ -1,0 +1,564 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod Files ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc
+from RattleGenerated.Prelude use List, Some, [], drop, false, inl, inr, length, refl, take, true, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from native.List use get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, replicate, set
+from std.List use append-nil
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_at, same_elements
+from native.Nat use eq_of_mul-eq-mul_right, mul-le-mul_right, pow-le-pow_right, suc-mul
+from native.List use drop-take, get_or-set-ne, get_or-set_same, length-append, length-drop, length-replicate, length-set, length-take, length-take_of_le, take-take, take_left, take_of_length-le
+from Rattle.kernel.types use files-File, files-Files, files-Open
+from Rattle.kernel.specs use Created, InArchive, Kept, at, file, name_of, octal, opened, patch, text
+from Rattle.kernel.specs.Files use no_file, no_open
+from Rattle.kernel.crate.proofs.Memory use at-is
+from Rattle.kernel.crate.needs use
+    files-busy-loop-d-preserved-goal, files-create-returns-clause-kept-goal, files-create-returns-clause-made-goal,
+    files-find-index-requires-goal, files-find-loop-i-preserved-goal, files-find-returns-then-same-clause-hit-goal,
+    files-octal-loop-i-preserved-goal, files-octal-overflow_add-value-goal, files-octal-overflow_mul-value-goal,
+    files-octal-returns-then-digit-goal, files-same-returns-goal,
+    files-scan-loop-files-init-goal, files-scan-loop-files-preserved-goal,
+    files-scan-returns-then-rest-blocks-clause-from-goal, files-scan-returns-then-rest-blocks-goal,
+    files-text-loop-i-preserved-goal, files-text-returns-then-field-eq0-goal
+
+pub item-is : {A : Type 0} (l : List A) (d : A) (i : ℕ) {v : A} → get_elem? l i ≡ Some v → get_or l i d ≡ v
+item-is l d i {v} is = grind (get_elem?-eq-get_or l d {n = i}, at_bound l i is, is)
+
+-- ## Names
+
+pub files-same-returns {𝓁} : files-same-returns-goal {𝓁}
+files-same-returns known =
+    let old : _ = known.loop-i.invariant in
+    let all : (j : ℕ) → get_elem? known.args.a.now j ≡ get_elem? known.args.b.now j
+      = λ j.
+          let cases : (j < known.loop-i.i) ⊎ (length known.args.a.now ≤ j)
+            = omega (known.loop-i-test.is, known.len-3.ensures.value) in
+          elim cases [
+            inl in_ ↦ old.2 j in_
+          | inr out ↦
+              get_elem?-eq-none known.args.a.now out
+              ∙ sym (get_elem?-eq-none known.args.b.now (omega (out, old.0))) ] in
+    (λ _. same_elements known.args.a.now known.args.b.now all, λ _. refl)
+
+pub files-find-index-requires {𝓁} : files-find-index-requires-goal {𝓁}
+files-find-index-requires known =
+    let is : file known.args.files.now known.loop-i.i ≡ known.element-files-files.value
+      = item-is known.args.files.now.files no_file known.loop-i.i known.element-files-files.is in
+    let long : length known.element-files-files.value.name ≡ 100
+      = ap (λ f. length f.name) (sym is) ∙ known.requires.4 known.loop-i.i known.loop-i-test.is in
+    let short : known.element-files-files.value.name_length ≤ 100
+      = rw (sym is) (known.requires.5 known.loop-i.i known.loop-i-test.is) in
+    omega (long, short)
+
+pub files-find-returns-then-same-clause-hit {𝓁} : files-find-returns-then-same-clause-hit-goal {𝓁}
+files-find-returns-then-same-clause-hit known i is =
+    let here : i ≡ known.loop-i.i = grind_qf only (is) in
+    let f : file known.args.files.now known.loop-i.i ≡ known.element-files-files.value
+      = item-is known.args.files.now.files no_file known.loop-i.i known.element-files-files.is in
+    ( omega (here, known.loop-i-test.is)
+    , ap (λ k. name_of known.args.files.now k) here
+      ∙ ap (λ g. take g.name_length g.name) f
+      ∙ sym known.index.ensures.value ∙ known.same.ensures.value.0 known.if-same.is )
+
+pub files-find-loop-i-preserved {𝓁} : files-find-loop-i-preserved-goal {𝓁}
+files-find-loop-i-preserved known =
+    let f : file known.args.files.now known.loop-i.i ≡ known.element-files-files.value
+      = item-is known.args.files.now.files no_file known.loop-i.i known.element-files-files.is in
+    ( omega (known.i.is, known.loop-i-test.is)
+    , λ j j<.
+        let cases : (j < known.loop-i.i) ⊎ (j ≡ known.loop-i.i) = omega (j<, known.i.is) in
+        elim cases [
+          inl before ↦ known.loop-i.invariant.1 j before
+        | inr last ↦ λ e.
+            let yes : known.same.result ≡ true
+              = known.same.ensures.value.1
+                  (known.index.ensures.value ∙ sym (ap (λ g. take g.name_length g.name) f)
+                   ∙ sym (ap (λ k. name_of known.args.files.now k) last) ∙ e) in
+            grind_qf only (yes, known.if-same.is) ] )
+
+-- ## Fields of a header
+
+pub octal-cons : (v d : ℕ) (rest : List ℕ) → (48 ≤ d) × (d ≤ 55) → octal v (d ∷ rest) ≡ octal (v * 8 + (d - 48)) rest
+octal-cons v d rest h = grind_qf (h)
+
+pub octal-stop : (v d : ℕ) (rest : List ℕ) → (d < 48) ⊎ (55 < d) → octal v (d ∷ rest) ≡ v
+octal-stop v d rest (inl h) = grind_qf (h)
+octal-stop v d rest (inr h) = grind_qf (h)
+
+small : (i : ℕ) → i < 12 → 8 ^ i ≤ 8589934592
+small i h = pow-le-pow_right {n = 8} omega {i = i} {j = 11} (omega h)
+
+pub files-octal-returns-then-digit {𝓁} : files-octal-returns-then-digit-goal {𝓁}
+files-octal-returns-then-digit known =
+    let stop : (known.element-field.value < 48) ⊎ (55 < known.element-field.value)
+      = elim known.after-if-digit-lt48-2.branch [ inl way ↦ inl way.if-digit-lt48.is | inr way ↦ inr way.if-digit.is ] in
+    sym (octal-stop known.loop-i.value known.element-field.value (drop (suc known.loop-i.i) known.args.field.now) stop)
+    ∙ ap (octal known.loop-i.value) (sym (drop_at known.args.field.now known.loop-i.i known.element-field.is))
+    ∙ known.loop-i.invariant.1
+
+pub files-octal-overflow_mul-value {𝓁} : files-octal-overflow_mul-value-goal {𝓁}
+files-octal-overflow_mul-value known =
+    omega (known.loop-i.invariant.2, small known.loop-i.i (omega (known.loop-i-test.is, known.len.ensures.value, known.requires)),
+      known.wide_words.address_space)
+
+pub files-octal-overflow_add-value {𝓁} : files-octal-overflow_add-value-goal {𝓁}
+files-octal-overflow_add-value known =
+    omega (known.loop-i.invariant.2, small known.loop-i.i (omega (known.loop-i-test.is, known.len.ensures.value, known.requires)),
+      known.ranges-digit.digit, known.wide_words.address_space)
+
+pub files-octal-loop-i-preserved {𝓁} : files-octal-loop-i-preserved-goal {𝓁}
+files-octal-loop-i-preserved known =
+    let old : _ = known.loop-i.invariant in
+    let next : known.i.result ≡ suc known.loop-i.i = omega (known.i.is) in
+    ( omega (known.i.is, known.loop-i-test.is, known.len.ensures.value)
+    , rw (next, known.value.is)
+        (sym (octal-cons known.loop-i.value known.element-field.value (drop (suc known.loop-i.i) known.args.field.now)
+               (known.if-digit-lt48.is, known.if-digit.is))
+         ∙ ap (octal known.loop-i.value) (sym (drop_at known.args.field.now known.loop-i.i known.element-field.is))
+         ∙ old.1)
+    , rw next (omega (known.value.is, old.2, known.if-digit.is)) )
+
+pub files-text-returns-then-field-eq0 {𝓁} : files-text-returns-then-field-eq0-goal {𝓁}
+files-text-returns-then-field-eq0 known =
+    let stops : text (drop known.loop-i.i known.args.field.now) ≡ 0
+      = ap text (drop_at known.args.field.now known.loop-i.i known.element-field.is) ∙ grind_qf (known.if-field-eq0.is) in
+    omega (known.loop-i.invariant.1, stops)
+
+pub files-text-loop-i-preserved {𝓁} : files-text-loop-i-preserved-goal {𝓁}
+files-text-loop-i-preserved known =
+    let next : known.i.result ≡ suc known.loop-i.i = omega (known.i.is) in
+    let goes : text (drop known.loop-i.i known.args.field.now) ≡ suc (text (drop (suc known.loop-i.i) known.args.field.now))
+      = ap text (drop_at known.args.field.now known.loop-i.i known.element-field.is) ∙ grind_qf (known.if-field-eq0.is) in
+    ( omega (known.i.is, known.loop-i-test.is, known.len.ensures.value)
+    , rw next (omega (goes, known.loop-i.invariant.1)) )
+
+pub text-bound : (l : List ℕ) → text l ≤ length l
+text-bound [] = omega
+text-bound (c ∷ l) = grind_qf (text-bound l)
+
+-- ## Descriptors
+
+pub files-busy-loop-d-preserved {𝓁} : files-busy-loop-d-preserved-goal {𝓁}
+files-busy-loop-d-preserved known =
+    let o : opened known.args.files.now known.loop-d.d ≡ known.element-files-slots.value
+      = item-is known.args.files.now.slots no_open known.loop-d.d known.element-files-slots.is in
+    ( omega (known.d.is, known.loop-d-test.is)
+    , λ d d< used.
+        let cases : (d < known.loop-d.d) ⊎ (d ≡ known.loop-d.d) = omega (d<, known.d.is) in
+        elim cases [
+          inl before ↦ known.loop-d.invariant.1 d before used
+        | inr last ↦ λ e.
+            let its : opened known.args.files.now d ≡ known.element-files-slots.value
+              = ap (λ k. opened known.args.files.now k) last ∙ o in
+            elim known.not-then-used.branch [
+              inl way ↦ grind_qf only (sym (ap (λ v. v.used) its) ∙ used, way.if-used.is)
+            | inr way ↦ way.if-file-i.is (sym (ap (λ v. v.file) its) ∙ e) ] ] )
+
+-- ## One file in the table is replaced, or added at its end
+
+abbrev pub placed : files-Files → ℕ → files-File → ℕ → ℕ → files-Files
+placed f i new count rooms = record { count = count; rooms = rooms; files = set f.files i new; slots = f.slots }
+
+-- Where the new file may lie: in the archive, or in a room that no other file has.
+abbrev pub Fits : ℕ → ℕ → files-Files → ℕ → files-File → ℕ → Type 0
+Fits archive room f i new rooms =
+    ((new.stored ≡ false) × (new.at + new.length ≤ archive))
+    ⊎ ((new.stored ≡ true) × ((n : ℕ) × (n < rooms) × (new.at ≡ n * room)) × (new.length ≤ room)
+       × ((j : ℕ) → j < f.count → j ≢ i → (file f j).stored ≡ true → (file f j).at ≢ new.at))
+
+pub placed-same : (f : files-Files) (i : ℕ) (new : files-File) (count rooms : ℕ) → i < length f.files
+    → file (placed f i new count rooms) i ≡ new
+placed-same f i new count rooms h = get_or-set_same f.files i new no_file h
+
+pub placed-other : (f : files-Files) (i : ℕ) (new : files-File) (count rooms j : ℕ) → j ≢ i
+    → file (placed f i new count rooms) j ≡ file f j
+placed-other f i new count rooms j h = get_or-set-ne f.files i j new no_file (λ e. h (sym e))
+
+pub place-kept : (archive room : ℕ) (f : files-Files) (i : ℕ) (new : files-File) (count rooms : ℕ)
+    → Kept archive room f → i < count → count ≤ 32 → f.count ≤ count
+    → ((j : ℕ) → j < count → j ≢ i → j < f.count)
+    → f.rooms ≤ rooms → rooms ≤ 8
+    → length new.name ≡ 100 → new.name_length ≤ 100 → Fits archive room f i new rooms
+    → ((d : ℕ) → d < 32 → (opened f d).used ≡ true
+       → ((opened f d).file ≢ i)
+         ⊎ (((opened f d).offset ≤ new.length) × ((opened f d).write ≡ true → new.stored ≡ true)))
+    → Kept archive room (placed f i new count rooms)
+place-kept archive room f i new count rooms k i< top grows only_i more most long short fits unused =
+    ( top, most, length-set f.files i new ∙ k.2, k.3
+    , (λ j j<. elim (cases j) [
+        inl e ↦ ap (λ g. length g.name) (it j e) ∙ long
+      | inr n ↦ ap (λ g. length g.name) (other j n) ∙ k.4 j (only_i j j< n) ])
+    , (λ j j<. elim (cases j) [
+        inl e ↦ rw (it j e) short
+      | inr n ↦ rw (other j n) (k.5 j (only_i j j< n)) ])
+    , (λ j j< s. elim (cases j) [
+        inl e ↦ elim fits [
+          inl a ↦ rw (it j e) a.1
+        | inr b ↦ absurd (clash (sym b.0 ∙ sym (ap (λ g. g.stored) (it j e)) ∙ s)) ]
+      | inr n ↦ rw (other j n) (k.6 j (only_i j j< n) (sym (ap (λ g. g.stored) (other j n)) ∙ s)) ])
+    , (λ j j< s. elim (cases j) [
+        inl e ↦ elim fits [
+          inl a ↦ absurd (clash (sym s ∙ ap (λ g. g.stored) (it j e) ∙ a.0))
+        | inr b ↦ ((b.1.0, b.1.1, ap (λ g. g.at) (it j e) ∙ b.1.2), rw (it j e) b.2) ]
+      | inr n ↦
+          let was : _ = k.7 j (only_i j j< n) (sym (ap (λ g. g.stored) (other j n)) ∙ s) in
+          ((was.0.0, omega (was.0.1, more), ap (λ g. g.at) (other j n) ∙ was.0.2), rw (other j n) was.1) ])
+    , (λ a b a< b< ne sa sb. elim (cases a) [
+        inl ea ↦ elim (cases b) [
+          inl eb ↦ absurd (ne (ea ∙ sym eb))
+        | inr nb ↦ λ same. apart b (only_i b b< nb) nb (sym (ap (λ g. g.stored) (other b nb)) ∙ sb)
+              (sym (ap (λ g. g.stored) (it a ea)) ∙ sa)
+              (sym (ap (λ g. g.at) (other b nb)) ∙ sym same ∙ ap (λ g. g.at) (it a ea)) ]
+      | inr na ↦ elim (cases b) [
+          inl eb ↦ λ same. apart a (only_i a a< na) na (sym (ap (λ g. g.stored) (other a na)) ∙ sa)
+              (sym (ap (λ g. g.stored) (it b eb)) ∙ sb)
+              (sym (ap (λ g. g.at) (other a na)) ∙ same ∙ ap (λ g. g.at) (it b eb))
+        | inr nb ↦ λ same. k.8 a b (only_i a a< na) (only_i b b< nb) ne
+              (sym (ap (λ g. g.stored) (other a na)) ∙ sa) (sym (ap (λ g. g.stored) (other b nb)) ∙ sb)
+              (sym (ap (λ g. g.at) (other a na)) ∙ same ∙ ap (λ g. g.at) (other b nb)) ] ])
+    , (λ d d< used.
+        let was : _ = k.9 d d< used in
+        elim (cases (opened f d).file) [
+          inl e ↦ elim (unused d d< used) [
+            inl never ↦ absurd (never e)
+          | inr new_ ↦
+              ( omega (was.0, grows)
+              , rw (it (opened f d).file e) new_.0
+              , λ w. ap (λ g. g.stored) (it (opened f d).file e) ∙ new_.1 w ) ]
+        | inr n ↦
+            let same : file (placed f i new count rooms) (opened f d).file ≡ file f (opened f d).file
+              = other (opened f d).file n in
+            (omega (was.0, grows), rw same was.1, λ w. ap (λ g. g.stored) same ∙ was.2 w) ])
+    , k.10, k.11 )
+  where
+    clash : true ≡ false → ⊥
+    clash e = grind_qf only (e)
+    cases : (j : ℕ) → (j ≡ i) ⊎ (j ≢ i)
+    cases j =
+        let three : (j ≡ i) ⊎ (j < i) ⊎ (i < j) = omega in
+        elim three [ inl e ↦ inl e | inr n ↦ inr (λ e. elim n [ inl l ↦ absurd (omega (l, e)) | inr g ↦ absurd (omega (g, e)) ]) ]
+    it : (j : ℕ) → j ≡ i → file (placed f i new count rooms) j ≡ new
+    it j e = ap (λ n. file (placed f i new count rooms) n) e ∙ placed-same f i new count rooms (omega (k.2, i<, top))
+    other : (j : ℕ) → j ≢ i → file (placed f i new count rooms) j ≡ file f j
+    other j n = placed-other f i new count rooms j n
+    apart : (j : ℕ) → j < f.count → j ≢ i → (file f j).stored ≡ true → new.stored ≡ true → (file f j).at ≢ new.at
+    apart j j< n s t = elim fits [
+        inl a ↦ absurd (clash (sym t ∙ a.0))
+      | inr b ↦ b.3 j j< n s ]
+
+-- A room that is still free is nobody's.
+fresh : (archive room : ℕ) (f : files-Files) → Kept archive room f
+    → (j : ℕ) → j < f.count → (file f j).stored ≡ true → (file f j).at ≢ f.rooms * room
+fresh archive room f k j j< s same =
+    let was : _ = k.7 j j< s in
+    let e : was.0.0 ≡ f.rooms = eq_of_mul-eq-mul_right room k.10 was.0.0 f.rooms (sym was.0.2 ∙ same) in
+    omega (e, was.0.1)
+
+place-created : (f : files-Files) (i : ℕ) (new : files-File) (count rooms : ℕ) (name : List ℕ)
+    → i < length f.files → i < count → f.count ≤ count → ((j : ℕ) → j < count → j ≢ i → j < f.count)
+    → take new.name_length new.name ≡ name → new.stored ≡ true → new.length ≡ 0
+    → Created f (placed f i new count rooms) name i
+place-created f i new count rooms name h i< grows only_i named s z =
+    let it : _ = placed-same f i new count rooms h in
+    ( i<, ap (λ g. take g.name_length g.name) it ∙ named, ap (λ g. g.stored) it ∙ s, ap (λ g. g.length) it ∙ z
+    , refl, grows, λ j j< n. (only_i j j< n, placed-other f i new count rooms j n) )
+
+named-patch : (l name : List ℕ) → take (length name) (patch l 0 name) ≡ name
+named-patch l name = take_left name (drop (0 + length name) l)
+
+pub files-create-returns-clause-kept {𝓁} : files-create-returns-clause-kept-goal {𝓁}
+files-create-returns-clause-kept known =
+    let f : files-Files = known.args.files.old in
+    let k : Kept known.args.archive known.args.room f = known.requires in
+    elim known.match-find.branch [
+      inl way ↦
+        let i : ℕ = way.in-Some.field-0 in
+        let i< : i < f.count = (known.find.ensures.hit i way.in-Some.is).0 in
+        let v : file f i ≡ way.element-files-files.value = item-is f.files no_file i way.element-files-files.is in
+        let to : known.args.files.new ≡ placed f i
+              (record { stored = way.if-not-stored.file-stored; at = way.if-not-stored.file-at; length = 0
+                      ; name = way.element-files-files.value.name; name_length = way.element-files-files.value.name_length })
+              f.count way.if-not-stored.files-rooms
+          = known.end-files ∙ rw (way.files-count-is, way.files-rooms-is, way.files-files-is) refl in
+        let long : length way.element-files-files.value.name ≡ 100 = sym (ap (λ g. length g.name) v) ∙ k.4 i i< in
+        let short : way.element-files-files.value.name_length ≤ 100 = rw (sym v) (k.5 i i<) in
+        let free : (d : ℕ) → d < 32 → (opened f d).used ≡ true
+            → ((opened f d).file ≢ i)
+              ⊎ (((opened f d).offset ≤ 0) × ((opened f d).write ≡ true → way.if-not-stored.file-stored ≡ true))
+          = λ d d< used. inl (way.busy.ensures.value way.if-busy.is d d< used) in
+        rw to (elim way.if-not-stored.branch [
+          inl new ↦
+            place-kept known.args.archive known.args.room f i _ f.count way.if-not-stored.files-rooms k i< k.0 omega
+              (λ _ j< _. j<) (omega (new.files-rooms-is)) (omega (new.files-rooms-is, new.if-rooms-eq8.is, k.1)) long short
+              (inr
+                ( new.file-stored-is, (f.rooms, omega (new.files-rooms-is), new.file-at-is), omega
+                , λ j j< _ s same. fresh known.args.archive known.args.room f k j j< s (same ∙ new.file-at-is) ))
+              free
+        | inr old ↦
+            let s : (file f i).stored ≡ true = ap (λ g. g.stored) v ∙ old.if-not-stored.is in
+            let was : _ = k.7 i i< s in
+            let at_ : way.if-not-stored.file-at ≡ (file f i).at = old.file-at-is ∙ sym (ap (λ g. g.at) v) in
+            place-kept known.args.archive known.args.room f i _ f.count way.if-not-stored.files-rooms k i< k.0 omega
+              (λ _ j< _. j<) (omega (old.files-rooms-is)) (omega (old.files-rooms-is, k.1)) long short
+              (inr
+                ( old.file-stored-is ∙ old.if-not-stored.is
+                , (was.0.0, omega (was.0.1, old.files-rooms-is), at_ ∙ was.0.2), omega
+                , λ j j< n t same. k.8 j i j< i< n t s (same ∙ at_) ))
+              free ])
+    | inr way ↦
+        let to : known.args.files.new ≡ placed f f.count
+              (record { stored = true; at = f.rooms * known.args.room; length = 0
+                      ; name = way.borrow-put.new; name_length = way.len-in-None.result }) (f.count + 1) (f.rooms + 1)
+          = known.end-files ∙ rw (way.files-count-is, way.files-rooms-is, way.files-files-is) refl in
+        rw to
+          (place-kept known.args.archive known.args.room f f.count _ (f.count + 1) (f.rooms + 1) k omega
+            (omega (way.if-count-eq32.is, k.0)) omega (λ j j< n. omega (j<, n)) omega
+            (omega (way.if-rooms-eq8-else-count-eq32.is, k.1)) way.ranges-returned-copy.copy-length
+            (omega (way.len-in-None.ensures.value, known.len.ensures.value, known.if-len.is))
+            (inr
+              ( refl, (f.rooms, omega, refl), omega
+              , λ j j< _ s. fresh known.args.archive known.args.room f k j j< s ))
+            (λ d d< used. inl (λ e. omega ((k.9 d d< used).0, e)))) ]
+
+pub files-create-returns-clause-made {𝓁} : files-create-returns-clause-made-goal {𝓁}
+files-create-returns-clause-made known n is =
+    let f : files-Files = known.args.files.old in
+    let k : Kept known.args.archive known.args.room f = known.requires in
+    elim known.match-find.branch [
+      inl way ↦
+        let i : ℕ = way.in-Some.field-0 in
+        let same : n ≡ i = grind_qf only (is, way.value-is) in
+        let found : _ = known.find.ensures.hit i way.in-Some.is in
+        let i< : i < f.count = found.0 in
+        let v : file f i ≡ way.element-files-files.value = item-is f.files no_file i way.element-files-files.is in
+        let to : known.args.files.new ≡ placed f i
+              (record { stored = way.if-not-stored.file-stored; at = way.if-not-stored.file-at; length = 0
+                      ; name = way.element-files-files.value.name; name_length = way.element-files-files.value.name_length })
+              f.count way.if-not-stored.files-rooms
+          = known.end-files ∙ rw (way.files-count-is, way.files-rooms-is, way.files-files-is) refl in
+        rw (to, same)
+          (place-created f i _ f.count way.if-not-stored.files-rooms known.args.name.now (omega (k.2, k.0, i<)) i< omega
+            (λ _ j< _. j<) (sym (ap (λ g. take g.name_length g.name) v) ∙ found.1)
+            (elim way.if-not-stored.branch [ inl new ↦ new.file-stored-is | inr old ↦ old.file-stored-is ∙ old.if-not-stored.is ])
+            refl)
+    | inr way ↦
+        let same : n ≡ f.count = grind_qf only (is, way.value-is) in
+        let to : known.args.files.new ≡ placed f f.count
+              (record { stored = true; at = f.rooms * known.args.room; length = 0
+                      ; name = way.borrow-put.new; name_length = way.len-in-None.result }) (f.count + 1) (f.rooms + 1)
+          = known.end-files ∙ rw (way.files-count-is, way.files-rooms-is, way.files-files-is) refl in
+        rw (to, same)
+          (place-created f f.count _ (f.count + 1) (f.rooms + 1) known.args.name.now (omega (k.2, k.0, way.if-count-eq32.is))
+            omega omega (λ j j< n₁. omega (j<, n₁))
+            (rw (way.len-in-None.ensures.value, way.put.ensures.value) (named-patch (replicate 100 0) known.args.name.now))
+            refl refl) ]
+
+-- ## Reading the archive
+
+-- What the loop knows of the files so far.
+abbrev Read : List ℕ → ℕ → files-Files → Type 0
+Read archive room f =
+    Kept (length archive) room f × (f.rooms ≡ 0) × ((i : ℕ) → i < f.count → InArchive archive (file f i))
+    × ((d : ℕ) → d < 32 → (opened f d).used ≡ false)
+
+read-one : (archive : List ℕ) (room : ℕ) (f : files-Files) (new : files-File) → Read archive room f
+    → f.count < 32 → InArchive archive new → new.at + new.length ≤ length archive → length new.name ≡ 100
+    → Read archive room (placed f f.count new (f.count + 1) f.rooms)
+read-one archive room f new r c< from fits long =
+    ( place-kept (length archive) room f f.count new (f.count + 1) f.rooms r.0 omega (omega c<) omega
+        (λ j j< n. omega (j<, n)) omega r.0.1 long
+        (rw from.5 (omega (text-bound (take 100 (drop from.0 archive)), length-take 100 (drop from.0 archive))))
+        (inl (from.1, fits))
+        (λ d d< used. absurd (no (sym used ∙ r.3 d d<)))
+    , r.1
+    , (λ i i<.
+        let cases : (i < f.count) ⊎ (i ≡ f.count) = omega (i<) in
+        elim cases [
+          inl before ↦
+            subst (InArchive archive)
+              (sym (placed-other f f.count new (f.count + 1) f.rooms i (λ e. omega (before, e)))) (r.2 i before)
+        | inr last ↦
+            subst (InArchive archive)
+              (sym (ap (λ k. file (placed f f.count new (f.count + 1) f.rooms) k) last
+                    ∙ placed-same f f.count new (f.count + 1) f.rooms (omega (r.0.2, c<)))) from ])
+    , r.3 )
+  where
+    no : true ≡ false → ⊥
+    no e = grind_qf only (e)
+
+pub range-is : (l : List ℕ) (i n : ℕ) → i + n ≤ length l → drop i (take (i + n) l) ≡ take n (drop i l)
+range-is l i n h = drop-take i (i + n) l ∙ ap (λ k. take k (drop i l)) omega
+
+-- The file that a header at `at_` gives.
+header : (archive : List ℕ) (at_ : ℕ) (digits name : List ℕ) (size name_length : ℕ) → at_ + 512 ≤ length archive
+    → digits ≡ drop (at_ + 124) (take (at_ + 136) archive) → size ≡ octal 0 digits
+    → name ≡ patch (replicate 100 0) 0 (drop at_ (take (at_ + 100) archive)) → name_length ≡ text name
+    → InArchive archive (record { stored = false; at = at_ + 512; length = size; name = name; name_length = name_length })
+unfolding replicate
+header archive at_ digits name size name_length h d s n l =
+    let field : drop (at_ + 124) (take (at_ + 136) archive) ≡ take 12 (drop (at_ + 124) archive)
+      = ap (λ k. drop (at_ + 124) (take k archive)) omega ∙ range-is archive (at_ + 124) 12 (omega h) in
+    let part : drop at_ (take (at_ + 100) archive) ≡ take 100 (drop at_ archive) = range-is archive at_ 100 (omega h) in
+    let whole : name ≡ take 100 (drop at_ archive) = n ∙ all (drop at_ (take (at_ + 100) archive)) (ap length part ∙ size_) ∙ part in
+    (at_, refl, refl, s ∙ ap (octal 0) (d ∙ field), whole, l ∙ ap text whole)
+  where
+    size_ : length (take 100 (drop at_ archive)) ≡ 100
+    size_ = length-take_of_le 100 (drop at_ archive) (omega (length-drop at_ archive, h))
+    all : (x : List ℕ) → length x ≡ 100 → patch (replicate 100 0) 0 x ≡ x
+    all x e =
+        let none_ : drop (0 + length x) (replicate {A = ℕ} 100 0) ≡ [] = rw e refl in
+        rw none_ (append-nil x)
+
+-- One turn of the loop: the header adds a file, or it is of another kind.
+scanned : (archive : List ℕ) (room at_ size : ℕ) (f : files-Files) (count : ℕ) (files : List files-File)
+    → Read archive room f → f.count < 32 → at_ + 512 ≤ length archive → size ≤ length archive - at_ - 512
+    → (((digits name : List ℕ) × (name_length : ℕ)
+        × (digits ≡ drop (at_ + 124) (take (at_ + 136) archive)) × (size ≡ octal 0 digits)
+        × (name ≡ patch (replicate 100 0) 0 (drop at_ (take (at_ + 100) archive))) × (name_length ≡ text name)
+        × (length name ≡ 100) × (count ≡ f.count + 1)
+        × (files ≡ set f.files f.count
+             (record { stored = false; at = at_ + 512; length = size; name = name; name_length = name_length })))
+       ⊎ ((count ≡ f.count) × (files ≡ f.files)))
+    → Read archive room (record { count = count; rooms = f.rooms; files = files; slots = f.slots })
+scanned archive room at_ size f count files r c< h rest (inl (digits, name, name_length, d, s, n, l, long, c, fs)) =
+    rw (c, fs)
+      (read-one archive room f _ r c< (header archive at_ digits name size name_length h d s n l) (omega (h, rest)) long)
+scanned archive room at_ size f count files r c< h rest (inr (c, fs)) = rw (c, fs) r
+
+pub files-scan-loop-files-init {𝓁} : files-scan-loop-files-init-goal {𝓁}
+files-scan-loop-files-init known =
+    let made : _ = known.none-files.ensures.value in
+    ( subst (λ n. Kept n known.args.room known.none-files.result) known.len.ensures.value made.0
+    , made.2, omega, (λ i i<. absurd (omega (i<, made.1))), made.3 )
+
+pub files-scan-returns-then-rest-blocks {𝓁} : files-scan-returns-then-rest-blocks-goal {𝓁}
+files-scan-returns-then-rest-blocks known =
+    let old : _ = known.loop-files.invariant in
+    let f : files-Files
+      = record { count = known.loop-files.files-count; rooms = known.none-files.result.rooms
+               ; files = known.loop-files.files-files; slots = known.none-files.result.slots } in
+    let read : Read known.args.archive.now known.args.room f = (old.0, old.1, old.3, old.4) in
+    let room_ : known.loop-files.at + 512 ≤ length known.args.archive.now
+      = omega (known.if-len-ge512.is, known.len-then-count-lt32.ensures.value, old.2) in
+    let turn : _
+      = scanned known.args.archive.now known.args.room known.loop-files.at known.octal-length.result f
+          known.after-if-archive-eq48.files-count known.after-if-archive-eq48.files-files read known.if-count-lt32.is room_
+          (omega (known.if-rest-length.is, known.rest.is, known.len-then-len-ge512.ensures.value))
+          (elim known.after-if-archive-eq48.branch [
+              inl way ↦ inl
+                ( known.index.result.now, way.borrow-put.new, way.text-name_length.result, known.index.ensures.value
+                , known.octal-length.ensures.value
+                , way.put.ensures.value ∙ ap (λ b. patch (replicate 100 0) 0 b) way.index-then-archive-eq0.ensures.value
+                , way.text-name_length.ensures.value, way.ranges-returned-name.name-length
+                , way.files-count-is, way.files-files-is )
+            | inr way ↦ inr (way.files-count-is, way.files-files-is) ]) in
+    (turn.0, turn.1)
+
+pub files-scan-returns-then-rest-blocks-clause-from {𝓁} : files-scan-returns-then-rest-blocks-clause-from-goal {𝓁}
+files-scan-returns-then-rest-blocks-clause-from known =
+    let old : _ = known.loop-files.invariant in
+    let f : files-Files
+      = record { count = known.loop-files.files-count; rooms = known.none-files.result.rooms
+               ; files = known.loop-files.files-files; slots = known.none-files.result.slots } in
+    let read : Read known.args.archive.now known.args.room f = (old.0, old.1, old.3, old.4) in
+    let room_ : known.loop-files.at + 512 ≤ length known.args.archive.now
+      = omega (known.if-len-ge512.is, known.len-then-count-lt32.ensures.value, old.2) in
+    let turn : _
+      = scanned known.args.archive.now known.args.room known.loop-files.at known.octal-length.result f
+          known.after-if-archive-eq48.files-count known.after-if-archive-eq48.files-files read known.if-count-lt32.is room_
+          (omega (known.if-rest-length.is, known.rest.is, known.len-then-len-ge512.ensures.value))
+          (elim known.after-if-archive-eq48.branch [
+              inl way ↦ inl
+                ( known.index.result.now, way.borrow-put.new, way.text-name_length.result, known.index.ensures.value
+                , known.octal-length.ensures.value
+                , way.put.ensures.value ∙ ap (λ b. patch (replicate 100 0) 0 b) way.index-then-archive-eq0.ensures.value
+                , way.text-name_length.ensures.value, way.ranges-returned-name.name-length
+                , way.files-count-is, way.files-files-is )
+            | inr way ↦ inr (way.files-count-is, way.files-files-is) ]) in
+    turn.2
+
+pub files-scan-loop-files-preserved {𝓁} : files-scan-loop-files-preserved-goal {𝓁}
+files-scan-loop-files-preserved known =
+    let old : _ = known.loop-files.invariant in
+    let f : files-Files
+      = record { count = known.loop-files.files-count; rooms = known.none-files.result.rooms
+               ; files = known.loop-files.files-files; slots = known.none-files.result.slots } in
+    let read : Read known.args.archive.now known.args.room f = (old.0, old.1, old.3, old.4) in
+    let room_ : known.loop-files.at + 512 ≤ length known.args.archive.now
+      = omega (known.if-len-ge512.is, known.len-then-count-lt32.ensures.value, old.2) in
+    let turn : _
+      = scanned known.args.archive.now known.args.room known.loop-files.at known.octal-length.result f
+          known.after-if-archive-eq48.files-count known.after-if-archive-eq48.files-files read known.if-count-lt32.is room_
+          (omega (known.if-rest-length.is, known.rest.is, known.len-then-len-ge512.ensures.value))
+          (elim known.after-if-archive-eq48.branch [
+              inl way ↦ inl
+                ( known.index.result.now, way.borrow-put.new, way.text-name_length.result, known.index.ensures.value
+                , known.octal-length.ensures.value
+                , way.put.ensures.value ∙ ap (λ b. patch (replicate 100 0) 0 b) way.index-then-archive-eq0.ensures.value
+                , way.text-name_length.ensures.value, way.ranges-returned-name.name-length
+                , way.files-count-is, way.files-files-is )
+            | inr way ↦ inr (way.files-count-is, way.files-files-is) ]) in
+    ( turn.0, turn.1
+    , omega (known.at.is, known.if-rest-blocks.is, known.rest.is, known.len-then-len-ge512.ensures.value, room_)
+    , turn.2, turn.3 )
+
+-- ## Where the bytes of a file lie
+
+rooms-fit : (n room : ℕ) → n < 8 → n * room + room ≤ room * 8
+rooms-fit n room h = omega (mul-le-mul_right {m = suc n} {n = 8} room (omega h), suc-mul n room)
+
+rooms-apart : (n m room : ℕ) → n < m → n * room + room ≤ m * room
+rooms-apart n m room h = omega (mul-le-mul_right {m = suc n} {n = m} room (omega h), suc-mul n room)
+
+-- A file's room lies in the store.
+pub in-store : (archive room : ℕ) (f : files-Files) → Kept archive room f → (i : ℕ) → i < f.count
+    → (file f i).stored ≡ true → ((file f i).at + room ≤ room * 8) × ((file f i).length ≤ room)
+in-store archive room f k i i< s =
+    let was : _ = k.7 i i< s in
+    (omega (was.0.2, rooms-fit was.0.0 room (omega (was.0.1, k.1))), was.1)
+
+-- Two files' rooms don't meet.
+pub apart-rooms : (archive room : ℕ) (f : files-Files) → Kept archive room f → (i j : ℕ) → i < f.count → j < f.count → i ≢ j
+    → (file f i).stored ≡ true → (file f j).stored ≡ true
+    → ((file f i).at + room ≤ (file f j).at) ⊎ ((file f j).at + room ≤ (file f i).at)
+apart-rooms archive room f k i j i< j< ne si sj =
+    let a : _ = (k.7 i i< si).0 in
+    let b : _ = (k.7 j j< sj).0 in
+    let cases : (a.0 < b.0) ⊎ (b.0 < a.0) ⊎ (a.0 ≡ b.0) = omega in
+    elim cases [
+      inl l ↦ inl (omega (a.2, b.2, rooms-apart a.0 b.0 room l))
+    | inr r ↦ elim r [
+        inl g ↦ inr (omega (a.2, b.2, rooms-apart b.0 a.0 room g))
+      | inr e ↦ absurd (k.8 i j i< j< ne si sj (a.2 ∙ ap (λ n. n * room) e ∙ sym b.2)) ] ]
+
+-- ## One descriptor is replaced
+
+abbrev pub seated : files-Files → ℕ → files-Open → files-Files
+seated f d new = record f { slots = set f.slots d new }
+
+pub seat-kept : (archive room : ℕ) (f : files-Files) (d : ℕ) (new : files-Open) → Kept archive room f → d < 32
+    → (new.used ≡ true
+       → (new.file < f.count) × (new.offset ≤ (file f new.file).length)
+         × (new.write ≡ true → (file f new.file).stored ≡ true))
+    → Kept archive room (seated f d new)
+seat-kept archive room f d new k d< good =
+    ( k.0, k.1, k.2, length-set f.slots d new ∙ k.3, k.4, k.5, k.6, k.7, k.8
+    , (λ e e< used.
+        let cases : (e ≡ d) ⊎ (e < d) ⊎ (d < e) = omega in
+        elim cases [
+          inl same ↦
+            let it : opened (seated f d new) e ≡ new
+              = ap (λ n. opened (seated f d new) n) same ∙ get_or-set_same f.slots d new no_open (omega (k.3, d<)) in
+            let g : _ = good (sym (ap (λ o. o.used) it) ∙ used) in
+            rw it g
+        | inr way ↦
+            let other : opened (seated f d new) e ≡ opened f e
+              = get_or-set-ne f.slots d e new no_open
+                  (λ q. elim way [ inl l ↦ absurd (omega (l, q)) | inr g ↦ absurd (omega (g, q)) ]) in
+            rw other (k.9 e e< (sym (ap (λ o. o.used) other) ∙ used)) ])
+    , k.10, k.11 )

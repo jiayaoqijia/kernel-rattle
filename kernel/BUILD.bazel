@@ -1,0 +1,8 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "kernel",
+    axioms = ["kernel::machine::*"],
+    table_space = 4194304,
+    cc_deps = ["//stub"],
+)

@@ -1,0 +1,143 @@
+// Copyright 2026 The kernel-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Loading a program: a static, position-independent ELF file, which goes to the start of the window.
+
+use crate::machine::Frame;
+use crate::memory::{clear, number, put, put_word};
+use crate::paging::{self, BASE};
+
+ghost { from native.List use drop, take };
+
+/// One entry of the file's program headers.
+#[derive(Clone, Copy)]
+pub struct Segment {
+    pub kind: u64,
+    pub flags: u64,
+    pub offset: u64,
+    pub address: u64,
+    pub kept: u64,
+    pub size: u64,
+}
+
+/// Header `k`.
+#[total]
+fn segment(image: &[u8], table: usize, k: usize) -> Segment
+    requires { (table + k * 56 + 56 ≤ length image.now) × (k < 65536) }
+    ensures { result ≡ specs.segment image.now table k }
+{
+    let at = table + k * 56;
+    Segment {
+        kind: number(image, at, 4),
+        flags: number(image, at + 4, 4),
+        offset: number(image, at + 8, 8),
+        address: number(image, at + 16, 8),
+        kept: number(image, at + 32, 8),
+        size: number(image, at + 40, 8),
+    }
+}
+
+/// Loads the program into the first `limit` pages. Gives the address to start at, from the window's start.
+#[total]
+pub fn load(image: &[u8], tables: &mut [u64], pages: usize, limit: usize, user: &mut [u8]) -> Option<u64>
+    requires {
+        specs.Laid pages tables.old × (pages ≤ 262144) × (length user.old ≡ pages * 4096) × (limit ≤ pages)
+        × ((p : ℕ) → specs.entry tables.old p ≡ 0)
+    }
+    ensures laid { specs.Laid pages tables.new }
+    ensures above { (p : ℕ) → limit ≤ p → specs.entry tables.new p ≡ 0 }
+    ensures loaded { (e : ℕ) → result ≡ Some e → specs.Loaded image.now tables.new user.new × (e ≡ specs.number image.now 24 8) }
+{
+    if image.len() < 64 || number(image, 0, 4) != 1179403647 || number(image, 4, 1) != 2 || number(image, 16, 4) != 4063235 {
+        return None;
+    }
+    let table = number(image, 32, 8);
+    let count = number(image, 56, 2) as usize;
+    if number(image, 54, 2) != 56 || image.len() as u64 <= table || image.len() - (table as usize) < count * 56 || 65535 < count {
+        return None;
+    }
+    let table = table as usize;
+    let top = limit as u64 * 4096;
+    let mut floor = 0;
+    let mut k = 0;
+    while k < count {
+        let s = segment(image, table, k);
+        // One that names a loader isn't static.
+        if s.kind == 3 {
+            return None;
+        }
+        if s.kind == 1 && s.size != 0 {
+            if top < s.address || top - s.address < s.size || s.size < s.kept || s.address < floor as u64 * 4096 {
+                return None;
+            }
+            if image.len() as u64 <= s.offset || image.len() as u64 - s.offset < s.kept {
+                return None;
+            }
+            let address = s.address as usize;
+            let first = address / 4096;
+            let last = (address + s.size as usize + 4095) / 4096;
+            clear(user, first * 4096, (last - first) * 4096);
+            put(user, address, &image[s.offset as usize..s.offset as usize + s.kept as usize]);
+            paging::open(tables, pages, first, last - first, s.flags / 2 % 2 == 1, s.flags % 2 == 1);
+            floor = last;
+        }
+        k += 1;
+    }
+    Some(number(image, 24, 8))
+}
+
+/// How much of the window's end the arguments and the stack take, in pages.
+pub const STACK: usize = 2048;
+
+/// Opens the stack and puts the arguments there, as Linux does: their number, their addresses, and the texts.
+/// Gives where the stack begins, from the window's start.
+#[total]
+pub fn arrange(command: &[u8], tables: &mut [u64], pages: usize, user: &mut [u8]) -> Option<u64>
+    requires { specs.Laid pages tables.old × (pages ≤ 262144) × (length user.old ≡ pages * 4096) × (2048 ≤ pages) }
+    ensures laid { specs.Laid pages tables.new }
+    ensures { (s : ℕ) → result ≡ Some s → s < 1073741824 }
+    ensures below { (p : ℕ) → p < pages - 2048 → specs.entry tables.new p ≡ specs.entry tables.old p }
+    ensures memory { (a : ℕ) → a < (pages - 2048) * 4096 → specs.at user.new a ≡ specs.at user.old a }
+{
+    if 65536 < command.len() {
+        return None;
+    }
+    let first = pages - STACK;
+    clear(user, first * 4096, STACK * 4096);
+    paging::open(tables, pages, first, STACK, true, false);
+
+    // The texts, with a zero for each space, and a word for each text.
+    let texts = pages * 4096 - 65536 - 16;
+    let words = texts - 65536 * 8 - 64;
+    let mut count = 0;
+    let mut fresh = true;
+    let mut i = 0;
+    while i < command.len() {
+        if command[i] == 32 {
+            fresh = true;
+        } else {
+            user[texts + i] = command[i];
+            if fresh {
+                put_word(user, words + 8 + count * 8, BASE + (texts + i) as u64);
+                count += 1;
+                fresh = false;
+            }
+        }
+        i += 1;
+    }
+    put_word(user, words, count as u64);
+    // After the texts' addresses: a zero, no environment, and the size of a page.
+    put_word(user, words + 24 + count * 8, 6);
+    put_word(user, words + 32 + count * 8, 4096);
+    Some(words as u64)
+}
+
+/// The registers of a program that starts at `next` with its stack at `stack`.
+#[total]
+pub fn start(next: u64, stack: u64) -> Frame
+    ensures { result.next ≡ next }
+{
+    let mut registers = [0; 16];
+    registers[7] = stack;
+    Frame { registers, next, flags: 0, cause: 0, code: 0, address: 0 }
+}

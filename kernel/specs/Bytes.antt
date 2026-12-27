@@ -1,0 +1,28 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Memory and files as lists of numbers.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use List, [], drop, length, take, ℕ, ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌/◌, ◌∷◌
+from native.List use get_or
+
+-- The number at `i`, or zero past the end.
+abbrev pub at : List ℕ → ℕ → ℕ
+at l i = get_or l i 0
+
+-- `l` with the bytes `s` in place of those from `i` on.
+abbrev pub patch : List ℕ → ℕ → List ℕ → List ℕ
+patch l i s = take i l ++ (s ++ drop (i + length s) l)
+
+-- The eight bytes of a number, lowest first.
+abbrev pub word : ℕ → List ℕ
+word n =
+    [ n % 256, n / 256 % 256, n / 256 / 256 % 256, n / 256 / 256 / 256 % 256, n / 256 / 256 / 256 / 256 % 256
+    , n / 256 / 256 / 256 / 256 / 256 % 256, n / 256 / 256 / 256 / 256 / 256 / 256 % 256
+    , n / 256 / 256 / 256 / 256 / 256 / 256 / 256 % 256 ]
+
+-- The number of `size` bytes at `i`, lowest first.
+abbrev pub number : List ℕ → ℕ → ℕ → ℕ
+number l i zero = 0
+number l i (suc size) = at l i + 256 * number l (suc i) size

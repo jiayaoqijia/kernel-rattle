@@ -1,0 +1,184 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod Paging ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Bool, List, Some, [], false, inl, inr, length, true, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from native.List use get_elem?, get_elem?-eq-get_or
+from std.Path use ap, sym, ◌∙◌
+from Rattle.kernel.specs use Confined, Free, Laid, Reaches, allows, at, entry, first_word, leaf, link
+from Rattle.kernel.crate.needs use
+    paging-find-loop-i-preserved-goal, paging-find-returns-clause-miss-goal,
+    paging-find-returns-then-run-count-clause-hit-goal, paging-reach-loop-page-preserved-goal,
+    paging-reach-returns-then-entry-eq0-clause-miss-goal
+
+pub at-is : (l : List ℕ) (i : ℕ) {v : ℕ} → get_elem? l i ≡ Some v → at l i ≡ v
+at-is l i {v} is = grind (get_elem?-eq-get_or l 0 {n = i}, at_bound l i is, is)
+
+pub allows-open : (w : Bool) (e : ℕ) → e ≢ 0 → (w ≡ false) ⊎ (w ≡ true × (e / 2 % 2 ≢ 0)) → allows w e ≡ true
+allows-open w e n (inl f) = grind_qf (n, f)
+allows-open w e n (inr t) = grind_qf (n, t)
+
+pub allows-zero : (w : Bool) (e : ℕ) → e ≡ 0 → allows w e ≡ true → ⊥
+allows-zero w e z a = grind_qf (z, a)
+
+pub allows-closed : (w : Bool) (e : ℕ) → w ≡ true → e / 2 % 2 ≡ 0 → allows w e ≡ true → ⊥
+allows-closed w e t z a = grind_qf (t, z, a)
+
+pub paging-find-returns-then-run-count-clause-hit {𝓁} : paging-find-returns-then-run-count-clause-hit-goal {𝓁}
+paging-find-returns-then-run-count-clause-hit known f is =
+    let same : known.args.count ≡ known.loop-i.run + 1 = omega (known.run.is, known.if-run-count.is) in
+    let begins : f ≡ known.loop-i.i + 1 - known.args.count = grind_qf only (is) in
+    ( omega (known.loop-i.invariant.1, known.loop-i-test.is, begins, same, known.loop-i.invariant.0)
+    , λ p low high.
+        let cases : (p < known.loop-i.i) ⊎ (p ≡ known.loop-i.i) = omega (begins, same, high, known.loop-i.invariant.1) in
+        elim cases [
+          inl before ↦ known.loop-i.invariant.3 p (omega (begins, same, low, known.loop-i.invariant.1)) before
+        | inr last ↦
+            rw last (at-is known.args.tables.now (1536 + known.loop-i.i) known.element-tables.is ∙ known.if-tables-eq0.is) ] )
+
+pub paging-find-loop-i-preserved {𝓁} : paging-find-loop-i-preserved-goal {𝓁}
+paging-find-loop-i-preserved known =
+    let old : _ = known.loop-i.invariant in
+    let e : at known.args.tables.now (1536 + known.loop-i.i) ≡ known.element-tables.value
+      = at-is known.args.tables.now (1536 + known.loop-i.i) known.element-tables.is in
+    let next : known.i.result ≡ known.loop-i.i + 1 = known.i.is in
+    let more : known.loop-i.i < known.args.limit = known.loop-i-test.is in
+    elim known.after-if-tables-eq0.branch [
+      inl way ↦
+        let runs : known.after-if-tables-eq0.run ≡ known.loop-i.run + 1 = way.run-is ∙ way.run.is in
+        let short : known.loop-i.run + 1 ≢ known.args.count = λ q. way.if-run-count.is (way.run.is ∙ q) in
+        ( omega (next, more)
+        , omega (next, runs, old.1)
+        , omega (runs, short, old.2)
+        , (λ p low high.
+            let cases : (p < known.loop-i.i) ⊎ (p ≡ known.loop-i.i) = omega (next, high) in
+            elim cases [
+              inl before ↦ old.3 p (omega (low, next, runs, old.1)) before
+            | inr last ↦ rw last (e ∙ way.if-tables-eq0.is) ])
+        , λ f even before.
+            let w : _ = old.4 f even (omega (before, next, runs, old.1)) in
+            (w.0, w.1, omega (w.2, next, runs, old.1), w.3, w.4) )
+    | inr way ↦
+        ( omega (next, more)
+        , omega (way.run-is)
+        , omega (way.run-is, old.2)
+        , (λ p low high. absurd (omega (low, high, way.run-is)))
+        , λ f even before.
+            let cases : (f < known.loop-i.i - known.loop-i.run) ⊎ (known.loop-i.i - known.loop-i.run ≤ f) = omega in
+            elim cases [
+              inl far ↦
+                let w : _ = old.4 f even far in
+                (w.0, w.1, omega (w.2, next, way.run-is, old.1), w.3, w.4)
+            | inr near ↦ elim way.not-then-tables-eq0.branch [
+                inl taken ↦
+                  ( known.loop-i.i
+                  , omega (before, next, way.run-is)
+                  , omega (next, way.run-is)
+                  , omega (near, old.1, old.2)
+                  , λ z. taken.if-tables-eq0.is (sym e ∙ z))
+              | inr odd ↦
+                  let same : f ≡ known.loop-i.i = omega (near, before, next, way.run-is, odd.if-run-ne0.is) in
+                  absurd (odd.if-i-eq0.is (sym (ap (λ n. n % known.args.step) same) ∙ even)) ] ] ) ]
+
+pub paging-find-returns-clause-miss {𝓁} : paging-find-returns-clause-miss-goal {𝓁}
+paging-find-returns-clause-miss known _ f even free =
+    let old : _ = known.loop-i.invariant in
+    let cases : (f < known.loop-i.i - known.loop-i.run) ⊎ (known.loop-i.i - known.loop-i.run ≤ f) = omega in
+    elim cases [
+      inl far ↦
+        let w : _ = old.4 f even far in
+        w.4 (free.1 w.0 w.1 w.3)
+    | inr near ↦ absurd (omega (near, free.0, known.loop-i-test.is, old.1, old.2)) ]
+
+pub paging-reach-returns-then-entry-eq0-clause-miss {𝓁} : paging-reach-returns-then-entry-eq0-clause-miss-goal {𝓁}
+paging-reach-returns-then-entry-eq0-clause-miss known _ s r =
+    let old : _ = known.loop-page.invariant in
+    let e : at known.args.tables.now (1536 + known.loop-page.page) ≡ known.element-tables.value
+      = at-is known.args.tables.now (1536 + known.loop-page.page) known.element-tables.is in
+    let same : s ≡ known.start.result = omega (r.0, known.start.is) in
+    let in_range : known.loop-page.page * 4096 < s + known.args.length
+      = omega (same, known.loop-page-test.is, known.last.is, known.requires.2) in
+    let may : allows known.args.write (entry known.args.tables.now known.loop-page.page) ≡ true
+      = r.2 known.loop-page.page (omega (same, old.0)) in_range in
+    elim known.after-if-entry-eq0-2.branch [
+      inl way ↦ allows-zero known.args.write _ (e ∙ way.if-entry-eq0.is) may
+    | inr way ↦
+        allows-closed known.args.write _ way.if-write.is
+          (ap (λ v. v / 2 % 2) e ∙ way.if-entry-eq0-then-write.is) may ]
+
+pub paging-reach-loop-page-preserved {𝓁} : paging-reach-loop-page-preserved-goal {𝓁}
+paging-reach-loop-page-preserved known =
+    let old : _ = known.loop-page.invariant in
+    let e : at known.args.tables.now (1536 + known.loop-page.page) ≡ known.element-tables.value
+      = at-is known.args.tables.now (1536 + known.loop-page.page) known.element-tables.is in
+    let how : (known.args.write ≡ false) ⊎ ((known.args.write ≡ true) × (known.element-tables.value / 2 % 2 ≢ 0))
+      = elim known.not-then-write.branch [
+          inl way ↦ inl way.if-write.is
+        | inr way ↦ inr (way.if-write.is, way.if-entry-eq0-then-write.is) ] in
+    ( omega (old.0, known.page-2.is)
+    , omega (known.loop-page-test.is, known.page-2.is)
+    , λ p low high.
+        let cases : (p < known.loop-page.page) ⊎ (p ≡ known.loop-page.page) = omega (high, known.page-2.is) in
+        elim cases [
+          inl before ↦ old.2 p low before
+        | inr last ↦
+            rw (last, e) (allows-open known.args.write known.element-tables.value known.if-entry-eq0.is how) ] )
+
+-- ## The kernel's tables keep the program in its own memory
+
+pub laid-leaves : (pages : ℕ) (tables : List ℕ) → Laid pages tables → (n : ℕ) → n < 512
+    → (i : ℕ) → i < 512
+    → (at tables ((3 + n) * 512 + i) ≡ 0)
+      ⊎ ((p : ℕ) × (p < pages) × (write : Bool) × (run : Bool) × (at tables ((3 + n) * 512 + i) ≡ leaf p write run))
+laid-leaves pages tables laid n n< i i< =
+    let where_ : (3 + n) * 512 + i ≡ 1536 + (n * 512 + i) = omega in
+    rw where_
+      (elim (laid.2 (n * 512 + i) (omega (n<, i<))) [
+        inl z ↦ inl z
+      | inr o ↦ inr (n * 512 + i, o.0, o.1, o.2, o.3) ])
+
+pub confined : (pages : ℕ) (tables : List ℕ) → Laid pages tables → Confined pages tables
+confined pages tables laid = (laid.1 0 omega, λ i i> i<. root i i> i<)
+  where
+    word : (i : ℕ) → i < 1536 → at tables i ≡ first_word i
+    word = laid.1
+    last : (i : ℕ) → i < 512
+        → (at tables (2 * 512 + i) ≡ 0)
+          ⊎ ((n : ℕ) × (n * 512 + 512 ≤ length tables) × (at tables (2 * 512 + i) ≡ link n)
+             × ((j : ℕ) → j < 512
+                → (at tables (n * 512 + j) ≡ 0)
+                  ⊎ ((p : ℕ) × (p < pages) × (write : Bool) × (run : Bool) × (at tables (n * 512 + j) ≡ leaf p write run))))
+    last i i< =
+        inr ( 3 + i, omega (laid.0, i<)
+            , word (2 * 512 + i) (omega i<) ∙ grind_qf (i<)
+            , laid-leaves pages tables laid i i<)
+    middle : (i : ℕ) → i < 512
+        → (at tables (1 * 512 + i) ≡ 0)
+          ⊎ ((n : ℕ) × (n * 512 + 512 ≤ length tables) × (at tables (1 * 512 + i) ≡ link n)
+             × ((j : ℕ) → j < 512
+                → (at tables (n * 512 + j) ≡ 0)
+                  ⊎ ((m : ℕ) × (m * 512 + 512 ≤ length tables) × (at tables (n * 512 + j) ≡ link m)
+                     × ((k : ℕ) → k < 512
+                        → (at tables (m * 512 + k) ≡ 0)
+                          ⊎ ((p : ℕ) × (p < pages) × (write : Bool) × (run : Bool) × (at tables (m * 512 + k) ≡ leaf p write run))))))
+    middle zero i< = inr (2, omega (laid.0), word 512 omega ∙ grind_qf, last)
+    middle (suc i) i< = inl (word (1 * 512 + suc i) (omega i<) ∙ grind_qf (i<))
+    root : (i : ℕ) → 0 < i → i < 512
+        → (at tables i ≡ 0)
+          ⊎ ((n : ℕ) × (n * 512 + 512 ≤ length tables) × (at tables i ≡ link n)
+             × ((j : ℕ) → j < 512
+                → (at tables (n * 512 + j) ≡ 0)
+                  ⊎ ((n₂ : ℕ) × (n₂ * 512 + 512 ≤ length tables) × (at tables (n * 512 + j) ≡ link n₂)
+                     × ((j₂ : ℕ) → j₂ < 512
+                        → (at tables (n₂ * 512 + j₂) ≡ 0)
+                          ⊎ ((m : ℕ) × (m * 512 + 512 ≤ length tables) × (at tables (n₂ * 512 + j₂) ≡ link m)
+                             × ((k : ℕ) → k < 512
+                                → (at tables (m * 512 + k) ≡ 0)
+                                  ⊎ ((p : ℕ) × (p < pages) × (write : Bool) × (run : Bool) × (at tables (m * 512 + k) ≡ leaf p write run))))))))
+    root zero i> i< = absurd (omega i>)
+    root (suc zero) i> i< = inr (1, omega (laid.0), word 1 omega ∙ grind_qf, middle)
+    root (suc (suc i)) i> i< = inl (word (suc (suc i)) (omega i<) ∙ grind_qf (i<))

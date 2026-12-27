@@ -1,0 +1,170 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use Bool, List, drop, false, length, take, true, ℕ, ⊤, ◌%◌, ◌++◌, ◌^◌, ◌≢◌, ◌+◌, ◌-◌, ◌/◌, ◌*◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.kernel.crate.given use
+    files-busy-given, files-find-given, files-octal-given, files-same-given, files-scan-given, files-text-given, memory-number-given
+from Rattle.kernel.crate.given use calls-free_slot-given, calls-text_at-given
+from Rattle.kernel.crate.given use
+    main-given, program-arrange-given, program-load-given, report-files-given, report-hexadecimal-given, report-octal-given
+from Rattle.kernel.crate.given use paging-close-given, paging-find-given, paging-open-given, paging-prepare-given, paging-reach-given
+from native.List use get_elem?
+from Rattle.kernel.specs use InArchive, InPlace, Kept, Laid, Reaches, Ready, allows, at, entry, file, first_word, leaf, name_of, number, octal, opened, segment, text
+
+abbrev pub paging-prepare {𝓁} : paging-prepare-given {𝓁, _}
+paging-prepare = record {
+  loop-i = λ now.
+    (length now.tables.old ≡ 263680) × (now.i ≤ 263680) × ((j : ℕ) → j < now.i → at now.tables.old j ≡ first_word j);
+  loop-i-measure = λ now. length now.tables - now.i;
+}
+
+abbrev pub paging-open {𝓁} : paging-open-given {𝓁, _}
+paging-open = record {
+  loop-i = λ now.
+    Laid now.pages now.tables.old × (now.i ≤ now.count)
+    × ((p : ℕ) → now.first ≤ p → p < now.first + now.i → entry now.tables.old p ≡ leaf p now.write now.run)
+    × ((p : ℕ) → (p < now.first) ⊎ (now.first + now.i ≤ p) → entry now.tables.old p ≡ entry now.args.tables.old p);
+  loop-i-measure = λ now. now.count - now.i;
+}
+
+abbrev pub paging-close {𝓁} : paging-close-given {𝓁, _}
+paging-close = record {
+  loop-i = λ now.
+    Laid now.pages now.tables.old × (now.i ≤ now.count)
+    × ((p : ℕ) → now.first ≤ p → p < now.first + now.i → entry now.tables.old p ≡ 0)
+    × ((p : ℕ) → (p < now.first) ⊎ (now.first + now.i ≤ p) → entry now.tables.old p ≡ entry now.args.tables.old p);
+  loop-i-measure = λ now. now.count - now.i;
+}
+
+-- `run` closed pages end at `i`, no run before that is long enough, and the page before them is open.
+abbrev pub paging-find {𝓁} : paging-find-given {𝓁, _}
+paging-find = record {
+  loop-i = λ now.
+    (now.i ≤ now.limit) × (now.run ≤ now.i) × (now.run < now.count)
+    × ((p : ℕ) → now.i - now.run ≤ p → p < now.i → entry now.tables.now p ≡ 0)
+    × ((f : ℕ) → f % now.step ≡ 0 → f < now.i - now.run → (p : ℕ) × (f ≤ p) × (p < now.i - now.run) × (p < f + now.count)
+       × (entry now.tables.now p ≡ 0 → ⊥));
+  loop-i-measure = λ now. now.limit - now.i;
+}
+
+abbrev pub paging-reach {𝓁} : paging-reach-given {𝓁, _}
+paging-reach = record {
+  loop-page = λ now.
+    (now.start / 4096 ≤ now.page) × (now.page ≤ now.last + 1)
+    × ((p : ℕ) → now.start / 4096 ≤ p → p < now.page → allows now.write (entry now.tables.now p) ≡ true);
+  loop-page-measure = λ now. now.last + 1 - now.page;
+}
+
+abbrev pub memory-number {𝓁} : memory-number-given {𝓁, _}
+memory-number = record {
+  loop-i = λ now.
+    (now.i ≤ now.size) × (now.value ≡ number now.from.now (now.at + now.i) (now.size - now.i))
+    × (now.value < 256 ^ (now.size - now.i));
+  loop-i-measure = λ now. now.i;
+}
+
+abbrev pub files-same {𝓁} : files-same-given {𝓁, _}
+files-same = record {
+  loop-i = λ now.
+    (length now.a.now ≡ length now.b.now) × (now.i ≤ length now.a.now)
+    × ((j : ℕ) → j < now.i → get_elem? now.a.now j ≡ get_elem? now.b.now j);
+  loop-i-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub files-find {𝓁} : files-find-given {𝓁, _}
+files-find = record {
+  loop-i = λ now.
+    (now.i ≤ now.files.now.count) × ((j : ℕ) → j < now.i → name_of now.files.now j ≢ now.name.now);
+  loop-i-measure = λ now. now.files.count - now.i;
+}
+
+abbrev pub files-octal {𝓁} : files-octal-given {𝓁, _}
+files-octal = record {
+  loop-i = λ now.
+    (now.i ≤ length now.field.now) × (octal now.value (drop now.i now.field.now) ≡ octal 0 now.field.now)
+    × (now.value < 8 ^ now.i);
+  loop-i-measure = λ now. length now.field - now.i;
+}
+
+abbrev pub files-text {𝓁} : files-text-given {𝓁, _}
+files-text = record {
+  loop-i = λ now.
+    (now.i ≤ length now.field.now) × (now.i + text (drop now.i now.field.now) ≡ text now.field.now);
+  loop-i-measure = λ now. length now.field - now.i;
+}
+
+abbrev pub files-busy {𝓁} : files-busy-given {𝓁, _}
+files-busy = record {
+  loop-d = λ now.
+    (now.d ≤ 32)
+    × ((d : ℕ) → d < now.d → (opened now.files.now d).used ≡ true → (opened now.files.now d).file ≢ now.i);
+  loop-d-measure = λ now. 32 - now.d;
+}
+
+abbrev pub files-scan {𝓁} : files-scan-given {𝓁, _}
+files-scan = record {
+  loop-files = λ now.
+    Kept (length now.archive.now) now.room now.files × (now.files.rooms ≡ 0) × (now.at ≤ length now.archive.now)
+    × ((i : ℕ) → i < now.files.count → InArchive now.archive.now (file now.files i))
+    × ((d : ℕ) → d < 32 → (opened now.files d).used ≡ false);
+  loop-files-measure = λ now. length now.archive - now.at;
+}
+
+abbrev pub calls-text_at {𝓁} : calls-text_at-given {𝓁, _}
+calls-text_at = record {
+  loop-tables = λ now.
+    (now.i ≤ 100)
+    × ((j : ℕ) → j < now.i
+       → (s : ℕ) × Reaches now.pages now.tables.now (now.address + j) 1 false s
+         × (at now.name.old j ≡ at now.user.now s));
+  loop-tables-measure = λ now. 100 - now.i;
+}
+
+abbrev pub calls-free_slot {𝓁} : calls-free_slot-given {𝓁, _}
+calls-free_slot = record {
+  loop-d = λ now. (3 ≤ now.d) × (now.d ≤ 32);
+  loop-d-measure = λ now. 32 - now.d;
+}
+
+abbrev pub program-load {𝓁} : program-load-given {𝓁, _}
+program-load = record {
+  loop-k = λ now.
+    Laid now.pages now.tables.old × (now.k ≤ now.count) × (now.floor ≤ now.limit)
+    × ((p : ℕ) → now.floor ≤ p → entry now.tables.old p ≡ 0)
+    × ((k : ℕ) → k < now.k → (segment now.image.now now.table k).kind ≡ 1
+       → (segment now.image.now now.table k).size ≢ 0
+       → ((segment now.image.now now.table k).address + (segment now.image.now now.table k).size ≤ now.floor * 4096)
+         × InPlace now.image.now now.tables.old now.user.old (segment now.image.now now.table k));
+  loop-k-measure = λ now. now.count - now.k;
+}
+
+abbrev pub program-arrange {𝓁} : program-arrange-given {𝓁, _}
+program-arrange = record {
+  loop-i = λ now.
+    (now.i ≤ length now.command.now) × (now.count ≤ now.i)
+    × ((a : ℕ) → a < (now.pages - 2048) * 4096 → at now.user.old a ≡ at now.args.user.old a);
+  loop-i-measure = λ now. length now.command - now.i;
+}
+
+abbrev pub report-hexadecimal {𝓁} : report-hexadecimal-given {𝓁, _}
+report-hexadecimal = record { loop-i = λ now. (2 ≤ now.i) × (now.i ≤ 18); loop-i-measure = λ now. now.i }
+
+abbrev pub report-octal {𝓁} : report-octal-given {𝓁, _}
+report-octal = record { loop-i = λ now. now.i ≤ now.digits; loop-i-measure = λ now. now.i }
+
+abbrev pub report-files {𝓁} : report-files-given {𝓁, _}
+report-files = record {
+  loop-i = λ now. now.i ≤ now.files.now.count;
+  loop-j = λ now. (now.j ≤ 512) × (now.sum ≤ now.j * 255);
+}
+
+abbrev pub main {𝓁} : main-given {𝓁, _}
+main = record {
+  loop-words = λ now. now.words ≤ length now.command.now;
+  loop-frame = λ now.
+    Ready now.pages now.tables.old now.user.old now.store.old now.archive.now now.room now.files
+    × (now.frame.next < 140737488355328);
+}

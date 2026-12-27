@@ -1,0 +1,15 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+pub mod Bytes
+pub mod Calls
+pub mod Files
+pub mod Paging
+pub mod Program
+
+pub from Rattle.kernel.specs.Bytes use at, number, patch, word
+pub from Rattle.kernel.specs.Files use Created, InArchive, Kept, contents, file, name_of, octal, opened, text
+pub from Rattle.kernel.specs.Paging use Confined, Free, Laid, MayWrite, Reaches, allows, entry, first_word, leaf, link
+pub from Rattle.kernel.specs.Calls use
+    DoesAdvise, DoesClose, DoesGive, DoesMap, DoesOpen, DoesRead, DoesUnmap, DoesWrite, Ready, error, moved
+pub from Rattle.kernel.specs.Program use InPlace, Loaded, segment

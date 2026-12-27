@@ -1,0 +1,118 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What each system call does. A name with `after_` is the state after it.
+
+from RattleGenerated.Prelude use
+    Bool, List, cond, drop, eqb, false, length, min, not, take, true, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.List use get_or, replicate, set
+from Rattle.kernel.types use files-Files, files-Open
+from Rattle.kernel.specs.Bytes use at, patch
+from Rattle.kernel.specs.Files use Created, Kept, contents, file, name_of, opened
+from Rattle.kernel.specs.Paging use Free, Laid, Reaches, entry, leaf
+
+abbrev pub error : ℕ → ℕ
+error e = 18446744073709551616 - e
+
+-- What the kernel keeps true between any two calls.
+abbrev pub Ready : ℕ → List ℕ → List ℕ → List ℕ → List ℕ → ℕ → files-Files → Type 0
+Ready pages tables user store archive room files =
+    Laid pages tables × (pages ≤ 262144) × (length user ≡ pages * 4096)
+    × Kept (length archive) room files × (room * 8 ≤ length store)
+    × (length archive ≤ 4294967296) × (length store ≤ 4294967296)
+
+-- Descriptor `d` after `n` more bytes.
+abbrev pub moved : files-Files → ℕ → ℕ → files-Files
+moved files d n =
+    record files { slots = set files.slots d (record (opened files d) { offset = (opened files d).offset + n }) }
+
+abbrev pub CanRead : files-Files → ℕ → Type 0
+CanRead files d = (d < 32) × ((opened files d).used ≡ true) × ((opened files d).read ≡ true)
+
+abbrev pub CanWrite : files-Files → ℕ → Type 0
+CanWrite files d = (d < 32) × ((opened files d).used ≡ true) × ((opened files d).write ≡ true)
+
+abbrev pub DoesRead :
+    ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → files-Files → files-Files → ℕ → ℕ → ℕ → ℕ → Type 0
+DoesRead pages tables user after_user archive store files after_files d address count result =
+    let whole : List ℕ = contents archive store files (opened files d).file in
+    let n : ℕ = min count (length whole - (opened files d).offset) in
+    ((after_user ≡ user) × (after_files ≡ files)
+     × (((d ≡ 0) × ((opened files d).used ≡ false) × (result ≡ 0))
+        ⊎ ((CanRead files d → ⊥) × (result ≡ error 9))
+        ⊎ (CanRead files d × (n ≡ 0) × (result ≡ 0))
+        ⊎ (CanRead files d × ((s : ℕ) → Reaches pages tables address n true s → ⊥) × (result ≡ error 14))))
+    ⊎ (CanRead files d × (0 < n) × (result ≡ n) × (after_files ≡ moved files d n)
+       × ((s : ℕ) × Reaches pages tables address n true s
+          × (after_user ≡ patch user s (take n (drop (opened files d).offset whole)))))
+
+abbrev pub DoesWrite :
+    ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → files-Files → files-Files → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+DoesWrite pages tables user archive store after_store files after_files room d address count result =
+    let f : ℕ = (opened files d).file in
+    let o : ℕ = (opened files d).offset in
+    ((after_store ≡ store) × (after_files ≡ files)
+     × ((((d ≡ 1) ⊎ (d ≡ 2)) × ((result ≡ min count (pages * 4096)) ⊎ (result ≡ error 14)))
+        ⊎ ((d ≢ 1) × (d ≢ 2) × (CanWrite files d → ⊥) × (result ≡ error 9))
+        ⊎ (CanWrite files d
+           × (((count ≡ 0) × (result ≡ 0))
+              ⊎ ((o ≡ room) × (result ≡ error 28))
+              ⊎ (((s : ℕ) → Reaches pages tables address (min count (room - o)) false s → ⊥) × (result ≡ error 14))))))
+    ⊎ (CanWrite files d × (0 < result) × (result ≡ min count (room - o))
+       × ((s : ℕ) × Reaches pages tables address result false s
+          × (contents archive after_store after_files f
+             ≡ patch (contents archive store files f) o (take result (drop s user))))
+       × (after_files.count ≡ files.count) × (after_files.slots ≡ (moved files d result).slots)
+       × ((j : ℕ) → j < files.count → name_of after_files j ≡ name_of files j)
+       × ((j : ℕ) → j < files.count → j ≢ f → contents archive after_store after_files j ≡ contents archive store files j))
+
+-- Descriptor `d` is new, at the start of a file of this name. If the call made the file, or emptied it,
+-- `Created` says so.
+abbrev pub DoesOpen : files-Files → files-Files → List ℕ → ℕ → ℕ → Type 0
+DoesOpen files after_files name flags result =
+    ((after_files ≡ files) × ((e : ℕ) × (0 < e) × (e < 4096) × (result ≡ error e)))
+    ⊎ ((3 ≤ result) × (result < 32) × ((opened files result).used ≡ false)
+       × ((middle : files-Files)
+          × ((middle ≡ files) ⊎ Created files middle name (opened after_files result).file)
+          × (name_of middle (opened after_files result).file ≡ name)
+          × (after_files ≡ record middle { slots = set files.slots result (opened after_files result) }))
+       × ((opened after_files result).used ≡ true) × ((opened after_files result).offset ≡ 0)
+       × ((opened after_files result).write ≡ not (eqb (flags % 4) 0))
+       × ((opened after_files result).read ≡ not (eqb (flags % 4) 1)))
+
+abbrev pub DoesClose : files-Files → files-Files → ℕ → ℕ → Type 0
+DoesClose files after_files d result =
+    ((after_files ≡ files) × ((d < 3 × (result ≡ 0)) ⊎ (((d < 32 × ((opened files d).used ≡ true)) → ⊥) × (result ≡ error 9))))
+    ⊎ ((3 ≤ d) × (d < 32) × ((opened files d).used ≡ true) × (result ≡ 0)
+       × (after_files ≡ record files { slots = set files.slots d (record (opened files d) { used = false }) }))
+
+-- New pages that nobody had, and all zeros.
+abbrev pub DoesMap : ℕ → List ℕ → List ℕ → List ℕ → List ℕ → ℕ → ℕ → ℕ → Type 0
+DoesMap limit tables after_tables user after_user size protection result =
+    let count : ℕ = (size + 4095) / 4096 in
+    ((after_tables ≡ tables) × (after_user ≡ user) × ((result ≡ error 22) ⊎ (result ≡ error 12)))
+    ⊎ ((f : ℕ) × Free limit tables f count × (result ≡ 549755813888 + f * 4096)
+       × (after_user ≡ patch user (f * 4096) (replicate (count * 4096) 0))
+       × ((p : ℕ) → f ≤ p → p < f + count
+          → entry after_tables p ≡ leaf p (eqb (protection / 2 % 2) 1) (eqb (protection / 4 % 2) 1))
+       × ((p : ℕ) → (p < f) ⊎ (f + count ≤ p) → entry after_tables p ≡ entry tables p))
+
+abbrev pub DoesUnmap : ℕ → List ℕ → List ℕ → ℕ → ℕ → ℕ → Type 0
+DoesUnmap pages tables after_tables address size result =
+    let count : ℕ = (size + 4095) / 4096 in
+    ((after_tables ≡ tables) × (result ≡ error 22))
+    ⊎ ((f : ℕ) × (address ≡ 549755813888 + f * 4096) × (f + count ≤ pages) × (result ≡ 0)
+       × ((p : ℕ) → f ≤ p → p < f + count → entry after_tables p ≡ 0)
+       × ((p : ℕ) → (p < f) ⊎ (f + count ≤ p) → entry after_tables p ≡ entry tables p))
+
+abbrev pub DoesGive : ℕ → List ℕ → List ℕ → List ℕ → ℕ → List ℕ → ℕ → Type 0
+DoesGive pages tables user after_user address bytes result =
+    ((after_user ≡ user) × ((s : ℕ) → Reaches pages tables address (length bytes) true s → ⊥) × (result ≡ error 14))
+    ⊎ ((s : ℕ) × Reaches pages tables address (length bytes) true s × (after_user ≡ patch user s bytes) × (result ≡ 0))
+
+abbrev pub DoesAdvise : ℕ → List ℕ → List ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+DoesAdvise pages tables user after_user address size advice result =
+    let n : ℕ = (size + 4095) / 4096 * 4096 in
+    ((after_user ≡ user) × ((result ≡ 0) ⊎ (result ≡ error 22) ⊎ (result ≡ error 12)))
+    ⊎ ((advice ≡ 4) × ((s : ℕ) × Reaches pages tables address n true s × (after_user ≡ patch user s (replicate n 0)))
+       × (result ≡ 0))

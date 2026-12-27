@@ -1,0 +1,63 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod Main ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use List, Some, length, ℕ, ◌+◌, ◌/◌, ◌<◌, ◌≡◌, ◌≤◌
+from native.List use get_elem?
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.kernel.types use files-File, files-Files
+from Rattle.kernel.specs use Confined, InArchive, Kept, file
+from Rattle.kernel.specs.Files use no_file
+from Rattle.kernel.crate.proofs.Files use item-is
+from Rattle.kernel.crate.proofs.Paging use confined
+from Rattle.kernel.crate.needs use
+    main-index-image-requires-goal,
+    main-machine_run-requires-goal,
+    main-overflow_add-image-goal,
+    report-files-index-requires-goal,
+    report-files-overflow_add-at-goal
+
+-- The program's file lies in the archive.
+within : (archive : List ℕ) (room : ℕ) (f : files-Files) (i : ℕ) {v : files-File} → Kept (length archive) room f
+    → ((i : ℕ) → i < f.count → InArchive archive (file f i)) → i < f.count → get_elem? f.files i ≡ Some v
+    → v.at + v.length ≤ length archive
+within archive room f i {v} k from i< here =
+    subst (λ x. x.at + x.length ≤ length archive) (item-is f.files no_file i here) (k.6 i i< (from i i<).1)
+
+pub main-overflow_add-image {𝓁} : main-overflow_add-image-goal {𝓁}
+main-overflow_add-image known =
+    let archive : List ℕ = known.machine_memory-memory.result.archive.now in
+    omega ( within archive known.room.result known.scan-files.result known.in-Some.field-0 known.scan-files.ensures.value.0
+              known.scan-files.ensures.from (known.find.ensures.hit known.in-Some.field-0 known.in-Some.is).0 known.element-files-files.is
+          , known.machine_memory-memory.ensures.value.4, known.wide_words.address_space )
+
+pub main-index-image-requires {𝓁} : main-index-image-requires-goal {𝓁}
+main-index-image-requires known =
+    ( omega
+    , within known.machine_memory-memory.result.archive.now known.room.result known.scan-files.result known.in-Some.field-0
+        known.scan-files.ensures.value.0 known.scan-files.ensures.from
+        (known.find.ensures.hit known.in-Some.field-0 known.in-Some.is).0 known.element-files-files.is )
+
+-- Each time the program runs, its page tables lead only to its own memory.
+pub main-machine_run-requires {𝓁} : main-machine_run-requires-goal {𝓁}
+main-machine_run-requires known =
+    let ready : _ = known.loop-frame.invariant.0 in
+    let pages : length known.loop-frame.user / 4096 ≡ known.pages.result = omega (ready.2) in
+    ( subst (λ n. Confined n known.loop-frame.tables) (sym pages) (confined known.pages.result known.loop-frame.tables ready.0)
+    , known.loop-frame.invariant.1 )
+
+pub report-files-overflow_add-at {𝓁} : report-files-overflow_add-at-goal {𝓁}
+report-files-overflow_add-at known =
+    let is : _ = item-is known.args.files.now.files no_file known.loop-i.i known.element-files-files.is in
+    omega ( subst (λ x. x.at + x.length ≤ length known.args.store.now) is
+              (known.requires.3 known.loop-i.i known.loop-i-test.is (ap (λ x. x.stored) is ∙ known.if-stored.is))
+          , known.requires.2, known.wide_words.address_space )
+
+pub report-files-index-requires {𝓁} : report-files-index-requires-goal {𝓁}
+report-files-index-requires known =
+    let is : _ = item-is known.args.files.now.files no_file known.loop-i.i known.element-files-files.is in
+    ( omega
+    , subst (λ x. x.at + x.length ≤ length known.args.store.now) is
+        (known.requires.3 known.loop-i.i known.loop-i-test.is (ap (λ x. x.stored) is ∙ known.if-stored.is)) )

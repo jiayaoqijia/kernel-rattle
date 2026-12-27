@@ -1,0 +1,30 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A program in memory, as its ELF file describes it.
+
+from RattleGenerated.Prelude use List, cond, eqb, ltb, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌
+from Rattle.kernel.types use program-Segment
+from Rattle.kernel.specs.Bytes use at, number
+from Rattle.kernel.specs.Paging use entry, leaf
+
+-- Program header `k` of the table at `table`.
+abbrev pub segment : List ℕ → ℕ → ℕ → program-Segment
+segment image table k =
+    record { kind = number image (table + k * 56) 4; flags = number image (table + k * 56 + 4) 4
+           ; offset = number image (table + k * 56 + 8) 8; address = number image (table + k * 56 + 16) 8
+           ; kept = number image (table + k * 56 + 32) 8; size = number image (table + k * 56 + 40) 8 }
+
+-- The bytes of a segment come from the file, and then they are zeros. Its pages allow what its flags say.
+abbrev pub InPlace : List ℕ → List ℕ → List ℕ → program-Segment → Type 0
+InPlace image tables user s =
+    ((i : ℕ) → i < s.size → at user (s.address + i) ≡ cond (ltb i s.kept) (at image (s.offset + i)) 0)
+    × ((p : ℕ) → s.address / 4096 ≤ p → p * 4096 < s.address + s.size
+       → entry tables p ≡ leaf p (eqb (s.flags / 2 % 2) 1) (eqb (s.flags % 2) 1))
+
+-- Each segment to load is in its place.
+abbrev pub Loaded : List ℕ → List ℕ → List ℕ → Type 0
+Loaded image tables user =
+    (k : ℕ) → k < number image 56 2
+    → (segment image (number image 32 8) k).kind ≡ 1 → (segment image (number image 32 8) k).size ≢ 0
+    → InPlace image tables user (segment image (number image 32 8) k)
