@@ -1,0 +1,394 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The calls that have to do with other programs, and how a call's answer comes to the program.
+
+from RattleGenerated.Prelude use ThisTarget
+mod ServeTable ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use Bool, List, Ok, Result, Some, [], bit_or, cond, eqb, false, inl, inr, refl, true, ℕ, ◌%◌, ◌&&◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.List use get_elem?, set
+from std.Path use ap, subst, sym, ◌∙◌
+from native.Bits use two-pow-lt-two-pow
+from native.List use get_or-set_same, get_or-set-ne, length-set
+from Rattle.kernel.types use
+    Continues, Ends, Live, Value, Wait, calls-Answer, files-Files, programs-Outcome, programs-Program, signals-Action
+from Rattle.kernel.specs use
+    volume_of, DoesAnswer, DoesFinish, DoesFork, DoesKill, DoesWait, Healthy, OnlyPending, Others, Planned, RelatedTable, Wanted, at, called, error, has, no_program, harmless,
+    posted, program, state, with
+from Rattle.kernel.specs.Programs use no_action
+from Rattle.kernel.specs.Table use changing_calls, first, flag, fourth, low, related_calls, second, third
+from Rattle.kernel.crate.proofs.CallTable use alike, disjoint, never, out, two
+from Rattle.kernel.crate.proofs.NameCalls use item-at
+from Rattle.kernel.crate.proofs.Programs use new-here, new-there, pending-trans, prog-is
+from Rattle.kernel.crate.needs use
+    programs-change-returns-clause-table-goal,
+    programs-common-returns-clause-table-goal,
+    programs-finish-returns-in-Value-clause-does-goal,
+    programs-kill-loop-w-preserved-goal,
+    programs-post-returns-clause-does-goal,
+    programs-prepare-returns-clause-hit-goal,
+    programs-relate-returns-clause-table-goal,
+    programs-relate-returns-then-call-eq200-clause-table-goal,
+    programs-relate-returns-then-call-eq61-clause-table-goal,
+    programs-relate-returns-then-r-eq1-clause-table-goal,
+    programs-serve-returns-clause-apart-goal,
+    programs-serve-returns-clause-table-goal,
+    programs-serve-returns-in-None-clause-table-goal,
+    programs-serve-returns-in-Some-clause-table-goal,
+    programs-serve-returns-then-call-eq231-clause-table-goal,
+    programs-serve-returns-then-call-eq234-clause-table-goal,
+    programs-serve-returns-then-cause-lt48-clause-table-goal,
+    signals-with-returns-goal
+
+-- ## Signals
+
+pub signals-with-returns {𝓁} : signals-with-returns-goal {𝓁}
+signals-with-returns known =
+    let small : 2 ^ (known.args.n - 1) < 2 ^ 64 = two-pow-lt-two-pow (known.args.n - 1) 64 (omega (known.requires)) in
+    ap (bit_or known.args.set) (grind only (small))
+
+unlike : (h k : ℕ) → ¬ (h ≡ k) → eqb h k ≡ false
+unlike h k a = grind only (a)
+
+both-off : (b : Bool) → (b && false) ≡ false
+both-off false = refl
+both-off true = refl
+
+-- Whether the signal does nothing to the program.
+abbrev idle_for : ℕ → ℕ → Bool
+idle_for h n = eqb h 1 || (eqb h 0 && harmless n)
+
+comes : (h n : ℕ) → ¬ (h ≡ 1) → (¬ (h ≡ 0)) ⊎ (harmless n ≡ false) → idle_for h n ≡ false
+comes h n a (inl b) = rw (unlike h 1 a, unlike h 0 b) refl
+comes h n a (inr b) = rw (unlike h 1 a, b) (both-off (eqb h 0))
+
+stays : (h n : ℕ) → (h ≡ 1) ⊎ ((h ≡ 0) × (harmless n ≡ true)) → idle_for h n ≡ true
+stays h n (inl a) = rw a refl
+stays h n (inr (a, b)) = rw (a, b) refl
+
+-- What came to one program, whose action for the signal is `a`.
+posted-as : (p : programs-Program) (n : ℕ) {a : signals-Action} {b : Bool} → get_elem? p.actions n ≡ Some a → idle_for a.handler n ≡ b
+    → posted p n ≡ record p { pending = cond b p.pending (with p.pending n) }
+posted-as p n {a} e f =
+    ap (λ x. record p { pending = cond (idle_for x.handler n) p.pending (with p.pending n) }) (item-at p.actions no_action n e)
+    ∙ ap (λ b. record p { pending = cond b p.pending (with p.pending n) }) f
+
+
+pub programs-post-returns-clause-does {𝓁} : programs-post-returns-clause-does-goal {𝓁}
+programs-post-returns-clause-does known =
+    let l : List programs-Program = known.args.programs.old in
+    let w : ℕ = known.args.w in
+    let n : ℕ = known.args.n in
+    let v : programs-Program = known.element-programs.value in
+    let here : program l w ≡ v = prog-is l w known.element-programs.is in
+    elim known.after-if-handler-ne1.branch [
+      inl y ↦
+        let off_ : idle_for known.element-programs-actions.value.handler n ≡ false
+          = comes _ n y.if-handler-ne1.is (elim y.not-then-handler-eq0.branch [
+              inl z ↦ inl z.if-handler-eq0.is | inr z ↦ inr (sym z.harmless.ensures.value ∙ z.if-harmless.is) ]) in
+        let e : known.args.programs.new ≡ set l w (record v { pending = y.with-pending.result }) = known.end-programs ∙ y.programs-is in
+        ( (λ x ne. ap (λ k. program k x) e ∙ new-there l w x _ ne)
+        , ap (λ k. program k w) e ∙ new-here l w _ known.element-programs.is ∙ ap (λ x. record v { pending = x }) y.with-pending.ensures.value
+          ∙ sym (posted-as v n known.element-programs-actions.is off_) ∙ ap (λ p. posted p n) (sym here) )
+    | inr y ↦
+        let on_ : idle_for known.element-programs-actions.value.handler n ≡ true
+          = stays _ n (elim y.not-then-handler-ne1.branch [
+              inl z ↦ inl z.if-handler-ne1.is | inr z ↦ inr (z.if-handler-eq0.is, sym z.harmless.ensures.value ∙ z.if-harmless.is) ]) in
+        let e : known.args.programs.new ≡ l = known.end-programs ∙ y.programs-is in
+        ( (λ x ne. ap (λ k. program k x) e)
+        , ap (λ k. program k w) e ∙ here ∙ sym (posted-as v n known.element-programs-actions.is on_) ∙ ap (λ p. posted p n) (sym here) ) ]
+
+-- ## kill
+
+-- What the loop knows of each program once it was at the first `w`.
+apart-or : (v w : ℕ) → (v ≡ w) ⊎ (v ≢ w)
+apart-or v w = grind
+
+abbrev Reached : List programs-Program → List programs-Program → ℕ → ℕ → ℕ → ℕ → Type 0
+Reached old now who wanted n w =
+    (v : ℕ) → v < 16
+    → (v < w → Wanted old who wanted v → program now v ≡ cond (eqb n 0) (program old v) (posted (program old v) n))
+      × ((w ≤ v) ⊎ (Wanted old who wanted v → ⊥) → program now v ≡ program old v)
+
+reached-it : (old now after : List programs-Program) (who wanted n w : ℕ) → w < 16 → Reached old now who wanted n w → Wanted old who wanted w
+    → ((v : ℕ) → v ≢ w → program after v ≡ program now v)
+    → program after w ≡ cond (eqb n 0) (program now w) (posted (program now w) n) → Reached old after who wanted n (w + 1)
+reached-it old now after who wanted n w w< each this others here v v< =
+    let was : program now w ≡ program old w = (each w w<).1 (inl omega) in
+    let split : (v ≡ w) ⊎ (v ≢ w) = apart-or v w in
+    elim split [
+      inl e ↦ ( (λ _ _. subst (λ x. program after x ≡ cond (eqb n 0) (program old x) (posted (program old x) n)) (sym e)
+                   (subst (λ p. program after w ≡ cond (eqb n 0) p (posted p n)) was here))
+              , λ off_. elim off_ [ inl far ↦ absurd (omega (far, e)) | inr no_ ↦ absurd (no_ (subst (Wanted old who wanted) (sym e) this)) ] )
+    | inr ne ↦ ( (λ l a. others v ne ∙ (each v v<).0 (omega (l, ne)) a)
+               , λ off_. others v ne ∙ (each v v<).1 (elim off_ [ inl far ↦ inl (omega (far)) | inr no_ ↦ inr no_ ]) ) ]
+
+l-same : (l : List programs-Program) → OnlyPending l l
+l-same l = (refl, λ w _. refl)
+
+split-at : (v w : ℕ) → v < w + 1 → (v < w) ⊎ (v ≡ w)
+split-at v w h = grind only (h)
+
+passed-it : (old now : List programs-Program) (who wanted n w : ℕ) → w < 16 → Reached old now who wanted n w → (Wanted old who wanted w → ⊥)
+    → Reached old now who wanted n (w + 1)
+passed-it old now who wanted n w w< each not_ v v< =
+    let split : (v ≡ w) ⊎ (v ≢ w) = apart-or v w in
+    elim split [
+      inl e ↦ ((λ _ a. absurd (not_ (subst (Wanted old who wanted) e a))), λ _. (each v v<).1 (inl (omega (e))))
+    | inr ne ↦ ( (λ l a. (each v v<).0 (omega (l, ne)) a)
+               , λ off_. (each v v<).1 (elim off_ [ inl far ↦ inl (omega (far)) | inr no_ ↦ inr no_ ]) ) ]
+
+
+pub programs-kill-loop-w-preserved {𝓁} : programs-kill-loop-w-preserved-goal {𝓁}
+programs-kill-loop-w-preserved known =
+    let old : List programs-Program = known.args.programs.old in
+    let l : List programs-Program = known.loop-w.programs in
+    let who : ℕ = known.args.who in
+    let n : ℕ = known.args.n in
+    let w : ℕ = known.loop-w.w in
+    let inv : _ = known.loop-w.invariant in
+    let now_ : program l w ≡ known.element-programs.value = prog-is l w known.element-programs.is in
+    let same : program old w ≡ known.element-programs.value = sym ((inv.2 w known.loop-w-test.is).1 (inl omega)) ∙ now_ in
+    elim known.after-if-live.branch [
+      inl y ↦
+        let this : Wanted old who known.args.wanted w
+          = ( known.loop-w-test.is
+            , ap (λ p. p.stage) same ∙ known.live.ensures.value.0 y.if-live.is
+            , elim y.after-if-number-wanted.branch [
+                inl a ↦ elim a.after-if-number-wanted-then-live.branch [
+                    inl b ↦ inl (ap (λ p. p.number) same ∙ b.if-number-wanted.is ∙ known.wanted.is)
+                  | inr b ↦ inr (inl (sym known.wanted.is ∙ b.if-wanted-eq0.is)) ]
+              | inr a ↦ inr (inr (subst (λ x. 2147483648 ≤ x) known.wanted.is a.if-wanted.is, a.if-w-who.is)) ] ) in
+        let next : OnlyPending l known.after-if-live.programs × ((v : ℕ) → v ≢ w → program known.after-if-live.programs v ≡ program l v)
+            × (program known.after-if-live.programs w ≡ cond (eqb n 0) (program l w) (posted (program l w) n))
+          = elim y.if-n-ne0.branch [
+              inl z ↦
+                let e : known.after-if-live.programs ≡ z.borrow-post.new = y.programs-is ∙ z.programs-is in
+                ( subst (OnlyPending l) (sym e) z.post.ensures.only
+                , (λ v ne. ap (λ k. program k v) e ∙ z.post.ensures.does.0 v ne)
+                , ap (λ k. program k w) e ∙ z.post.ensures.does.1 ∙ rw (unlike n 0 z.if-n-ne0.is) refl )
+            | inr z ↦
+                let e : known.after-if-live.programs ≡ l = y.programs-is ∙ z.programs-is in
+                ( subst (OnlyPending l) (sym e) (l-same l)
+                , (λ v ne. ap (λ k. program k v) e)
+                , ap (λ k. program k w) e ∙ rw z.if-n-ne0.is refl ) ] in
+        ( pending-trans old l _ inv.0 next.0, omega (known.loop-w-test.is)
+        , subst (Reached old known.after-if-live.programs who known.args.wanted n) (sym known.w.is)
+            (reached-it old l known.after-if-live.programs who known.args.wanted n w known.loop-w-test.is inv.2 this next.1 next.2)
+        , (λ _. (w, this)), (λ no_. never y.some-is no_) )
+    | inr y ↦
+        let not_ : Wanted old who known.args.wanted w → ⊥
+          = λ a.
+            let lives : known.live.result ≡ true = known.live.ensures.value.1 (ap (λ p. p.stage) (sym same) ∙ a.1) in
+            let off_ : (a : ¬ (known.element-programs.value.number ≡ known.wanted.result)) → ¬ (known.wanted.result ≡ 0)
+                → ((2147483648 ≤ known.wanted.result) → w ≢ who → ⊥) → ⊥
+              = λ p q r. elim a.2 [
+                  inl b ↦ p (ap (λ p. p.number) (sym same) ∙ b ∙ sym known.wanted.is)
+                | inr (inl b) ↦ q (known.wanted.is ∙ b)
+                | inr (inr b) ↦ r (subst (λ x. 2147483648 ≤ x) (sym known.wanted.is) b.0) b.1 ] in
+            elim y.not-then-live.branch [
+              inl z ↦ never lives z.if-live.is
+            | inr (inl z) ↦ off_ z.if-number-wanted.is z.if-wanted-eq0.is (λ far _. absurd (omega only (far, z.if-wanted.is)))
+            | inr (inr z) ↦ off_ z.if-number-wanted.is z.if-wanted-eq0.is (λ _ ne. ne z.if-w-who.is) ] in
+        ( subst (OnlyPending old) (sym y.programs-is) inv.0, omega (known.loop-w-test.is)
+        , subst (Reached old known.after-if-live.programs who known.args.wanted n) (sym known.w.is)
+            (subst (λ k. Reached old k who known.args.wanted n (w + 1)) (sym y.programs-is)
+              (passed-it old l who known.args.wanted n w known.loop-w-test.is inv.2 not_))
+        , (λ yes_. inv.3 (sym y.some-is ∙ yes_))
+        , (λ no_ v v<. elim (split-at v w (subst (λ x. v < x) known.w.is v<)) [
+            inl l ↦ inv.4 (sym y.some-is ∙ no_) v l
+          | inr e ↦ λ a. not_ (subst (Wanted old who known.args.wanted) e a) ]) ) ]
+
+-- ## The answer
+
+
+pub programs-finish-returns-in-Value-clause-does {𝓁} : programs-finish-returns-in-Value-clause-does-goal {𝓁}
+programs-finish-returns-in-Value-clause-does known =
+    let l : List programs-Program = known.if-value-error.programs in
+    let who : ℕ = known.args.who in
+    let old : List programs-Program = known.args.programs.old in
+    let v : ℕ = known.in-Value.field-0 in
+    let mid : ((w : ℕ) → w ≢ who → program l w ≡ program old w)
+        × (known.element-programs.value ≡ cond (eqb v (error 32)) (posted (program old who) 13) (program old who))
+      = elim known.if-value-error.branch [
+          inl y ↦
+            let yes_ : eqb v (error 32) ≡ true = grind only (y.if-value-error.is, known.error.ensures.value) in
+            ( (λ w ne. ap (λ k. program k w) y.programs-is ∙ y.post.ensures.does.0 w ne)
+            , sym (prog-is l who known.element-programs.is) ∙ ap (λ k. program k who) y.programs-is ∙ y.post.ensures.does.1 ∙ rw yes_ refl )
+        | inr y ↦
+            let no_ : eqb v (error 32) ≡ false = grind only (y.if-value-error.is, known.error.ensures.value) in
+            ( (λ w ne. ap (λ k. program k w) y.programs-is)
+            , sym (prog-is l who known.element-programs.is) ∙ ap (λ k. program k who) y.programs-is ∙ rw no_ refl ) ] in
+    inr (v, known.in-Value.is, refl
+    , (λ w _ ne. ap (λ k. program k w) known.end-programs ∙ new-there l who w _ ne ∙ mid.0 w ne)
+    , ap (λ k. program k who) known.end-programs ∙ new-here l who _ known.element-programs.is
+      ∙ ap (λ p. record p { frame = record p.frame { registers = set p.frame.registers 0 v } }) mid.1)
+
+pub programs-common-returns-clause-table {𝓁} : programs-common-returns-clause-table-goal {𝓁}
+programs-common-returns-clause-table known =
+    let who : ℕ = known.args.who in
+    subst (λ x. DoesAnswer known.args.pages who known.args.archive.now (volume_of known.args.volume.old) (state (program known.args.programs.old who) known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old known.args.bytes.old known.args.pipes.old known.args.terminal.old) x known.answer-answer.result)
+      (sym (alike (ap (λ k. program k who) known.end-programs ∙ new-here known.args.programs.old who _ known.element-programs.is) known.end-tables known.end-owners known.end-user known.end-store refl known.end-bytes refl refl))
+      (subst (λ p. DoesAnswer known.args.pages who known.args.archive.now (volume_of known.args.volume.old) (state p known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old known.args.bytes.old known.args.pipes.old known.args.terminal.old)
+            (state known.borrow-answer.new known.borrow-answer-3.new known.borrow-answer-4.new known.borrow-answer-5.new known.borrow-answer-6.new
+              known.args.files.new known.borrow-answer-8.new known.args.pipes.new known.args.terminal.new) known.answer-answer.result)
+        (sym (prog-is known.args.programs.old who known.element-programs.is)) known.answer-answer.ensures.table)
+
+-- An argument in a register of the program that calls.
+given-is : (l : List programs-Program) (who i : ℕ) {q : programs-Program} {v : ℕ} → get_elem? l who ≡ Some q → get_elem? q.frame.registers i ≡ Some v
+    → at (program l who).frame.registers i ≡ v
+given-is l who i {q} is e = ap (λ p. at p.frame.registers i) (prog-is l who is) ∙ item-at q.frame.registers 0 i e
+
+set-is : (p : programs-Program) (k : ℕ) {v : ℕ} → first p ≡ v → v / k % 2 ≡ 1 → flag p k ≡ true
+set-is p k e h = ap (λ x. eqb x 1) (ap (λ x. x / k % 2) e ∙ h)
+
+unset-is : (p : programs-Program) (k : ℕ) {v : ℕ} → first p ≡ v → ¬ (v / k % 2 ≡ 1) → flag p k ≡ false
+unset-is p k {v} e h = ap (λ x. eqb (x / k % 2) 1) e ∙ grind only (h)
+
+
+pub programs-change-returns-clause-table {𝓁} : programs-change-returns-clause-table-goal {𝓁}
+programs-change-returns-clause-table known _ =
+    ( ap (λ v. Ends (v % 256 * 256)) (sym (given-is known.args.programs.old known.args.who 5 known.element-programs.is known.element-program-frame-registers.is))
+    , known.end-programs, known.end-tables, known.end-owners, known.end-user, known.end-store, known.end-files )
+
+pub programs-relate-returns-then-call-eq61-clause-table {𝓁} : programs-relate-returns-then-call-eq61-clause-table-goal {𝓁}
+programs-relate-returns-then-call-eq61-clause-table known =
+    let c : known.args.call ≡ 61 = known.if-call-eq61.is in
+    ( (λ e. two c e refl), (λ e. two c e refl), (λ e. two c e refl)
+    , (λ _. ( subst (λ x. DoesWait known.args.pages known.args.who known.args.programs.old known.args.programs.new known.args.tables.old known.args.user.old known.args.tables.new known.args.owners.new known.args.user.new x (second (program known.args.programs.old known.args.who)) (third (program known.args.programs.old known.args.who)) known.wait.result) (sym (given-is known.args.programs.old known.args.who 5 known.element-programs.is known.element-r.is))
+                (subst (λ x. DoesWait known.args.pages known.args.who known.args.programs.old known.args.programs.new known.args.tables.old known.args.user.old known.args.tables.new known.args.owners.new known.args.user.new known.element-r.value x (third (program known.args.programs.old known.args.who)) known.wait.result) (sym (given-is known.args.programs.old known.args.who 4 known.element-programs.is known.element-r-2.is))
+                  (subst (λ x. DoesWait known.args.pages known.args.who known.args.programs.old known.args.programs.new known.args.tables.old known.args.user.old known.args.tables.new known.args.owners.new known.args.user.new known.element-r.value known.element-r-2.value x known.wait.result) (sym (given-is known.args.programs.old known.args.who 3 known.element-programs.is known.element-r-3.is))
+                    (rw (known.end-tables, known.end-owners, known.end-user) known.wait.ensures.does)))
+            , known.end-files ))
+    , λ e. two c e refl )
+
+pub programs-relate-returns-then-call-eq200-clause-table {𝓁} : programs-relate-returns-then-call-eq200-clause-table-goal {𝓁}
+programs-relate-returns-then-call-eq200-clause-table known =
+    let other : (k : ℕ) → eqb 62 k ≡ false → eqb 200 k ≡ false → known.args.call ≡ k → ⊥
+      = λ k a b e. elim known.after-if-call-eq62-2.branch [ inl y ↦ two y.if-call-eq62.is e a | inr y ↦ two y.if-call-eq200.is e b ] in
+    ( (λ e. absurd (other 57 refl refl e)), (λ e. absurd (other 58 refl refl e)), (λ e. absurd (other 56 refl refl e)), (λ e. absurd (other 61 refl refl e))
+    , λ _.
+        ( ( known.kill.result, refl
+          , subst (λ x. DoesKill known.args.who known.args.programs.old known.args.programs.new x (low (second (program known.args.programs.old known.args.who))) known.kill.result) (sym (given-is known.args.programs.old known.args.who 5 known.element-programs.is known.element-r.is))
+              (subst (λ x. DoesKill known.args.who known.args.programs.old known.args.programs.new known.element-r.value (low x) known.kill.result) (sym (given-is known.args.programs.old known.args.who 4 known.element-programs.is known.element-r-2.is))
+                known.kill.ensures.does) )
+        , known.end-tables, known.end-user, known.end-files ) )
+
+pub programs-relate-returns-then-r-eq1-clause-table {𝓁} : programs-relate-returns-then-r-eq1-clause-table-goal {𝓁}
+programs-relate-returns-then-r-eq1-clause-table known =
+    let c : known.args.call ≡ 56 = known.if-call-eq56.is in
+    ( (λ e. two c e refl), (λ e. two c e refl)
+    , (λ _. inl
+        ( elim known.after-if-r-eq1-then-call-eq56.branch [
+            inl y ↦ inl (set-is (program known.args.programs.old known.args.who) 65536 (given-is known.args.programs.old known.args.who 5 known.element-programs.is known.element-r.is) y.if-r-eq1.is)
+          | inr y ↦ inr (set-is (program known.args.programs.old known.args.who) 2048 (given-is known.args.programs.old known.args.who 5 known.element-programs.is known.element-r.is) y.if-r-eq1-else-r-eq1.is) ]
+        , ap Value known.error.ensures.value, known.end-programs, known.end-tables, known.end-user, known.end-files ))
+    , (λ e. two c e refl), (λ e. two c e refl) )
+
+pub programs-relate-returns-clause-table {𝓁} : programs-relate-returns-clause-table-goal {𝓁}
+programs-relate-returns-clause-table known =
+    let Forks : ℕ → ℕ → Type 0
+      = λ stack note. DoesFork known.args.who known.args.programs.old known.args.programs.new known.args.tables.old known.args.user.old known.args.tables.new
+          known.args.user.new known.args.files.old known.args.files.new stack note known.fork.result in
+    let done : Forks known.if-call-eq56.stack known.if-call-eq56.note
+      = subst (λ t. DoesFork known.args.who known.args.programs.old known.args.programs.new known.args.tables.old known.args.user.old t
+            known.args.user.new known.args.files.old known.args.files.new known.if-call-eq56.stack known.if-call-eq56.note known.fork.result) (sym known.end-tables)
+          (subst (λ u. DoesFork known.args.who known.args.programs.old known.args.programs.new known.args.tables.old known.args.user.old known.borrow-fork-4.new
+            u known.args.files.old known.args.files.new known.if-call-eq56.stack known.if-call-eq56.note known.fork.result) (sym known.end-user)
+            known.fork.ensures.does) in
+    let as_ : (s n : ℕ) → known.if-call-eq56.stack ≡ s → known.if-call-eq56.note ≡ n → Forks s n
+      = λ s n e f. subst (λ x. Forks x n) e (subst (λ x. Forks known.if-call-eq56.stack x) f done) in
+    let plain_ : (k : ℕ) → eqb 56 k ≡ false → known.args.call ≡ k → Forks 0 0
+      = λ k a e. elim known.if-call-eq56.branch [ inl y ↦ two y.if-call-eq56.is e a | inr y ↦ as_ 0 0 y.stack-is y.note-is ] in
+    ( (λ e. (known.fork.result, refl, plain_ 57 refl e)), (λ e. (known.fork.result, refl, plain_ 58 refl e))
+    , (λ e. elim known.if-call-eq56.branch [
+          inr y ↦ absurd (y.if-call-eq56.is e)
+        | inl y ↦
+            let r : first (program known.args.programs.old known.args.who) ≡ y.element-r.value = (given-is known.args.programs.old known.args.who 5 known.element-programs.is y.element-r.is) in
+            inr
+              ( unset-is (program known.args.programs.old known.args.who) 65536 r y.if-r-eq1.is, unset-is (program known.args.programs.old known.args.who) 2048 r y.if-r-eq1-else-r-eq1.is
+              , ( known.fork.result, refl
+                , as_ (second (program known.args.programs.old known.args.who)) (cond (flag (program known.args.programs.old known.args.who) 16777216) (fourth (program known.args.programs.old known.args.who)) 0) (y.stack-is ∙ sym (given-is known.args.programs.old known.args.who 4 known.element-programs.is y.element-r-2.is))
+                    (y.note-is ∙ elim y.if-r-eq1-then-call-eq56.branch [
+                      inl z ↦ z.note-is ∙ sym (ap (λ b. cond b (fourth (program known.args.programs.old known.args.who)) 0) (set-is (program known.args.programs.old known.args.who) 16777216 r z.if-r-eq1-then-call-eq56.is) ∙ (given-is known.args.programs.old known.args.who 10 known.element-programs.is z.element-r-3.is))
+                    | inr z ↦ z.note-is ∙ sym (ap (λ b. cond b (fourth (program known.args.programs.old known.args.who)) 0) (unset-is (program known.args.programs.old known.args.who) 16777216 r z.if-r-eq1-then-call-eq56.is)) ]) ) ) ])
+    , (λ e. absurd (known.if-call-eq61.is e)), λ e. absurd (known.if-call-eq62.is e) )
+
+-- ## Which table
+
+in-pair : {A B : Type 0} {x y : ℕ} {a b : A} → ◌≡◌ {A = Result (ℕ × A) B} (Ok (x, a)) (Ok (y, b)) → (x ≡ y) × (a ≡ b)
+in-pair e = (cc only (e), cc only (e))
+
+
+pub programs-serve-returns-clause-apart {𝓁} : programs-serve-returns-clause-apart-goal {𝓁}
+programs-serve-returns-clause-apart known =
+    rw (known.end-tables, known.end-user) (λ w w< ne _. known.common-answer.ensures.apart w w< ne)
+
+pub programs-prepare-returns-clause-hit {𝓁} : programs-prepare-returns-clause-hit-goal {𝓁}
+programs-prepare-returns-clause-hit known i p is =
+    let q : (known.in_ok-i-2.field-0.0 ≡ i) × (known.in-Some.field-0 ≡ p) = in-pair is in
+    let planned : Planned known.image_of-image.result.now 260095 p = known.check.ensures.value p (known.in-Some.is ∙ ap Some q.1) in
+    ( subst (λ x. x < 512) q.0 (known.interpreted-i.ensures.hit known.in_ok-i-2.field-0.0 known.in_ok-i-2.field-0.1 known.in_ok-i-2.is)
+    , subst (λ l. Planned l 260095 p)
+        (known.image_of-image.ensures.value.0 ∙ rw (known.end-store, known.end-files, q.0) refl) planned )
+
+pub programs-serve-returns-then-cause-lt48-clause-table {𝓁} : programs-serve-returns-then-cause-lt48-clause-table-goal {𝓁}
+programs-serve-returns-then-cause-lt48-clause-table known c =
+    absurd (omega only (sym (ap (λ p. p.frame.cause) (prog-is known.args.programs.old known.args.who known.element-programs.is)) ∙ c, known.if-cause-lt48.is))
+
+pub programs-serve-returns-in-None-clause-table {𝓁} : programs-serve-returns-in-None-clause-table-goal {𝓁}
+programs-serve-returns-in-None-clause-table known c =
+    absurd (known.if-cause-ne256.is (sym (ap (λ p. p.frame.cause) (prog-is known.args.programs.old known.args.who known.element-programs.is)) ∙ c))
+
+pub programs-serve-returns-in-Some-clause-table {𝓁} : programs-serve-returns-in-Some-clause-table-goal {𝓁}
+programs-serve-returns-in-Some-clause-table known c =
+    absurd (known.if-cause-ne256.is (sym (ap (λ p. p.frame.cause) (prog-is known.args.programs.old known.args.who known.element-programs.is)) ∙ c))
+
+pub programs-serve-returns-then-call-eq231-clause-table {𝓁} : programs-serve-returns-then-call-eq231-clause-table-goal {𝓁}
+programs-serve-returns-then-call-eq231-clause-table known _ =
+    let who : ℕ = known.args.who in
+    let c : called (program known.args.programs.old known.args.who) ≡ known.element-frame-registers.value = (given-is known.args.programs.old known.args.who 0 known.element-programs.is known.element-frame-registers.is) in
+    let mine : has (called (program known.args.programs.old known.args.who)) changing_calls ≡ true
+      = ap (λ n. has n changing_calls) c ∙ elim known.after-if-call-eq15-2.branch [ inl x6 ↦ elim x6.after-if-call-eq15-3.branch [ inl x5 ↦ elim x5.after-if-call-eq15-4.branch [ inl x4 ↦ elim x4.after-if-call-eq15-5.branch [ inl x3 ↦ elim x3.after-if-call-eq15-6.branch [ inl x2 ↦ ap (λ n. has n changing_calls) x2.if-call-eq15.is | inr x2 ↦ ap (λ n. has n changing_calls) x2.if-call-eq34.is ] | inr x3 ↦ ap (λ n. has n changing_calls) x3.if-call-eq59.is ] | inr x4 ↦ ap (λ n. has n changing_calls) x4.if-call-eq60.is ] | inr x5 ↦ ap (λ n. has n changing_calls) x5.if-call-eq130.is ] | inr x6 ↦ ap (λ n. has n changing_calls) x6.if-call-eq231.is ] in
+    ( (λ e.
+        let t : _ = known.change.ensures.table (elim e [ inl y ↦ inl (sym c ∙ y) | inr y ↦ inr (sym c ∙ y) ]) in
+        ( t.0, t.1
+        , alike refl (known.end-tables ∙ t.2) (known.end-owners ∙ t.3) (known.end-user ∙ t.4) (known.end-store ∙ t.5) t.6 known.end-bytes known.end-pipes
+            known.end-terminal ))
+    , (λ r. never r (disjoint changing_calls related_calls (called (program known.args.programs.old known.args.who)) refl mine))
+    , λ _ no_. never mine no_ )
+
+pub programs-serve-returns-then-call-eq234-clause-table {𝓁} : programs-serve-returns-then-call-eq234-clause-table-goal {𝓁}
+programs-serve-returns-then-call-eq234-clause-table known _ =
+    let who : ℕ = known.args.who in
+    let c : called (program known.args.programs.old known.args.who) ≡ known.element-frame-registers.value = (given-is known.args.programs.old known.args.who 0 known.element-programs.is known.element-frame-registers.is) in
+    let mine : has (called (program known.args.programs.old known.args.who)) related_calls ≡ true
+      = ap (λ n. has n related_calls) c ∙ elim known.after-if-call-eq56-2.branch [ inl x8 ↦ elim x8.after-if-call-eq56-3.branch [ inl x7 ↦ elim x7.after-if-call-eq56-4.branch [ inl x6 ↦ elim x6.after-if-call-eq56-5.branch [ inl x5 ↦ elim x5.after-if-call-eq56-6.branch [ inl x4 ↦ elim x4.after-if-call-eq56-7.branch [ inl x3 ↦ elim x3.after-if-call-eq56-8.branch [ inl x2 ↦ ap (λ n. has n related_calls) x2.if-call-eq56.is | inr x2 ↦ ap (λ n. has n related_calls) x2.if-call-eq57.is ] | inr x3 ↦ ap (λ n. has n related_calls) x3.if-call-eq58.is ] | inr x4 ↦ ap (λ n. has n related_calls) x4.if-call-eq61.is ] | inr x5 ↦ ap (λ n. has n related_calls) x5.if-call-eq62.is ] | inr x6 ↦ ap (λ n. has n related_calls) x6.if-call-eq110.is ] | inr x7 ↦ ap (λ n. has n related_calls) x7.if-call-eq200.is ] | inr x8 ↦ ap (λ n. has n related_calls) x8.if-call-eq234.is ] in
+    ( (λ e. elim e [ inl y ↦ absurd (known.if-call-eq60.is (sym c ∙ y)) | inr y ↦ absurd (known.if-call-eq231.is (sym c ∙ y)) ])
+    , (λ _.
+        ( known.relate-answer.result, known.borrow-relate-then-call-eq234.new
+        , subst (λ n. RelatedTable known.args.pages n who known.args.programs.old known.borrow-relate-then-call-eq234.new known.args.tables.old known.args.user.old
+              known.args.tables.new known.args.owners.new known.args.user.new known.args.files.old known.args.files.new known.relate-answer.result) (sym c)
+            (subst (λ t. RelatedTable known.args.pages known.element-frame-registers.value who known.args.programs.old known.borrow-relate-then-call-eq234.new known.args.tables.old known.args.user.old
+                t known.args.owners.new known.args.user.new known.args.files.old known.args.files.new known.relate-answer.result) (sym known.end-tables)
+              (rw (known.end-owners, known.end-user) known.relate-answer.ensures.table))
+        , alike refl refl refl refl known.end-store refl known.end-bytes known.end-pipes known.end-terminal
+        , known.finish.ensures.does ))
+    , λ no_. never mine no_ )
+
+pub programs-serve-returns-clause-table {𝓁} : programs-serve-returns-clause-table-goal {𝓁}
+programs-serve-returns-clause-table known _ =
+    let who : ℕ = known.args.who in
+    let c : called (program known.args.programs.old known.args.who) ≡ known.element-frame-registers.value = (given-is known.args.programs.old known.args.who 0 known.element-programs.is known.element-frame-registers.is) in
+    let no_ : has (called (program known.args.programs.old known.args.who)) related_calls ≡ false
+      = ap (λ n. has n related_calls) c ∙ grind only (known.if-call-eq56.is, known.if-call-eq57.is, known.if-call-eq58.is, known.if-call-eq61.is, known.if-call-eq62.is,
+          known.if-call-eq110.is, known.if-call-eq200.is, known.if-call-eq234.is) in
+    ( (λ e. elim e [ inl y ↦ absurd (known.if-call-eq60.is (sym c ∙ y)) | inr y ↦ absurd (known.if-call-eq231.is (sym c ∙ y)) ])
+    , (λ yes_. never yes_ no_)
+    , λ _ _.
+        ( known.common-answer.result, known.borrow-common-2.new
+        , subst (λ x. DoesAnswer known.args.pages who known.args.archive.now (volume_of known.args.volume.old) (state (program known.args.programs.old known.args.who) known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old known.args.bytes.old known.args.pipes.old known.args.terminal.old) x known.common-answer.result)
+            (sym (alike refl known.end-tables known.end-owners known.end-user known.end-store refl known.end-bytes refl refl)) known.common-answer.ensures.table
+        , (λ w _ ne. known.common-answer.ensures.others w ne)
+        , known.finish-2.ensures.does ) )

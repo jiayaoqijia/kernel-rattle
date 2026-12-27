@@ -4,18 +4,23 @@
 from RattleGenerated.Prelude use ThisTarget
 mod Paging ⦃this_target : ThisTarget⦄ where
 
-from RattleGenerated.Prelude use Bool, List, Some, [], cond, false, inl, inr, length, refl, true, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from RattleGenerated.Prelude use Bool, List, Some, [], cond, drop, eqb, false, inl, inr, length, ltb, refl, take, true, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
 from native.List use elements, get_elem?, lengths, replicate, set
 from std.Path use ap, subst, sym, ◌∙◌
-from native.List use length-replicate, length-set, get_or-set-ne, get_or-set_same
+from native.List use length-replicate, length-set, get_or-drop, get_or-set-ne, get_or-set_same, get_or-take
 from Rattle.kernel.specs.Paging use NoneLost
-from Rattle.kernel.crate.proofs.Memory use at-is, clones
+from Rattle.kernel.crate.proofs.Memory use at-is, clones, patch-length, taken-long
 from Rattle.kernel.crate.proofs.Tables use
-    apart-trans, chunk-new, chunk-old, emptied, entry-new, entry-old, even-promise, filled, filled-same, grown, leaf-odd,
+    Alike, Copying, Turned, alike-byte, alike-owned, alike-set, apart-refl, apart-trans, byte-absent, byte-open, byte-same, changed,
+    chunk-new, chunk-old, copied-page, emptied, entry-new, entry-old, even-promise, filled, filled-same, grown, kept-same, laid-new, one-page, page-in, rights-again, turned-trans, leaf-odd,
     odd-frame, odd-low, parity, promise-sane, promised-most, same-trans, again, again-is
 from Rattle.kernel.specs use
     Apart, Closed, Entry, Laid, Owned, Reaches, Same, Sane, allows, at, byte, entry, first_word, frame, leaf, patch, promised, rights
 from Rattle.kernel.crate.needs use
+    paging-copy-again-requires-goal,
+    paging-copy-loop-v-preserved-goal,
+    paging-copy-place-source-requires-goal,
+    paging-copy-returns-then-not-fill-clause-apart-goal,
     paging-discard-in_bounds-owners-goal,
     paging-discard-loop-v-preserved-goal,
     paging-discard-overflow_sub-word-goal,
@@ -42,6 +47,9 @@ from Rattle.kernel.crate.needs use
     paging-prepare-returns-clause-closed-goal,
     paging-prepare-returns-clause-sane-goal,
     paging-promise-returns-clause-sane-goal,
+    paging-protect-change-preserved-goal,
+    paging-protect-loop-v-preserved-goal,
+    paging-protect-returns-then-tables-eq0-clause-does-goal,
     paging-reach-fill-requires-goal,
     paging-reach-loop-page-preserved-goal,
     paging-reach-returns-then-not-fill-clause-apart-goal,
@@ -70,13 +78,13 @@ paging-prepare-loop-i-preserved known =
               (get_or-set_same known.loop-i.tables here x 0 (omega (old.0, known.loop-i-test.is, known.loop-who-test.is))
                ∙ known.first_word-tables.ensures.value) ] )
 
-prepared : (pages : ℕ) (tables : List ℕ) → length tables ≡ 2109440
-    → ((w j : ℕ) → w < 8 → j < 263680 → at tables (w * 263680 + j) ≡ first_word w j)
-    → Laid pages tables × ((who v : ℕ) → who < 8 → v < 262144 → entry tables who v ≡ 0)
+prepared : (pages : ℕ) (tables : List ℕ) → length tables ≡ 4218880
+    → ((w j : ℕ) → w < 16 → j < 263680 → at tables (w * 263680 + j) ≡ first_word w j)
+    → Laid pages tables × ((who v : ℕ) → who < 16 → v < 262144 → entry tables who v ≡ 0)
 prepared pages tables long h =
     ( (long, (λ w i w< i<. h w i w< (omega i<)), λ w v w< v<. inl (zero_ w v w< v<)), zero_ )
   where
-    zero_ : (w v : ℕ) → w < 8 → v < 262144 → entry tables w v ≡ 0
+    zero_ : (w v : ℕ) → w < 16 → v < 262144 → entry tables w v ≡ 0
     zero_ w v w< v< = ap (at tables) omega ∙ h w (1536 + v) w< (omega v<) ∙ grind_qf (v<)
 
 pub paging-prepare-returns-clause-sane {𝓁} : paging-prepare-returns-clause-sane-goal {𝓁}
@@ -149,7 +157,7 @@ paging-free-before-preserved known =
               (sym (at-is known.args.owners.now known.before-2.f known.element-owners-2.is) ∙ ap (at known.args.owners.now) (sym last) ∙ z) ] )
 
 -- The word that `fill` reads is a promise.
-promise-at : (pages : ℕ) (tables owners user : List ℕ) (who v i : ℕ) {x : ℕ} → Sane pages tables owners user → who < 8 → v < 262144
+promise-at : (pages : ℕ) (tables owners user : List ℕ) (who v i : ℕ) {x : ℕ} → Sane pages tables owners user → who < 16 → v < 262144
     → entry tables who v ≢ 0 → entry tables who v % 2 ≡ 0 → i ≡ who * 263680 + 1536 + v → get_elem? tables i ≡ Some x
     → (w : Bool) × (r : Bool) × (x ≡ promised w r) × (entry tables who v ≡ promised w r)
 promise-at pages tables owners user who v i {x} s who< v< some even at_ is =
@@ -261,7 +269,7 @@ paging-discard-overflow_sub-word known =
     let old : _ = known.loop-v.invariant in
     let e : entry known.loop-v.tables known.args.who known.loop-v.v ≡ known.element-tables.value
       = ap (at known.loop-v.tables) (sym known.at.is) ∙ at-is known.loop-v.tables known.at.result known.element-tables.is in
-    subst (λ n. 88080384 ≤ n % 9223372036854775808) e
+    subst (λ n. 16777216 ≤ n % 9223372036854775808) e
       (odd-low known.args.pages (entry known.loop-v.tables known.args.who known.loop-v.v) known.requires.0.4
         (old.0.2 known.args.who known.loop-v.v known.requires.1 (omega (known.loop-v-test.is, known.requires.2)))
         (ap (λ n. n % 2) e ∙ known.if-word-eq1.is))
@@ -343,13 +351,14 @@ pub paging-find-returns-then-run-count-clause-hit {𝓁} : paging-find-returns-t
 paging-find-returns-then-run-count-clause-hit known f is =
     let same : known.args.count ≡ known.loop-i.run + 1 = omega (known.run.is, known.if-run-count.is) in
     let begins : f ≡ known.loop-i.i + 1 - known.args.count = grind_qf only (is) in
-    ( omega (known.loop-i.invariant.1, known.loop-i-test.is, begins, same, known.loop-i.invariant.0)
+    ( omega (known.loop-i.invariant.1, begins, same)
+    , ( omega (known.loop-i.invariant.1, known.loop-i-test.is, begins, same)
     , λ p low high.
         let cases : (p < known.loop-i.i) ⊎ (p ≡ known.loop-i.i) = omega (begins, same, high, known.loop-i.invariant.1) in
         elim cases [
           inl before ↦ known.loop-i.invariant.3 p (omega (begins, same, low, known.loop-i.invariant.1)) before
         | inr last ↦
-            rw last (at-is known.args.tables.now (known.args.who * 263680 + 1536 + known.loop-i.i) known.element-tables.is ∙ known.if-tables-eq0.is) ] )
+            rw last (at-is known.args.tables.now (known.args.who * 263680 + 1536 + known.loop-i.i) known.element-tables.is ∙ known.if-tables-eq0.is) ] ) )
 
 pub paging-find-loop-i-preserved {𝓁} : paging-find-loop-i-preserved-goal {𝓁}
 paging-find-loop-i-preserved known =
@@ -357,12 +366,11 @@ paging-find-loop-i-preserved known =
     let e : at known.args.tables.now (known.args.who * 263680 + 1536 + known.loop-i.i) ≡ known.element-tables.value
       = at-is known.args.tables.now (known.args.who * 263680 + 1536 + known.loop-i.i) known.element-tables.is in
     let next : known.i.result ≡ known.loop-i.i + 1 = known.i.is in
-    let more : known.loop-i.i < known.args.limit = known.loop-i-test.is in
     elim known.after-if-tables-eq0.branch [
       inl way ↦
         let runs : known.after-if-tables-eq0.run ≡ known.loop-i.run + 1 = way.run-is ∙ way.run.is in
         let short : known.loop-i.run + 1 ≢ known.args.count = λ q. way.if-run-count.is (way.run.is ∙ q) in
-        ( omega (next, more)
+        ( omega (next, old.0)
         , omega (next, runs, old.1)
         , omega (runs, short, old.2)
         , (λ p low high.
@@ -370,19 +378,19 @@ paging-find-loop-i-preserved known =
             elim cases [
               inl before ↦ old.3 p (omega (low, next, runs, old.1)) before
             | inr last ↦ rw last (e ∙ way.if-tables-eq0.is) ])
-        , λ f even before.
-            let w : _ = old.4 f even (omega (before, next, runs, old.1)) in
+        , λ f above even before.
+            let w : _ = old.4 f above even (omega (before, next, runs, old.1)) in
             (w.0, w.1, omega (w.2, next, runs, old.1), w.3, w.4) )
     | inr way ↦
-        ( omega (next, more)
+        ( omega (next, old.0)
         , omega (way.run-is)
         , omega (way.run-is, old.2)
         , (λ p low high. absurd (omega (low, high, way.run-is)))
-        , λ f even before.
+        , λ f above even before.
             let cases : (f < known.loop-i.i - known.loop-i.run) ⊎ (known.loop-i.i - known.loop-i.run ≤ f) = omega in
             elim cases [
               inl far ↦
-                let w : _ = old.4 f even far in
+                let w : _ = old.4 f above even far in
                 (w.0, w.1, omega (w.2, next, way.run-is, old.1), w.3, w.4)
             | inr near ↦ elim way.not-then-tables-eq0.branch [
                 inl taken ↦
@@ -396,14 +404,275 @@ paging-find-loop-i-preserved known =
                   absurd (odd.if-i-eq0.is (sym (ap (λ n. n % known.args.step) same) ∙ even)) ] ] ) ]
 
 pub paging-find-returns-clause-miss {𝓁} : paging-find-returns-clause-miss-goal {𝓁}
-paging-find-returns-clause-miss known _ f even free =
+paging-find-returns-clause-miss known _ f above even free =
     let old : _ = known.loop-i.invariant in
     let cases : (f < known.loop-i.i - known.loop-i.run) ⊎ (known.loop-i.i - known.loop-i.run ≤ f) = omega in
     elim cases [
       inl far ↦
-        let w : _ = old.4 f even far in
+        let w : _ = old.4 f above even far in
         w.4 (free.1 w.0 w.1 w.3)
     | inr near ↦ absurd (omega (near, free.0, known.loop-i-test.is, old.1, old.2)) ]
+
+-- ## Other rights
+
+pub paging-protect-returns-then-tables-eq0-clause-does {𝓁} : paging-protect-returns-then-tables-eq0-clause-does-goal {𝓁}
+paging-protect-returns-then-tables-eq0-clause-does known =
+    inl ( refl, known.end-tables
+        , ( known.loop-v.v, known.loop-v.invariant.0, known.loop-v-test.is
+          , at-is known.args.tables.old (known.args.who * 263680 + 1536 + known.loop-v.v) known.element-tables.is ∙ known.if-tables-eq0.is ) )
+
+pub paging-protect-loop-v-preserved {𝓁} : paging-protect-loop-v-preserved-goal {𝓁}
+paging-protect-loop-v-preserved known =
+    let old : _ = known.loop-v.invariant in
+    ( omega (old.0, known.v.is), omega (known.loop-v-test.is, known.v.is)
+    , λ u low high z.
+        let cases : (u < known.loop-v.v) ⊎ (u ≡ known.loop-v.v) = omega (high, known.v.is) in
+        elim cases [
+          inl before ↦ old.2 u low before z
+        | inr last ↦
+            known.if-tables-eq0.is
+              (sym (at-is known.args.tables.old (known.args.who * 263680 + 1536 + known.loop-v.v) known.element-tables.is)
+               ∙ ap (entry known.args.tables.old known.args.who) (sym last) ∙ z) ] )
+
+pub paging-protect-change-preserved {𝓁} : paging-protect-change-preserved-goal {𝓁}
+paging-protect-change-preserved known =
+    let old : _ = known.change.invariant in
+    let who : ℕ = known.args.who in
+    let who< : who < 16 = known.requires.1 in
+    let v : ℕ = known.change.v in
+    let v< : v < 262144 = omega (known.change-test.is, known.requires.2) in
+    let t : List ℕ = known.change.tables in
+    let x : ℕ = known.word.result - known.word.result / 2 % 2 * 2 + known.flags.result in
+    let e : known.element-tables.value ≡ entry t who v
+      = sym (ap (at t) (sym known.at.is) ∙ at-is t known.at.result known.element-tables.is) in
+    let some : entry t who v ≢ 0
+      = λ z. known.loop-v.invariant.2 v old.1 (omega (known.change-test.is, known.loop-v-test.is))
+              (sym (old.3 who v who< v< (inr (inr omega))) ∙ z) in
+    let is : x ≡ entry t who v % 9223372036854775808 - entry t who v % 9223372036854775808 / 2 % 2 * 2
+              + (cond known.args.write 2 0 + cond known.args.run 0 9223372036854775808)
+      = ap (λ m. m - m / 2 % 2 * 2 + known.flags.result) (known.word.is ∙ ap (λ m. m % 9223372036854775808) e)
+        ∙ ap (λ f. entry t who v % 9223372036854775808 - entry t who v % 9223372036854775808 / 2 % 2 * 2 + f) known.flags.ensures.value in
+    let c : _ = changed known.args.pages (entry t who v) old.0.4 (old.0.0.2 who v who< v<) some known.args.write known.args.run x is in
+    let alike : (w u : ℕ) → w < 16 → u < 262144 → Alike (entry (set t (who * 263680 + 1536 + v) x) w u) (entry t w u)
+      = alike-set t who v x old.0.0.0 who< v< (c.1, c.2) in
+    rw known.at.is
+      ( ( laid-new known.args.pages t who v x old.0.0 who< v< c.0
+        , alike-owned known.args.owners.now t (set t (who * 263680 + 1536 + v) x) old.0.1 alike, old.0.2, old.0.3, old.0.4 )
+      , omega (old.1, known.v.is), omega (known.v.is, known.change-test.is)
+      , (λ w u w< u< ne.
+          entry-old t who v x w u v< u<
+            (elim ne [ inl n ↦ inl n | inr r ↦ inr (λ q. elim r [ inl l ↦ absurd (omega (l, q, old.1)) | inr g ↦ absurd (omega (g, q, known.v.is)) ]) ])
+          ∙ old.3 w u w< u<
+              (elim ne [ inl n ↦ inl n | inr r ↦ elim r [ inl l ↦ inr (inl l) | inr g ↦ inr (inr (omega (g, known.v.is))) ] ]))
+      , (λ u low high.
+          let cases : (u < v) ⊎ (u ≡ v) = omega (high, known.v.is) in
+          elim cases [
+            inl before ↦
+              ap rights (entry-old t who v x who u v< (omega (before, v<)) (inr (λ q. absurd (omega (q, before))))) ∙ old.4 u low before
+          | inr last ↦
+              ap (λ n. rights (entry (set t (who * 263680 + 1536 + v) x) who n)) last
+              ∙ ap rights (entry-new t who v x old.0.0.0 who< v<) ∙ c.3 ])
+      , λ a a<.
+          alike-byte t (set t (who * 263680 + 1536 + v) x) known.args.user.now who a (alike who (a / 4096) who< (page-in a a<))
+          ∙ old.5 a a< )
+
+-- ## A copy of a program's memory
+
+-- A promise for page `v` alone.
+promise-turned : (who v : ℕ) (tables after user : List ℕ) → who < 16 → v < 262144
+    → ((w u : ℕ) → w < 16 → u < 262144 → (w ≢ who) ⊎ (u < v) ⊎ (v + 1 ≤ u) → entry after w u ≡ entry tables w u)
+    → Turned who v tables user after user
+promise-turned who v tables after user who< v< out =
+    ( (λ w w< ne. kept-same tables after user w (λ u u<. out w u w< u< (inl ne)))
+    , beside
+    , λ a a< ne. byte-same tables user after user who a (beside (a / 4096) (page-in a a<) ne) (λ _. refl) )
+  where
+    beside : (u : ℕ) → u < 262144 → u ≢ v → entry after who u ≡ entry tables who u
+    beside u u< ne = out who u who< u< (inr (omega ne))
+
+-- Page `v` of program `from_`, whose frame begins at `source`, goes to the frame of page `v` of program `to`.
+page-copied : (pages from_ to v source target : ℕ) (tables owners user after : List ℕ) → Sane pages tables owners user
+    → from_ < 16 → to < 16 → v < 262144 → entry tables from_ v % 2 ≡ 1 → entry tables to v % 2 ≡ 1
+    → source ≡ frame (entry tables from_ (v * 4096 / 4096)) * 4096 + v * 4096 % 4096
+    → target ≡ frame (entry tables to (v * 4096 / 4096)) * 4096 + v * 4096 % 4096
+    → after ≡ patch user target (take 4096 (drop source user))
+    → Sane pages tables owners after × Turned to v tables user tables after
+      × ((a : ℕ) → a < 1073741824 → a / 4096 ≡ v → byte tables after to a ≡ byte tables user from_ a)
+page-copied pages from_ to v source target tables owners user after s from< to< v< odd₁ odd₂ source-is target-is after-is =
+    rw now
+      ( (s.0, s.1, patch-length user goes b (omega (long, goes<, s.2)) ∙ s.2, s.3, s.4)
+      , ( (λ w w< ne. ((λ _ _. refl), λ a a<. others w a w< a< (inl ne)))
+        , (λ _ _ _. refl)
+        , λ a a< ne. others to a to< a< (inr (beside a ne)) )
+      , bytes )
+  where
+    page : v * 4096 / 4096 ≡ v
+    page = omega
+    goes : ℕ
+    goes = frame (entry tables to (v * 4096 / 4096)) * 4096 + v * 4096 % 4096
+    b : List ℕ
+    b = take 4096 (drop source user)
+    now : after ≡ patch user goes b
+    now = after-is ∙ ap (λ n. patch user n b) target-is
+    odd₃ : entry tables to (v * 4096 / 4096) % 2 ≡ 1
+    odd₃ = ap (λ n. entry tables to n % 2) page ∙ odd₂
+    f₁ : frame (entry tables from_ v) < pages
+    f₁ = odd-frame pages (entry tables from_ v) s.4 (s.0.2 from_ v from< v<) odd₁
+    f₂ : frame (entry tables to v) < pages
+    f₂ = odd-frame pages (entry tables to v) s.4 (s.0.2 to v to< v<) odd₂
+    source-at : source ≡ frame (entry tables from_ v) * 4096
+    source-at = source-is ∙ ap (λ n. frame (entry tables from_ n) * 4096 + v * 4096 % 4096) page ∙ omega
+    goes-at : goes ≡ frame (entry tables to v) * 4096
+    goes-at = ap (λ n. frame (entry tables to n) * 4096 + v * 4096 % 4096) page ∙ omega
+    goes< : goes + 4096 ≤ pages * 4096
+    goes< = omega (goes-at, f₂)
+    long : length b ≡ 4096
+    long = taken-long user source 4096 (omega (source-at, f₁, s.2))
+    beside : (a : ℕ) → a / 4096 ≢ v → (a < v * 4096) ⊎ (v * 4096 + length b ≤ a)
+    beside a ne =
+        let cases : (a / 4096 < v) ⊎ (v < a / 4096) = omega (ne) in
+        elim cases [ inl l ↦ inl (omega l) | inr g ↦ inr (omega (g, long)) ]
+    others : (w a : ℕ) → w < 16 → a < 1073741824 → (w ≢ to) ⊎ (a < v * 4096) ⊎ (v * 4096 + length b ≤ a)
+        → byte tables (patch user goes b) w a ≡ byte tables user w a
+    others w a w< a< ne =
+        chunk-old pages tables owners user b to (v * 4096) s.0 s.1 s.2 s.4 to< (omega (long, v<)) (omega v<) (omega long) odd₃ w a w< a< ne
+    bytes : (a : ℕ) → a < 1073741824 → a / 4096 ≡ v → byte tables (patch user goes b) to a ≡ byte tables user from_ a
+    bytes a a< q =
+        let whole : a ≡ v * 4096 + a % 4096 = omega q in
+        ap (byte tables (patch user goes b) to) whole
+        ∙ chunk-new pages tables user b to (v * 4096) s.0 s.2 s.4 to< (omega v<) (omega long) odd₃ (a % 4096) (omega long)
+        ∙ get_or-take 4096 (drop source user) (a % 4096) 0 omega
+        ∙ get_or-drop source user (a % 4096) 0
+        ∙ ap (λ n. at user (n + a % 4096)) (source-at ∙ ap (λ n. frame (entry tables from_ n) * 4096) (sym q))
+        ∙ sym (byte-open tables user from_ a (ap (λ n. entry tables from_ n % 2) q ∙ odd₁))
+
+-- The page that is copied is open for the program that has it, also after the other one got its own.
+still-open : (from_ to v x : ℕ) (t t₁ t₂ : List ℕ) → from_ < 16 → from_ ≢ to → v < 262144
+    → get_elem? t (from_ * 263680 + 1536 + v) ≡ Some x → x % 2 ≡ 1
+    → ((w u : ℕ) → w < 16 → u < 262144 → (w ≢ to) ⊎ (u < v) ⊎ (v + 1 ≤ u) → entry t₁ w u ≡ entry t w u)
+    → ((w u : ℕ) → w < 16 → u < 262144 → w ≢ to → entry t₂ w u ≡ entry t₁ w u)
+    → entry t₂ from_ v % 2 ≡ 1
+still-open from_ to v x t t₁ t₂ from< ne v< here odd out rest =
+    ap (λ n. n % 2) (rest from_ v from< v< ne ∙ out from_ v from< v< (inl ne) ∙ at-is t (from_ * 263680 + 1536 + v) here) ∙ odd
+
+pub paging-copy-returns-then-not-fill-clause-apart {𝓁} : paging-copy-returns-then-not-fill-clause-apart-goal {𝓁}
+paging-copy-returns-then-not-fill-clause-apart known =
+    let old : _ = known.loop-v.invariant in
+    let to : ℕ = known.args.to in
+    let turn : _ = promise-turned to known.loop-v.v known.loop-v.tables known.borrow-promise.new known.loop-v.user known.requires.2
+          known.loop-v-test.is known.promise.ensures.outside in
+    rw (known.end-tables, known.end-user)
+      (apart-trans to known.args.tables.old known.args.user.old known.loop-v.tables known.loop-v.user _ _ old.1
+        (apart-trans to known.loop-v.tables known.loop-v.user known.borrow-promise.new known.loop-v.user _ _ turn.0
+          known.fill.ensures.apart))
+
+pub paging-copy-place-source-requires {𝓁} : paging-copy-place-source-requires-goal {𝓁}
+paging-copy-place-source-requires known =
+    let page : known.loop-v.v * 4096 / 4096 ≡ known.loop-v.v = omega in
+    ( known.fill.ensures.sane.0, known.requires.0.4, known.requires.1, omega (known.loop-v-test.is)
+    , ap (λ n. entry known.borrow-fill-then-word-eq1.new known.args.from n % 2) page
+      ∙ still-open known.args.from known.args.to known.loop-v.v known.element-tables.value known.loop-v.tables known.borrow-promise.new
+          known.borrow-fill-then-word-eq1.new known.requires.1 known.requires.3 known.loop-v-test.is known.element-tables.is
+          known.if-word-eq1.is known.promise.ensures.outside known.fill.ensures.rest )
+
+pub paging-copy-again-requires {𝓁} : paging-copy-again-requires-goal {𝓁}
+paging-copy-again-requires known =
+    let v : ℕ = known.loop-v.v in
+    let t : List ℕ = known.borrow-fill-then-word-eq1.new in
+    let page : v * 4096 / 4096 ≡ v = omega in
+    let s : _ = known.fill.ensures.sane in
+    let odd₁ : entry t known.args.from v % 2 ≡ 1
+      = still-open known.args.from known.args.to v known.element-tables.value known.loop-v.tables known.borrow-promise.new t
+          known.requires.1 known.requires.3 known.loop-v-test.is known.element-tables.is known.if-word-eq1.is known.promise.ensures.outside
+          known.fill.ensures.rest in
+    let odd₂ : entry t known.args.to v % 2 ≡ 1 = known.fill.ensures.opened known.if-not-fill.is in
+    let a : known.place-source.result ≡ frame (entry t known.args.from v) * 4096
+      = known.place-source.ensures.value ∙ ap (λ n. frame (entry t known.args.from n) * 4096 + v * 4096 % 4096) page ∙ omega in
+    let b : known.place-target.result ≡ frame (entry t known.args.to v) * 4096
+      = known.place-target.ensures.value ∙ ap (λ n. frame (entry t known.args.to n) * 4096 + v * 4096 % 4096) page ∙ omega in
+    let f₁ : frame (entry t known.args.from v) < known.args.pages
+      = odd-frame known.args.pages _ s.4 (s.0.2 known.args.from v known.requires.1 known.loop-v-test.is) odd₁ in
+    let f₂ : frame (entry t known.args.to v) < known.args.pages
+      = odd-frame known.args.pages _ s.4 (s.0.2 known.args.to v known.requires.2 known.loop-v-test.is) odd₂ in
+    let differ : frame (entry t known.args.from v) ≢ frame (entry t known.args.to v)
+      = λ q. known.requires.3
+              (one-page known.borrow-fill-then-word-eq1-2.new t known.args.from v known.args.to v s.1 known.requires.1 known.loop-v-test.is
+                known.requires.2 known.loop-v-test.is odd₁ odd₂ q).0 in
+    let cases : (frame (entry t known.args.to v) < frame (entry t known.args.from v))
+          ⊎ (frame (entry t known.args.from v) < frame (entry t known.args.to v)) = omega (differ) in
+    ( omega (b, f₂, s.2), omega (a, f₁, s.2)
+    , elim cases [ inl l ↦ inl (omega (l, a, b)) | inr g ↦ inr (omega (g, a, b)) ] )
+
+pub paging-copy-loop-v-preserved {𝓁} : paging-copy-loop-v-preserved-goal {𝓁}
+paging-copy-loop-v-preserved known =
+    let old : _ = known.loop-v.invariant in
+    let q : _ = known.requires in
+    let from_ : ℕ = known.args.from in
+    let to : ℕ = known.args.to in
+    let v : ℕ = known.loop-v.v in
+    let v< : v < 262144 = known.loop-v-test.is in
+    let t : List ℕ = known.loop-v.tables in
+    let u : List ℕ = known.loop-v.user in
+    let x : ℕ = known.element-tables.value in
+    let e : entry t from_ v ≡ x = at-is t (from_ * 263680 + 1536 + v) known.element-tables.is in
+    let kind : Entry known.args.pages x = subst (Entry known.args.pages) e (old.0.0.2 from_ v q.1 v<) in
+    let t' : List ℕ = known.if-word-ne0.tables in
+    let o' : List ℕ = known.if-word-ne0.owners in
+    let u' : List ℕ = known.if-word-ne0.user in
+    let step : Sane known.args.pages t' o' u' × Turned to v t u t' u' × (rights (entry t' to v) ≡ rights (entry t from_ v))
+          × ((a : ℕ) → a < 1073741824 → a / 4096 ≡ v → byte t' u' to a ≡ byte t u from_ a)
+      = elim known.if-word-ne0.branch [
+          inr way ↦
+            let none : entry t to v ≡ 0 = old.3 v omega v< in
+            let gone : entry t from_ v ≡ 0 = e ∙ way.if-word-ne0.is in
+            rw (way.tables-is, way.owners-is, way.user-is)
+              ( old.0, (apart-refl to t u, (λ _ _ _. refl), (λ _ _ _. refl)), ap rights (none ∙ sym gone)
+              , λ a _ p.
+                  byte-absent t u to a (ap (λ n. entry t to n % 2) p ∙ ap (λ n. n % 2) none)
+                  ∙ sym (byte-absent t u from_ a (ap (λ n. entry t from_ n % 2) p ∙ ap (λ n. n % 2) gone)) )
+        | inl way ↦
+            let t₁ : List ℕ = way.borrow-promise.new in
+            let turn₁ : Turned to v t u t₁ u = promise-turned to v t t₁ u q.2 v< way.promise.ensures.outside in
+            let here : entry t₁ to v ≡ promised (eqb (x / 2 % 2) 1) (ltb x 9223372036854775808)
+              = way.promise.ensures.inside v omega omega in
+            let right₁ : rights (entry t₁ to v) ≡ rights (entry t from_ v)
+              = ap rights here ∙ rights-again known.args.pages x q.0.4 kind way.if-word-ne0.is ∙ ap rights (sym e) in
+            elim way.if-word-eq1.branch [
+              inr even ↦
+                let low : x % 2 ≡ 0 = omega (even.if-word-eq1.is) in
+                rw (way.tables-is ∙ even.tables-is, way.owners-is ∙ even.owners-is, way.user-is ∙ even.user-is)
+                  ( way.promise.ensures.sane, turn₁, right₁
+                  , λ a _ p.
+                      byte-absent t₁ u to a
+                        (ap (λ n. entry t₁ to n % 2) p ∙ ap (λ n. n % 2) here
+                         ∙ promised-even (eqb (x / 2 % 2) 1) (ltb x 9223372036854775808))
+                      ∙ sym (byte-absent t u from_ a (ap (λ n. entry t from_ n % 2) p ∙ ap (λ n. n % 2) e ∙ low)) )
+            | inl odd ↦
+                let t₂ : List ℕ = odd.borrow-fill-then-word-eq1.new in
+                let u₂ : List ℕ = odd.borrow-fill.new in
+                let f : _ = odd.fill.ensures in
+                let turn₂ : Turned to v t u t₂ u₂
+                  = turned-trans to v t u t₁ u t₂ u₂ turn₁ (f.apart, f.others, λ a a< _. f.same.1 a a<) in
+                let done : _ = page-copied known.args.pages from_ to v odd.place-source.result odd.place-target.result t₂
+                      odd.borrow-fill-then-word-eq1-2.new u₂ odd.borrow-again.new f.sane q.1 q.2 v<
+                      (still-open from_ to v x t t₁ t₂ q.1 q.3 v< known.element-tables.is odd.if-word-eq1.is way.promise.ensures.outside
+                        f.rest)
+                      (f.opened odd.if-not-fill.is) odd.place-source.ensures.value odd.place-target.ensures.value odd.again.ensures.value in
+                rw (way.tables-is ∙ odd.tables-is, way.owners-is ∙ odd.owners-is, way.user-is ∙ odd.user-is)
+                  ( done.0, turned-trans to v t u t₂ u₂ t₂ odd.borrow-again.new turn₂ done.1, f.same.0 v v< ∙ right₁
+                  , λ a a< p. done.2 a a< p ∙ (turn₂.0 from_ q.1 q.3).1 a a< ) ] ] in
+    let next : Copying from_ to (v + 1) t' u'
+      = copied-page from_ to v t u t' u' q.1 q.3 v< (old.3, old.4, old.5) step.1 step.2 step.3 in
+    rw known.v.is
+      ( step.0
+      , apart-trans to known.args.tables.old known.args.user.old t u t' u' old.1 step.1.0
+      , omega v<, next.0, next.1, next.2 )
+  where
+    promised-even : (w r : Bool) → promised w r % 2 ≡ 0
+    promised-even false false = refl
+    promised-even false true = refl
+    promised-even true false = refl
+    promised-even true true = refl
 
 -- ## Using memory
 
@@ -421,10 +690,10 @@ next-page pages who address length start last page {tables} {was} {x} low fits s
 pub paging-reach-returns-then-word-eq0-clause-miss {𝓁} : paging-reach-returns-then-word-eq0-clause-miss-goal {𝓁}
 paging-reach-returns-then-word-eq0-clause-miss known _ s r =
     let old : _ = known.loop-page.invariant in
-    let n : _ = next-page known.args.pages known.args.who known.args.address known.args.length known.start-2.result known.last.result
+    let n : _ = next-page known.args.pages known.args.who known.args.address known.args.length known.start.result known.last.result
           known.loop-page.page {tables = known.loop-page.tables} {was = known.args.tables.old} known.loop-page-test.is
-          (omega (known.start-2.is, known.if-length-start.is, known.if-length.is)) known.requires.2 known.last.is old.6 known.element-tables.is in
-    let same : s ≡ known.start-2.result = omega (r.0, known.start.is, known.start-2.is) in
+          (omega (known.start.is, known.if-length-address.is, known.if-length.is)) known.requires.2 known.last.is old.6 known.element-tables.is in
+    let same : s ≡ known.start.result = omega (r.0, known.start.is) in
     let may : allows known.args.write (entry known.args.tables.old known.args.who known.loop-page.page) ≡ true
       = r.2 known.loop-page.page (omega (same, old.3)) (omega (same, known.loop-page-test.is, known.last.is, known.requires.2)) in
     absurd (elim known.after-if-word-eq0-2.branch [
@@ -440,9 +709,9 @@ paging-reach-returns-then-word-eq0-clause-miss known _ s r =
 pub paging-reach-fill-requires {𝓁} : paging-reach-fill-requires-goal {𝓁}
 paging-reach-fill-requires known =
     let old : _ = known.loop-page.invariant in
-    let n : _ = next-page known.args.pages known.args.who known.args.address known.args.length known.start-2.result known.last.result
+    let n : _ = next-page known.args.pages known.args.who known.args.address known.args.length known.start.result known.last.result
           known.loop-page.page {tables = known.loop-page.tables} {was = known.args.tables.old} known.loop-page-test.is
-          (omega (known.start-2.is, known.if-length-start.is, known.if-length.is)) known.requires.2 known.last.is old.6 known.element-tables.is in
+          (omega (known.start.is, known.if-length-address.is, known.if-length.is)) known.requires.2 known.last.is old.6 known.element-tables.is in
     (old.0, known.requires.1, n.0, (λ z. known.if-word-eq0.is (sym n.1 ∙ z)), ap (λ v. v % 2) n.1 ∙ known.if-word-eq0-2.is)
 
 pub paging-reach-returns-then-not-fill-clause-apart {𝓁} : paging-reach-returns-then-not-fill-clause-apart-goal {𝓁}
@@ -460,9 +729,9 @@ paging-reach-returns-then-not-fill-clause-same known =
 pub paging-reach-loop-page-preserved {𝓁} : paging-reach-loop-page-preserved-goal {𝓁}
 paging-reach-loop-page-preserved known =
     let old : _ = known.loop-page.invariant in
-    let n : _ = next-page known.args.pages known.args.who known.args.address known.args.length known.start-2.result known.last.result
+    let n : _ = next-page known.args.pages known.args.who known.args.address known.args.length known.start.result known.last.result
           known.loop-page.page {tables = known.loop-page.tables} {was = known.args.tables.old} known.loop-page-test.is
-          (omega (known.start-2.is, known.if-length-start.is, known.if-length.is)) known.requires.2 known.last.is old.6 known.element-tables.is in
+          (omega (known.start.is, known.if-length-address.is, known.if-length.is)) known.requires.2 known.last.is old.6 known.element-tables.is in
     let how : (known.args.write ≡ false) ⊎ ((known.args.write ≡ true) × (known.element-tables.value / 2 % 2 ≢ 0))
       = elim known.not-then-write.branch [
           inl way ↦ inl way.if-write.is
@@ -512,7 +781,7 @@ paging-place-overflow_sub-result known =
     let q : _ = known.requires in
     let e : entry known.args.tables.now known.args.who (known.args.a / 4096) ≡ known.element-tables.value
       = at-is known.args.tables.now (known.args.who * 263680 + 1536 + known.args.a / 4096) known.element-tables.is in
-    subst (λ n. 88080384 ≤ n % 9223372036854775808) e
+    subst (λ n. 16777216 ≤ n % 9223372036854775808) e
       (odd-low known.args.pages _ q.1 (q.0.2 known.args.who (known.args.a / 4096) q.2 (omega (q.3))) q.4)
 
 pub paging-place-returns {𝓁} : paging-place-returns-goal {𝓁}

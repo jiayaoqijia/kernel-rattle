@@ -1,0 +1,1259 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The system calls on descriptors.
+
+from RattleGenerated.Prelude use ThisTarget
+mod FileCalls ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], cond, drop, false, inl, inr, length, max, min, refl, take, true, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌↔◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, lengths, set
+from std.List use append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+from native.List use
+    ext_get_or, get_or-append, get_or-append_right, get_or-drop, get_or-set-ne, get_or-set_same, get_or-take, take-take, length-append,
+    length-drop, length-set, length-take, length-take_of_le
+from Rattle.kernel.types use
+    files-File, files-Files, files-Kind, files-Open, files-Slot, pipes-Pipe, terminal-Terminal, Console, Null, Value, Wait, Zero, calls-Answer
+from Rattle.kernel.types use File as KindFile, Pipe as KindPipe
+from Rattle.kernel.specs use
+    Apart, Busy, Cleared, DoesAttach, DoesPipe, DoesPull, DoesPush, DoesReadFile, DoesReadTerminal, DoesResize, DoesWriteFile, Joined, Kept, Leading,
+    LeadsTo, Put, Reaches, Ready, Refused, Rewritten, Same, Sane, Shared, at, byte, contents, error, file, opening, patch, pipe, slot, typed,
+    WordAt, written
+from Rattle.kernel.specs.Files use Fitting, extend, no_file, no_open, no_slot
+from Rattle.kernel.specs.Descriptors use SameSlot, answered, moved, place
+from Rattle.kernel.crate.proofs.Programs use word-before
+from Rattle.kernel.crate.proofs.Tables use apart-trans, same-refl, same-trans
+from Rattle.kernel.crate.proofs.Memory use at-is, inside-of, patch-after, patch-before, patch-inside, patch-length, patch-outside
+from Rattle.kernel.crate.needs use
+    file_calls-close-reclaim-requires-goal,
+    file_calls-close-returns-clause-does-goal,
+    file_calls-control-returns-clause-kept-goal,
+    file_calls-lead-reclaim-requires-goal,
+    file_calls-lead-returns-clause-does-goal,
+    file_calls-opened-returns-goal,
+    file_calls-pipe-returns-clause-does-goal,
+    file_calls-pipe-returns-in-None-3-clause-does-goal,
+    file_calls-pipe-returns-then-not-attach-2-clause-does-goal,
+    file_calls-poll-loop-i-preserved-goal,
+    file_calls-poll-returns-then-give-ne0-clause-apart-goal,
+    file_calls-portion-loop-i-preserved-goal,
+    file_calls-portion-returns-else-clause-apart-goal,
+    file_calls-portion-returns-then-size-ne0-clause-apart-goal,
+    file_calls-portion-returns-then-size-ne0-clause-first-goal,
+    file_calls-read-in_bounds-files-files-goal,
+    file_calls-read-returns-clause-does-goal,
+    file_calls-read-returns-then-folder-clause-does-goal,
+    file_calls-read-returns-then-is_some-clause-does-goal,
+    file_calls-read-returns-then-not-present-clause-does-goal,
+    file_calls-read-returns-then-not-read-clause-does-goal,
+    file_calls-read_file-in_bounds-files-files-goal,
+    file_calls-read_file-index-requires-goal,
+    file_calls-read_file-overflow_add-at-goal,
+    file_calls-read_file-overflow_add-at-in-Some-goal,
+    file_calls-read_file-overflow_add-at-in-Some-2-goal,
+    file_calls-read_file-returns-clause-does-goal,
+    file_calls-read_file-returns-clause-ready-goal,
+    file_calls-read_file-returns-then-count-eq0-clause-does-goal,
+    file_calls-read_terminal-returns-clause-does-goal,
+    file_calls-seek-in_bounds-files-files-goal,
+    file_calls-seek-returns-clause-does-goal,
+    file_calls-seek-returns-clause-kept-goal,
+    file_calls-seek-returns-in-Null-clause-does-goal,
+    file_calls-write-returns-clause-does-goal,
+    file_calls-write-returns-then-is_some-clause-does-goal,
+    file_calls-write-returns-then-not-write-clause-does-goal,
+    file_calls-write_file-in_bounds-files-files-goal,
+    file_calls-write_file-index-requires-goal,
+    file_calls-write_file-overflow_add-end-goal,
+    file_calls-write_file-overflow_add-from-goal,
+    file_calls-write_file-overflow_add-from-in-Some-goal,
+    file_calls-write_file-returns-clause-does-goal
+
+differ : true ≡ false → ⊥
+differ e = grind_qf only (e)
+
+clash : {b : Bool} → b ≡ true → b ≡ false → ⊥
+clash t f = differ (sym t ∙ f)
+
+none-some : {A : Type 0} {r : Option A} {x : A} → r ≡ None → r ≡ Some x → ⊥
+none-some n s = grind_qf only (n, s)
+
+-- Each kind has a number of its own, so two kinds differ if their numbers do.
+kind-number : files-Kind → ℕ
+kind-number = elim [ Console ↦ 0 | Null ↦ 1 | Zero ↦ 2 | KindFile ↦ 3 | KindPipe ↦ 4 ]
+
+other-kind : {k a b : files-Kind} → k ≡ a → k ≡ b → kind-number a ≢ kind-number b → ⊥
+other-kind ka kb ne = ne (ap kind-number (sym ka ∙ kb))
+
+same_or : (a b : ℕ) → (a ≡ b) ⊎ (a ≢ b)
+same_or a b =
+    let cases : (a ≡ b) ⊎ (a < b) ⊎ (b < a) = omega in
+    elim cases [ inl e ↦ inl e | inr r ↦ inr (λ e. elim r [ inl l ↦ absurd (omega (l, e)) | inr g ↦ absurd (omega (g, e)) ]) ]
+
+-- ## The table of files
+
+item : {A : Type 0} (l : List A) (d : A) (i : ℕ) {v : A} → get_elem? l i ≡ Some v → get_or l i d ≡ v
+item l d i {v} is = grind (get_elem?-eq-get_or l d {n = i}, at_bound l i is, is)
+
+new-at : {A : Type 0} (l : List A) (d : A) (i j : ℕ) (v : A) → i < length l → j ≡ i → get_or (set l i v) j d ≡ v
+new-at l d i j v i< e = ap (λ k. get_or (set l i v) k d) e ∙ get_or-set_same l i v d i<
+
+old-at : {A : Type 0} (l : List A) (d : A) (i j : ℕ) (v : A) → j ≢ i → get_or (set l i v) j d ≡ get_or l j d
+old-at l d i j v ne = get_or-set-ne l i j v d (λ e. ne (sym e))
+
+-- What holds of every element, and of the new one, holds of every element after the change.
+still-all : {A : Type 0} (P : A → Type 0) (l : List A) (d : A) (i n : ℕ) (v : A) → length l ≡ n
+    → ((j : ℕ) → j < n → P (get_or l j d)) → P v → (j : ℕ) → j < n → P (get_or (set l i v) j d)
+still-all P l d i n v long all new j j< = elim (same_or j i) [
+      inl e ↦ subst P (sym (new-at l d i j v (omega (e, j<, long)) e)) new
+    | inr ne ↦ subst P (sym (old-at l d i j v ne)) (all j j<) ]
+
+opens-kept : (archive store : ℕ) (f : files-Files) (o : ℕ) (v : files-Open) → Kept archive store f → v.index < 512
+    → v.offset ≤ 4294967296 → Kept archive store (record f { opens = set f.opens o v })
+opens-kept archive store f o v k i< off =
+    ( k.0, length-set f.opens o v ∙ k.1, k.2, k.3, k.4
+    , still-all (λ x. (x.index < 512) × (x.offset ≤ 4294967296)) f.opens no_open o 128 v k.1 k.5 (i<, off)
+    , k.6 )
+
+slots-kept : (archive store : ℕ) (f : files-Files) (d : ℕ) (v : files-Slot) → Kept archive store f → v.to < 128
+    → Kept archive store (record f { slots = set f.slots d v })
+slots-kept archive store f d v k to< =
+    ( k.0, k.1, length-set f.slots d v ∙ k.2, k.3, k.4, k.5
+    , still-all (λ x. x.to < 128) f.slots no_slot d 512 v k.2 k.6 to< )
+
+-- ## Where a descriptor leads
+
+pub found : (f : files-Files) (who d : ℕ) {result : Option ℕ} (o : ℕ) → LeadsTo f who d result → result ≡ Some o
+    → (o < 128) × Leading f who d o
+found f who d {result} o leads is = elim leads [
+      inl none ↦ absurd (none-some none.0 is)
+    | inr some ↦
+        let e : some.0 ≡ o = grind_qf only (some.1, is) in
+        subst (λ x. (x < 128) × Leading f who d x) e (some.2, some.3) ]
+
+nowhere : (f : files-Files) (who d : ℕ) {result : Option ℕ} → LeadsTo f who d result → result ≡ None
+    → (o : ℕ) → Leading f who d o → ⊥
+nowhere f who d leads is = elim leads [ inl none ↦ none.1 | inr some ↦ absurd (none-some is some.1) ]
+
+-- It leads to one thing only.
+one : (f : files-Files) (who d o p : ℕ) → Leading f who d o → Leading f who d p → o ≡ p
+one f who d o p a b = sym a.2 ∙ b.2
+
+pub file_calls-opened-returns {𝓁} : file_calls-opened-returns-goal {𝓁}
+file_calls-opened-returns known =
+    let f : files-Files = known.args.files.now in
+    let d : ℕ = known.args.who * 32 + known.args.d in
+    let s : slot f d ≡ known.element-files-slots.value = item f.slots no_slot d known.element-files-slots.is in
+    elim known.if-used.branch [
+      inl way ↦
+        inr ( known.element-files-slots.value.to
+            , way.value-is
+            , subst (λ x. x.to < 128) s (known.requires.0.6 d (omega (known.if-d.is, known.requires.1)))
+            , (known.if-d.is, ap (λ x. x.used) s ∙ way.if-used.is, ap (λ x. x.to) s) )
+    | inr way ↦ inl (way.value-is, λ o l. clash l.1 (ap (λ x. x.used) s ∙ way.if-used.is)) ]
+
+-- ## lseek
+
+pub file_calls-seek-returns-in-Null-clause-does {𝓁} : file_calls-seek-returns-in-Null-clause-does-goal {𝓁}
+file_calls-seek-returns-in-Null-clause-does known =
+    let f : files-Files = known.args.files.old in
+    let o : ℕ = known.in-Some.field-0 in
+    let l : _ = found f known.args.who known.args.d o known.opened.ensures.value known.in-Some.is in
+    let op : opening f o ≡ known.element-files-opens.value = item f.opens no_open o known.element-files-opens.is in
+    inl ( known.end-files
+        , inr (inr (inr (refl, (o, l.1, λ e.
+            let k : known.element-files-opens.value.kind ≡ KindFile = sym (ap (λ x. x.kind) op) ∙ e in
+            elim known.in-Null.is [
+              inl w ↦ other-kind k w.is (λ n. absurd (unfold kind-number in omega (n)))
+            | inr w ↦ other-kind k w.is (λ n. absurd (unfold kind-number in omega (n))) ])))) )
+
+-- The number of the file that an open thing is.
+pub index-of : (archive store : ℕ) (f : files-Files) (o : ℕ) {v : files-Open} → Kept archive store f → o < 128
+    → get_elem? f.opens o ≡ Some v → (v.index < 512) × (v.offset ≤ 4294967296)
+index-of archive store f o k o< is = subst (λ x. (x.index < 512) × (x.offset ≤ 4294967296)) (item f.opens no_open o is) (k.5 o o<)
+
+pub file_calls-seek-in_bounds-files-files {𝓁} : file_calls-seek-in_bounds-files-files-goal {𝓁}
+file_calls-seek-in_bounds-files-files known =
+    let l : _ = found known.args.files.old known.args.who known.args.d known.in-Some.field-0 known.opened.ensures.value known.in-Some.is in
+    (index-of known.args.archive known.args.store known.args.files.old known.in-Some.field-0 known.requires.0 l.0 known.element-files-opens.is).0
+
+pub file_calls-seek-returns-clause-kept {𝓁} : file_calls-seek-returns-clause-kept-goal {𝓁}
+file_calls-seek-returns-clause-kept known =
+    let f : files-Files = known.args.files.old in
+    let o : ℕ = known.in-Some.field-0 in
+    let l : _ = found f known.args.who known.args.d o known.opened.ensures.value known.in-Some.is in
+    let i : _ = index-of known.args.archive known.args.store f o known.requires.0 l.0 known.element-files-opens.is in
+    rw known.end-files
+      (opens-kept known.args.archive known.args.store f o _ known.requires.0 i.0
+        (elim known.if-offset.branch [
+            inl way ↦ omega (way.to-is, way.to.is, way.if-base.is)
+          | inr way ↦ omega (way.to-is, way.to.is, way.if-offset-base.is) ]))
+
+pub file_calls-seek-returns-clause-does {𝓁} : file_calls-seek-returns-clause-does-goal {𝓁}
+file_calls-seek-returns-clause-does known =
+    let f : files-Files = known.args.files.old in
+    let o : ℕ = known.in-Some.field-0 in
+    let l : _ = found f known.args.who known.args.d o known.opened.ensures.value known.in-Some.is in
+    let op : opening f o ≡ known.element-files-opens.value = item f.opens no_open o known.element-files-opens.is in
+    inr ( o, known.match-whence.base, l.1, ap (λ x. x.kind) op ∙ known.in-File.is
+        , elim known.match-whence.branch [
+            inl way ↦ inl (way.in_0.is, way.base-is)
+          | inr rest ↦ elim rest [
+              inl way ↦ inr (inl (way.in_1.is, way.base-is ∙ sym (ap (λ x. x.offset) op)))
+            | inr way ↦ inr (inr ( way.in_2.is
+                                 , way.base-is
+                                   ∙ sym (ap (λ x. x.length) (ap (λ x. file f x.index) op
+                                                              ∙ item f.files no_file _ way.element-files-files.is)) )) ] ]
+        , elim known.if-offset.branch [
+            inl way ↦ inr (way.if-offset.is, omega (way.to-is, way.to.is, way.back.is, way.if-base-back.is, known.ranges.offset))
+          | inr way ↦ inl (way.if-offset.is, way.to-is ∙ way.to.is) ]
+        , known.end-files
+          ∙ ap (λ (x : files-Open). record f { opens = set f.opens o (record x { offset = known.if-offset.to }) }) (sym op) )
+
+-- ## close and dup
+
+pub file_calls-close-reclaim-requires {𝓁} : file_calls-close-reclaim-requires-goal {𝓁}
+file_calls-close-reclaim-requires known =
+    let f : files-Files = known.args.files.old in
+    let d : ℕ = known.args.who * 32 + known.args.d in
+    let s : slot f d ≡ known.element-files-slots.value = item f.slots no_slot d known.element-files-slots.is in
+    let d< : d < 512 = omega (at_bound f.slots d known.element-files-slots.is, known.requires.0.2) in
+    slots-kept known.args.archive known.args.store f d _ known.requires.0 (subst (λ x. x.to < 128) s (known.requires.0.6 d d<))
+
+pub file_calls-close-returns-clause-does {𝓁} : file_calls-close-returns-clause-does-goal {𝓁}
+file_calls-close-returns-clause-does known =
+    let f : files-Files = known.args.files.old in
+    let d : ℕ = known.args.who * 32 + known.args.d in
+    let s : slot f d ≡ known.element-files-slots.value = item f.slots no_slot d known.element-files-slots.is in
+    let does : _ = known.reclaim.ensures.does in
+    elim known.opened.ensures.value [
+      inl none ↦ absurd (grind_qf only (none.0, known.is_none.ensures.value, known.if-is_none.is))
+    | inr some ↦
+        inr ( refl, some.3.0, some.3.1
+            , does.1 ∙ ap (λ (x : files-Slot). set f.slots d (record x { used = false })) (sym s)
+            , does.0 ) ]
+
+pub file_calls-lead-reclaim-requires {𝓁} : file_calls-lead-reclaim-requires-goal {𝓁}
+file_calls-lead-reclaim-requires known =
+    let f : files-Files = known.args.files.old in
+    let d : ℕ = known.args.who * 32 + known.args.d in
+    let s : slot f d ≡ known.element-files-slots.value = item f.slots no_slot d known.element-files-slots.is in
+    let d< : d < 512 = omega (at_bound f.slots d known.element-files-slots.is, known.requires.0.2) in
+    slots-kept known.args.archive known.args.store f (known.args.who * 32 + known.args.to) _ known.requires.0
+      (subst (λ x. x.to < 128) s (known.requires.0.6 d d<))
+
+pub file_calls-lead-returns-clause-does {𝓁} : file_calls-lead-returns-clause-does-goal {𝓁}
+file_calls-lead-returns-clause-does known =
+    let f : files-Files = known.args.files.old in
+    let d : ℕ = known.args.who * 32 + known.args.d in
+    let s : slot f d ≡ known.element-files-slots.value = item f.slots no_slot d known.element-files-slots.is in
+    let does : _ = known.reclaim.ensures.does in
+    let new : files-Slot → files-Slot = λ x. record { used = true; closing = known.args.closing; to = x.to } in
+    ( does.1 ∙ ap (λ x. set f.slots (known.args.who * 32 + known.args.to) (new x)) (sym s), does.0 )
+
+-- ## fcntl
+
+pub file_calls-control-returns-clause-kept {𝓁} : file_calls-control-returns-clause-kept-goal {𝓁}
+file_calls-control-returns-clause-kept known =
+    let f : files-Files = known.args.files.old in
+    let k : _ = known.requires.0 in
+    let o : ℕ = known.in-Some.field-0 in
+    let l : _ = found f known.args.who known.args.d o known.opened.ensures.value known.in-Some.is in
+    elim known.match-what.branch [ inl way ↦ way.double.ensures.kept
+  | inr r₁ ↦ elim r₁ [ inl way ↦ way.double-in_1030.ensures.kept
+  | inr r₂ ↦ elim r₂ [ inl way ↦ rw way.end-files k
+  | inr r₃ ↦ elim r₃ [
+        inl way ↦
+          let s : slot f known.slot.result ≡ way.element-files-slots.value = item f.slots no_slot known.slot.result way.element-files-slots.is in
+          let d< : known.slot.result < 512 = omega (at_bound f.slots known.slot.result way.element-files-slots.is, k.2) in
+          rw way.end-files
+            (slots-kept known.args.archive known.args.store f known.slot.result _ k
+              (subst (λ x. x.to < 128) s (k.6 known.slot.result d<)))
+  | inr r₄ ↦ elim r₄ [ inl way ↦ rw way.end-files k
+  | inr r₅ ↦ elim r₅ [
+        inl way ↦
+          let i : _ = index-of known.args.archive known.args.store f o k l.0 way.element-files-opens.is in
+          rw way.end-files (opens-kept known.args.archive known.args.store f o _ k i.0 i.1)
+  | inr r₆ ↦ elim r₆ [ inl way ↦ rw way.end-files k | inr way ↦ rw way.end-files k ] ] ] ] ] ] ]
+
+-- ## pipe
+
+-- The table after descriptor `d` got a new open thing `o`.
+abbrev attached : files-Files → ℕ → ℕ → files-Open → Bool → files-Files
+attached f o d v closing =
+    record f { opens = set f.opens o v; slots = set f.slots d (record { used = true; closing = closing; to = o }) }
+
+-- The table after descriptor `d` was given up.
+abbrev shut : files-Files → ℕ → files-Files
+shut f d = record f { slots = set f.slots d no_slot }
+
+attached-if : (who : ℕ) (f g : files-Files) (d : ℕ) (v : files-Open) (closing result : Bool) → DoesAttach who f g d v closing result
+    → result ≡ true → (o : ℕ) × (o < 128) × (Shared f o → ⊥) × (g ≡ attached f o (who * 32 + d) v closing)
+attached-if who f g d v closing result does yes_ = elim does [ inl no_ ↦ absurd (clash yes_ no_.0) | inr y ↦ y.1 ]
+
+unchanged-if : (who : ℕ) (f g : files-Files) (d : ℕ) (v : files-Open) (closing result : Bool) → DoesAttach who f g d v closing result
+    → result ≡ false → g ≡ f
+unchanged-if who f g d v closing result does no_ = elim does [ inl n ↦ n.1 | inr y ↦ absurd (clash y.0 no_) ]
+
+attached-same : (f : files-Files) (o e : ℕ) (v : files-Open) (closing : Bool) → (Shared f o → ⊥) → (d : ℕ) → d < 512 → d ≢ e
+    → SameSlot f (attached f o e v closing) d
+attached-same f o e v closing free d d< ne =
+    let s : slot (attached f o e v closing) d ≡ slot f d = old-at f.slots no_slot e d _ ne in
+    ( ap (λ x. x.used) s
+    , λ u. (s, old-at f.opens no_open o (slot f d).to v (λ q. free (d, d<, u, q))) )
+
+shut-same : (f : files-Files) (e d : ℕ) → d ≢ e → SameSlot f (shut f e) d
+shut-same f e d ne =
+    let s : slot (shut f e) d ≡ slot f d = old-at f.slots no_slot e d no_slot ne in
+    (ap (λ x. x.used) s, λ _. (s, refl))
+
+same-slot-trans : (f g h : files-Files) (d : ℕ) → SameSlot f g d → SameSlot g h d → SameSlot f h d
+same-slot-trans f g h d a b =
+    ( b.0 ∙ a.0
+    , λ u.
+        let x : _ = a.1 u in
+        let y : _ = b.1 (a.0 ∙ u) in
+        (y.0 ∙ x.0, subst (λ (s : files-Slot). opening h s.to ≡ opening g s.to) x.0 y.1 ∙ x.1) )
+
+-- A descriptor that got something new and was given up again is free, as it was before. The others lead where they led.
+undone : (f : files-Files) (o e : ℕ) (v : files-Open) (closing : Bool) → length f.slots ≡ 512 → (Shared f o → ⊥)
+    → (slot f e).used ≡ false → (d : ℕ) → d < 512 → SameSlot f (shut (attached f o e v closing) e) d
+undone f o e v closing long free was d d< = elim (same_or d e) [
+      inl q ↦
+        let new : slot (shut (attached f o e v closing) e) d ≡ no_slot
+          = new-at (attached f o e v closing).slots no_slot e d no_slot
+              (omega (length-set f.slots e (record { used = true; closing = closing; to = o }), long, d<, q)) q in
+        let old : (slot f d).used ≡ false = ap (λ k. (slot f k).used) q ∙ was in
+        (ap (λ x. x.used) new ∙ sym old, λ u. absurd (clash u old))
+    | inr ne ↦
+        same-slot-trans f (attached f o e v closing) (shut (attached f o e v closing) e) d
+          (attached-same f o e v closing free d d< ne) (shut-same (attached f o e v closing) e d ne) ]
+
+pub file_calls-pipe-returns-in-None-3-clause-does {𝓁} : file_calls-pipe-returns-in-None-3-clause-does-goal {𝓁}
+file_calls-pipe-returns-in-None-3-clause-does known =
+    let f : files-Files = known.args.files.old in
+    let who : ℕ = known.args.who in
+    let e : ℕ = who * 32 + known.in-Some-fresh_slot.field-0 in
+    let hit : _ = known.fresh_slot.ensures.hit known.in-Some-fresh_slot.field-0 known.in-Some-fresh_slot.is in
+    let a : _ = attached-if who f known.borrow-attach.new known.in-Some-fresh_slot.field-0 _ known.args.closing known.attach.result
+          known.attach.ensures.does known.if-not-attach.is in
+    let new : known.args.files.new ≡ shut (attached f a.0 e _ known.args.closing) e
+      = known.end-files ∙ ap (λ g. shut g e) a.3 in
+    rw new (inl ( 24, refl, omega, omega, refl, known.end-pipes
+                , undone f a.0 e _ known.args.closing known.requires.0.2 a.2 hit.2 ))
+
+pub file_calls-pipe-returns-then-not-attach-2-clause-does {𝓁} : file_calls-pipe-returns-then-not-attach-2-clause-does-goal {𝓁}
+file_calls-pipe-returns-then-not-attach-2-clause-does known =
+    let f : files-Files = known.args.files.old in
+    let who : ℕ = known.args.who in
+    let e : ℕ = who * 32 + known.in-Some-fresh_slot.field-0 in
+    let hit : _ = known.fresh_slot.ensures.hit known.in-Some-fresh_slot.field-0 known.in-Some-fresh_slot.is in
+    let a : _ = attached-if who f known.borrow-attach.new known.in-Some-fresh_slot.field-0 _ known.args.closing known.attach.result
+          known.attach.ensures.does known.if-not-attach.is in
+    let b : _ = unchanged-if who known.borrow-attach.new known.borrow-attach-2.new known.in-Some-fresh_slot-2.field-0 _ known.args.closing
+          known.attach-2.result known.attach-2.ensures.does known.if-not-attach-2.is in
+    let new : known.args.files.new ≡ shut (attached f a.0 e _ known.args.closing) e
+      = known.end-files ∙ ap (λ g. shut g e) (b ∙ a.3) in
+    rw new (inl ( 23, refl, omega, omega, refl, known.end-pipes
+                , undone f a.0 e _ known.args.closing known.requires.0.2 a.2 hit.2 ))
+
+-- Two new things, one after the other, for descriptors `r` and `w`.
+abbrev reads : ℕ → files-Open
+reads k = record { kind = KindPipe; read = true; write = false; append = false; index = k; offset = 0 }
+
+abbrev writes : ℕ → files-Open
+writes k = record { kind = KindPipe; read = false; write = true; append = false; index = k; offset = 0 }
+
+pub file_calls-pipe-returns-clause-does {𝓁} : file_calls-pipe-returns-clause-does-goal {𝓁}
+file_calls-pipe-returns-clause-does known =
+    let f : files-Files = known.args.files.old in
+    let who : ℕ = known.args.who in
+    let k : ℕ = known.in-Some.field-0 in
+    let r : ℕ = known.in-Some-fresh_slot.field-0 in
+    let w : ℕ = known.in-Some-fresh_slot-2.field-0 in
+    let c : Bool = known.args.closing in
+    let k-ok : _ = known.fresh_pipe.ensures.value k known.in-Some.is in
+    let r-ok : _ = known.fresh_slot.ensures.hit r known.in-Some-fresh_slot.is in
+    let w-ok : _ = known.fresh_slot-2.ensures.hit w known.in-Some-fresh_slot-2.is in
+    let a : _ = attached-if who f known.borrow-attach.new r (reads k) c known.attach.result known.attach.ensures.does known.if-not-attach.is in
+    let b : _ = attached-if who known.borrow-attach.new known.borrow-attach-2.new w (writes k) c known.attach-2.result
+          known.attach-2.ensures.does known.if-not-attach-2.is in
+    let g : files-Files = attached f a.0 (who * 32 + r) (reads k) c in
+    let r<w : r < w = omega (w-ok.0) in
+    let r< : who * 32 + r < 512 = omega (r-ok.1, known.requires.1) in
+    let w< : who * 32 + w < 512 = omega (w-ok.1, known.requires.1) in
+    let w-was : (slot g (who * 32 + w)).used ≡ false = subst (λ (h : files-Files). (slot h (who * 32 + w)).used ≡ false) a.3 w-ok.2 in
+    let free : Shared g b.0 → ⊥ = subst (λ (h : files-Files). Shared h b.0 → ⊥) a.3 b.2 in
+    let new : known.args.files.new ≡ attached g b.0 (who * 32 + w) (writes k) c
+      = known.end-files ∙ b.3 ∙ ap (λ (h : files-Files). attached h b.0 (who * 32 + w) (writes k) c) a.3 in
+    let apart_ : who * 32 + r ≢ who * 32 + w = λ q. absurd (omega (q, r<w)) in
+    let in-g : slot g (who * 32 + r) ≡ record { used = true; closing = c; to = a.0 }
+      = new-at f.slots no_slot (who * 32 + r) (who * 32 + r) _ (omega (r<, known.requires.0.2)) refl in
+    let o-ne : a.0 ≢ b.0 = λ q. free (who * 32 + r, r<, ap (λ x. x.used) in-g, ap (λ x. x.to) in-g ∙ q) in
+    let r-new : slot (attached g b.0 (who * 32 + w) (writes k) c) (who * 32 + r) ≡ record { used = true; closing = c; to = a.0 }
+      = old-at g.slots no_slot (who * 32 + w) (who * 32 + r) _ apart_ ∙ in-g in
+    let w-new : slot (attached g b.0 (who * 32 + w) (writes k) c) (who * 32 + w) ≡ record { used = true; closing = c; to = b.0 }
+      = new-at g.slots no_slot (who * 32 + w) (who * 32 + w) _
+          (omega (w<, known.requires.0.2, length-set f.slots (who * 32 + r) (record { used = true; closing = c; to = a.0 }))) refl in
+    rw new (inr
+      ( r, w, k, refl, r<w, w-ok.1, k-ok.0, r-ok.2
+      , sym (ap (λ x. x.used) (old-at f.slots no_slot (who * 32 + r) (who * 32 + w) _ (λ q. apart_ (sym q)))) ∙ w-was
+      , k-ok.1
+      , ( a.0, (r-ok.1, ap (λ x. x.used) r-new, ap (λ x. x.to) r-new)
+        , old-at g.opens no_open b.0 a.0 (writes k) o-ne
+          ∙ new-at f.opens no_open a.0 a.0 (reads k) (omega (a.1, known.requires.0.1)) refl )
+      , ( b.0, (w-ok.1, ap (λ x. x.used) w-new, ap (λ x. x.to) w-new)
+        , new-at g.opens no_open b.0 b.0 (writes k) (omega (b.1, known.requires.0.1, length-set f.opens a.0 (reads k))) refl )
+      , refl
+      , (λ d d< nr nw. same-slot-trans f g (attached g b.0 (who * 32 + w) (writes k) c) d
+            (attached-same f a.0 (who * 32 + r) (reads k) c a.2 d d< nr)
+            (attached-same g b.0 (who * 32 + w) (writes k) c free d d< nw))
+      , rw known.end-pipes
+          (let p : pipe (set known.args.pipes.old k (record { start = 0; end = 0 })) k ≡ record { start = 0; end = 0 }
+             = new-at known.args.pipes.old (record { start = 0; end = 0 }) k k _ (omega (k-ok.0, known.requires.2.1)) refl in
+           ap (λ x. x.start) p ∙ sym (ap (λ x. x.end) p))
+      , rw known.end-pipes (λ j ne. old-at known.args.pipes.old (record { start = 0; end = 0 }) k j _ ne) ))
+
+-- ## The first part of a list
+
+-- The program's memory is the same after the kernel read one number of the list, or two.
+same-after : (who : ℕ) (t u t₀ u₀ t₁ u₁ t₂ u₂ : List ℕ) → Same who t u t₀ u₀ → Same who t₀ u₀ t₁ u₁ → Same who t₁ u₁ t₂ u₂ → Same who t u t₂ u₂
+same-after who t u t₀ u₀ t₁ u₁ t₂ u₂ a b c = same-trans who t u t₁ u₁ t₂ u₂ (same-trans who t u t₀ u₀ t₁ u₁ a b) c
+
+pub file_calls-portion-returns-then-size-ne0-clause-apart {𝓁} : file_calls-portion-returns-then-size-ne0-clause-apart-goal {𝓁}
+file_calls-portion-returns-then-size-ne0-clause-apart known =
+    let old : _ = known.loop-i.invariant in
+    rw (known.end-tables, known.end-user)
+      (apart-trans known.args.who known.args.tables.old known.args.user.old known.borrow-word_at.new known.borrow-word_at-3.new _ _
+        (apart-trans known.args.who known.args.tables.old known.args.user.old known.loop-i.tables known.loop-i.user _ _
+          old.1 known.word_at-base.ensures.apart)
+        known.word_at-size.ensures.apart)
+
+pub file_calls-portion-returns-else-clause-apart {𝓁} : file_calls-portion-returns-else-clause-apart-goal {𝓁}
+file_calls-portion-returns-else-clause-apart known =
+    let old : _ = known.loop-i.invariant in
+    rw (known.end-tables, known.end-user)
+      (apart-trans known.args.who known.args.tables.old known.args.user.old known.borrow-word_at.new known.borrow-word_at-3.new _ _
+        (apart-trans known.args.who known.args.tables.old known.args.user.old known.loop-i.tables known.loop-i.user _ _
+          old.1 known.word_at-base.ensures.apart)
+        known.word_at-size.ensures.apart)
+
+pub file_calls-portion-returns-then-size-ne0-clause-first {𝓁} : file_calls-portion-returns-then-size-ne0-clause-first-goal {𝓁}
+file_calls-portion-returns-then-size-ne0-clause-first known base size is =
+    let old : _ = known.loop-i.invariant in
+    let who : ℕ = known.args.who in
+    let t : List ℕ = known.args.tables.old in
+    let u : List ℕ = known.args.user.old in
+    let pair : (known.in-Some.field-0 ≡ base) × (known.in-Some-2.field-0 ≡ size) = (cc only (is), cc only (is)) in
+    let a : _ = known.word_at-base.ensures.hit known.in-Some.field-0 known.in-Some.is in
+    let b : _ = known.word_at-size.ensures.hit known.in-Some-2.field-0 known.in-Some-2.is in
+    inr ( known.loop-i.i, known.loop-i-test.is, (λ z. known.if-size-ne0.is (pair.1 ∙ z))
+        , subst (WordAt t u who (known.args.address + known.loop-i.i * 16)) pair.0
+            (word-before who t u known.loop-i.tables known.loop-i.user _ _ old.2 a.0 a.1)
+        , subst (WordAt t u who (known.args.address + known.loop-i.i * 16 + 8)) pair.1
+            (word-before who t u known.borrow-word_at.new known.borrow-word_at-3.new _ _
+              (same-trans who t u known.loop-i.tables known.loop-i.user _ _ old.2 known.word_at-base.ensures.same) b.0 b.1)
+        , old.4 )
+
+pub file_calls-portion-loop-i-preserved {𝓁} : file_calls-portion-loop-i-preserved-goal {𝓁}
+file_calls-portion-loop-i-preserved known =
+    let old : _ = known.loop-i.invariant in
+    let who : ℕ = known.args.who in
+    let t : List ℕ = known.args.tables.old in
+    let u : List ℕ = known.args.user.old in
+    let b : _ = known.word_at-size.ensures.hit known.in-Some-2.field-0 known.in-Some-2.is in
+    ( known.word_at-size.ensures.sane
+    , apart-trans who t u known.borrow-word_at.new known.borrow-word_at-3.new _ _
+        (apart-trans who t u known.loop-i.tables known.loop-i.user _ _ old.1 known.word_at-base.ensures.apart) known.word_at-size.ensures.apart
+    , same-after who t u known.loop-i.tables known.loop-i.user known.borrow-word_at.new known.borrow-word_at-3.new _ _ old.2
+        known.word_at-base.ensures.same known.word_at-size.ensures.same
+    , omega (known.i.is, known.loop-i-test.is)
+    , λ j j<.
+        let cases : (j < known.loop-i.i) ⊎ (known.loop-i.i ≡ j) = omega (j<, known.i.is) in
+        elim cases [
+          inl before ↦ old.4 j before
+        | inr last ↦
+            subst (λ n. WordAt t u who (known.args.address + n * 16 + 8) 0) last
+              (subst (WordAt t u who (known.args.address + known.loop-i.i * 16 + 8)) known.if-size-ne0.is
+                (word-before who t u known.borrow-word_at.new known.borrow-word_at-3.new _ _
+                  (same-trans who t u known.loop-i.tables known.loop-i.user _ _ old.2 known.word_at-base.ensures.same) b.0 b.1)) ] )
+
+-- ## poll
+
+pub file_calls-poll-returns-then-give-ne0-clause-apart {𝓁} : file_calls-poll-returns-then-give-ne0-clause-apart-goal {𝓁}
+file_calls-poll-returns-then-give-ne0-clause-apart known =
+    let old : _ = known.loop-i.invariant in
+    rw (known.end-tables, known.end-user)
+      (apart-trans known.args.who known.args.tables.old known.args.user.old known.borrow-word_at.new known.borrow-word_at-3.new _ _
+        (apart-trans known.args.who known.args.tables.old known.args.user.old known.loop-i.tables known.loop-i.user _ _
+          old.1 known.word_at.ensures.apart)
+        known.give.ensures.apart)
+
+pub file_calls-poll-loop-i-preserved {𝓁} : file_calls-poll-loop-i-preserved-goal {𝓁}
+file_calls-poll-loop-i-preserved known =
+    let old : _ = known.loop-i.invariant in
+    ( known.give.ensures.sane
+    , apart-trans known.args.who known.args.tables.old known.args.user.old known.borrow-word_at.new known.borrow-word_at-3.new _ _
+        (apart-trans known.args.who known.args.tables.old known.args.user.old known.loop-i.tables known.loop-i.user _ _
+          old.1 known.word_at.ensures.apart)
+        known.give.ensures.apart
+    , elim known.if-has-ne0.branch [
+        inl way ↦ omega (way.some-is, way.some.is, known.i.is, old.2)
+      | inr way ↦ omega (way.some-is, known.i.is, old.2) ]
+    , omega (known.i.is, known.loop-i-test.is) )
+
+-- ## What a file holds
+
+-- Nothing changed.
+pub unmoved : (who : ℕ) (tables user : List ℕ) {after_tables after_user : List ℕ} → after_tables ≡ tables → after_user ≡ user
+    → Same who tables user after_tables after_user
+unmoved who tables user t u = rw (t, u) (same-refl tables user who)
+
+put-later : (who : ℕ) (t₁ u₁ t₂ u₂ u₃ b : List ℕ) (s : ℕ) → s + length b ≤ 1073741824
+    → Same who t₁ u₁ t₂ u₂ → Put who t₂ u₂ t₂ u₃ s b → Put who t₁ u₁ t₂ u₃ s b
+put-later who t₁ u₁ t₂ u₂ u₃ b s fits a p =
+    ((λ v v<. p.0 v v< ∙ a.0 v v<), p.1, λ x x< where_. p.2 x x< where_ ∙ a.1 x x<)
+
+part-long : (l : List ℕ) (i n : ℕ) → i + n ≤ length l → length (take n (drop i l)) ≡ n
+part-long l i n h = length-take_of_le n (drop i l) (omega (length-drop i l, h))
+
+slice-long : (l : List ℕ) (i n : ℕ) → i + n ≤ length l → length (drop i (take (i + n) l)) ≡ n
+slice-long l i n h = length-drop i (take (i + n) l) ∙ omega (length-take_of_le (i + n) l h)
+
+-- Where the bytes of a file lie.
+lies-in : List ℕ → List ℕ → files-File → List ℕ
+lies-in archive store v = cond v.stored store archive
+
+-- Each file fits where it lies, and so ends below 4 GiB.
+fits-in : (archive store : List ℕ) (f : files-Files) (i : ℕ) {v : files-File} → Ready store archive f → i < 512 → file f i ≡ v
+    → (v.at + v.length ≤ length (cond v.stored store archive)) × (v.at + v.length ≤ 4294967296)
+fits-in archive store f i {v} r i< is = go v.stored refl
+  where
+    here : Fitting (length archive) (length store) v
+    here = subst (λ x. Fitting (length archive) (length store) x) is (r.0.3 i i<)
+    go : (b : Bool) → v.stored ≡ b → (v.at + v.length ≤ length (cond v.stored store archive)) × (v.at + v.length ≤ 4294967296)
+    go true s =
+        let q : _ = here.2 s in
+        (rw s (omega (q.0, q.1)), omega (q.0, q.1, r.2))
+    go false s =
+        let q : _ = here.1 s in
+        (rw s (omega (q)), omega (q, r.1))
+
+holds-long : (archive store : List ℕ) (f : files-Files) (i : ℕ) {v : files-File} → Ready store archive f → i < 512 → file f i ≡ v
+    → length (contents archive store f i) ≡ v.length
+holds-long archive store f i {v} r i< is =
+    ap (λ (x : files-File). length (take x.length (drop x.at (cond x.stored store archive)))) is
+    ∙ part-long (cond v.stored store archive) v.at v.length (fits-in archive store f i r i< is).0
+
+min-zero : (a b : ℕ) → (a ≡ 0) ⊎ (b ≡ 0) → min a b ≡ 0
+min-zero a b h = grind
+
+-- ## read
+
+pub file_calls-read_file-in_bounds-files-files {𝓁} : file_calls-read_file-in_bounds-files-files-goal {𝓁}
+file_calls-read_file-in_bounds-files-files known =
+    (index-of (length known.args.archive.now) (length known.args.store.now) known.args.files.old known.args.o known.requires.ready.0.0
+      known.requires.ready.1 known.element-files-opens.is).0
+
+-- The file that open thing `o` is.
+file-of : (f : files-Files) (o : ℕ) {v : files-Open} {g : files-File} → get_elem? f.opens o ≡ Some v → get_elem? f.files v.index ≡ Some g
+    → file f (opening f o).index ≡ g
+file-of f o {v} is there = ap (λ (x : files-Open). file f x.index) (item f.opens no_open o is) ∙ item f.files no_file v.index there
+
+pub file_calls-read_file-returns-then-count-eq0-clause-does {𝓁} : file_calls-read_file-returns-then-count-eq0-clause-does-goal {𝓁}
+file_calls-read_file-returns-then-count-eq0-clause-does known =
+    let f : files-Files = known.args.files.old in
+    let o : ℕ = known.args.o in
+    let op : opening f o ≡ known.element-files-opens.value = item f.opens no_open o known.element-files-opens.is in
+    let i< : (opening f o).index < 512 = (known.requires.ready.0.0.5 o known.requires.ready.1).0 in
+    let long : _ = holds-long known.args.archive.now known.args.store.now f (opening f o).index known.requires.ready.0 i<
+          (file-of f o known.element-files-opens.is known.element-files-files.is) in
+    let from : known.match-at.from ≡ place (opening f o).offset known.args.at
+      = elim known.match-at.branch [
+          inl way ↦ way.from-is ∙ sym (ap (λ x. x.offset) op) ∙ ap (place (opening f o).offset) (sym way.in-None.is)
+        | inr way ↦ way.from-is ∙ way.from.is ∙ ap (place (opening f o).offset) (sym way.in-Some.is) ] in
+    inl ( unmoved known.args.who known.args.tables.old known.args.user.old known.end-tables known.end-user, known.end-files
+        , inl ( min-zero known.args.count _ (elim known.after-if-length-from-2.branch [
+                    inl way ↦ inr (omega (way.if-length-from.is, long, from))
+                  | inr way ↦ inl way.if-count-eq0.is ])
+              , refl ) )
+
+-- What the places in a read of a file are.
+abbrev Spans : List ℕ → List ℕ → files-File → ℕ → ℕ → ℕ → Type 0
+Spans archive store g from_ count n =
+    (g.at + from_ + n ≤ length (cond g.stored store archive)) × (g.at + from_ + n ≤ 4294967296) × (from_ + n ≤ g.length)
+
+spans : (archive store : List ℕ) (f : files-Files) (o from_ count n : ℕ) {v : files-Open} {g : files-File} → Ready store archive f → o < 128
+    → get_elem? f.opens o ≡ Some v → get_elem? f.files v.index ≡ Some g → from_ < g.length → n ≡ min count (g.length - from_)
+    → Spans archive store g from_ count n
+spans archive store f o from_ count n {v} {g} r o< is there from< n-is =
+    let i : _ = index-of (length archive) (length store) f o r.0 o< is in
+    let fit : _ = fits-in archive store f v.index r i.0 (item f.files no_file v.index there) in
+    let few : n ≤ g.length - from_ = grind (n-is) in
+    (omega (fit.0, few, from<), omega (fit.1, few, from<), omega (few, from<))
+
+pub file_calls-read_file-overflow_add-at {𝓁} : file_calls-read_file-overflow_add-at-goal {𝓁}
+file_calls-read_file-overflow_add-at known =
+    let q : _ = spans known.args.archive.now known.args.store.now known.args.files.old known.args.o known.match-at.from known.args.count known.least-n.result
+          known.requires.ready.0 known.requires.ready.1 known.element-files-opens.is known.element-files-files.is known.if-length-from.is
+          known.least-n.ensures.value in
+    omega (q.1, known.wide_words.address_space)
+
+pub file_calls-read_file-overflow_add-at-in-Some {𝓁} : file_calls-read_file-overflow_add-at-in-Some-goal {𝓁}
+file_calls-read_file-overflow_add-at-in-Some known =
+    let q : _ = spans known.args.archive.now known.args.store.now known.args.files.old known.args.o known.match-at.from known.args.count known.least-n.result
+          known.requires.ready.0 known.requires.ready.1 known.element-files-opens.is known.element-files-files.is known.if-length-from.is
+          known.least-n.ensures.value in
+    omega (q.1, known.wide_words.address_space)
+
+pub file_calls-read_file-overflow_add-at-in-Some-2 {𝓁} : file_calls-read_file-overflow_add-at-in-Some-2-goal {𝓁}
+file_calls-read_file-overflow_add-at-in-Some-2 known =
+    let q : _ = spans known.args.archive.now known.args.store.now known.args.files.old known.args.o known.match-at.from known.args.count known.least-n.result
+          known.requires.ready.0 known.requires.ready.1 known.element-files-opens.is known.element-files-files.is known.if-length-from.is
+          known.least-n.ensures.value in
+    omega (q.1, known.wide_words.address_space)
+
+pub file_calls-read_file-index-requires {𝓁} : file_calls-read_file-index-requires-goal {𝓁}
+file_calls-read_file-index-requires known =
+    let g : files-File = known.element-files-files.value in
+    let q : _ = spans known.args.archive.now known.args.store.now known.args.files.old known.args.o known.match-at.from known.args.count known.least-n.result
+          known.requires.ready.0 known.requires.ready.1 known.element-files-opens.is known.element-files-files.is known.if-length-from.is
+          known.least-n.ensures.value in
+    let source : known.if-stored.source.now ≡ cond g.stored known.args.store.now known.args.archive.now
+      = elim known.if-stored.branch [
+          inl way ↦ ap (λ x. x.now) way.source-is ∙ sym (ap (λ b. cond b known.args.store.now known.args.archive.now) way.if-stored.is)
+        | inr way ↦ ap (λ x. x.now) way.source-is ∙ sym (ap (λ b. cond b known.args.store.now known.args.archive.now) way.if-stored.is) ] in
+    (omega, omega (q.0, ap length source))
+
+pub file_calls-read_file-returns-clause-ready {𝓁} : file_calls-read_file-returns-clause-ready-goal {𝓁}
+file_calls-read_file-returns-clause-ready known =
+    let r : _ = known.requires.ready.0 in
+    let f : files-Files = known.args.files.old in
+    let g : files-File = known.element-files-files.value in
+    let q : _ = spans known.args.archive.now known.args.store.now f known.args.o known.match-at.from known.args.count known.least-n.result
+          r known.requires.ready.1 known.element-files-opens.is known.element-files-files.is known.if-length-from.is
+          known.least-n.ensures.value in
+    let i : _ = index-of (length known.args.archive.now) (length known.args.store.now) f known.args.o r.0 known.requires.ready.1
+          known.element-files-opens.is in
+    ( rw known.end-files (elim known.match-reach.branch [
+        inl way ↦ rw way.files-opens-is r.0
+      | inr way ↦ rw way.files-opens-is (elim way.if-is_none.branch [
+          inl w ↦ rw w.files-opens-is
+              (opens-kept (length known.args.archive.now) (length known.args.store.now) f known.args.o _ r.0 i.0 (omega (q.1, q.2)))
+        | inr w ↦ rw w.files-opens-is r.0 ]) ])
+    , r.1, r.2 )
+
+pub file_calls-read_file-returns-clause-does {𝓁} : file_calls-read_file-returns-clause-does-goal {𝓁}
+file_calls-read_file-returns-clause-does known =
+    let r : _ = known.requires.ready.0 in
+    let f : files-Files = known.args.files.old in
+    let o : ℕ = known.args.o in
+    let n : ℕ = known.least-n.result in
+    let g : files-File = known.element-files-files.value in
+    let q : _ = spans known.args.archive.now known.args.store.now f o known.match-at.from known.args.count n
+          r known.requires.ready.1 known.element-files-opens.is known.element-files-files.is known.if-length-from.is
+          known.least-n.ensures.value in
+    let op : opening f o ≡ known.element-files-opens.value = item f.opens no_open o known.element-files-opens.is in
+    let i< : (opening f o).index < 512 = (r.0.5 o known.requires.ready.1).0 in
+    let there : file f (opening f o).index ≡ g = file-of f o known.element-files-opens.is known.element-files-files.is in
+    let whole : List ℕ = contents known.args.archive.now known.args.store.now f (opening f o).index in
+    let long : length whole ≡ g.length = holds-long known.args.archive.now known.args.store.now f (opening f o).index r i< there in
+    let from : known.match-at.from ≡ place (opening f o).offset known.args.at
+      = elim known.match-at.branch [
+          inl way ↦ way.from-is ∙ sym (ap (λ x. x.offset) op) ∙ ap (place (opening f o).offset) (sym way.in-None.is)
+        | inr way ↦ way.from-is ∙ way.from.is ∙ ap (place (opening f o).offset) (sym way.in-Some.is) ] in
+    let n-is : min known.args.count (length whole - place (opening f o).offset known.args.at) ≡ n
+      = ap (min known.args.count) (ap (λ x. x - place (opening f o).offset known.args.at) long
+                                   ∙ ap (λ x. g.length - x) (sym from))
+        ∙ sym known.least-n.ensures.value in
+    elim known.match-reach.branch [
+      inl way ↦
+        inl ( rw (known.end-tables, known.end-user, way.user-is) known.reach.ensures.same
+            , known.end-files ∙ ap (λ (x : List files-Open). record f { opens = x }) way.files-opens-is
+            , inr (inl ( subst (λ m. Refused known.args.pages known.args.who known.args.tables.old known.args.owners.new known.args.address m true)
+                           (sym n-is)
+                           (rw known.end-owners (known.reach.ensures.miss way.in-None-reach.is))
+                       , way.value-is ∙ ap Value way.error-in-None.ensures.value )) )
+    | inr way ↦
+        let s : ℕ = way.in-Some-reach.field-0 in
+        let hit : _ = known.reach.ensures.hit s way.in-Some-reach.is in
+        let source : way.if-stored.source.now ≡ cond g.stored known.args.store.now known.args.archive.now
+          = elim way.if-stored.branch [
+              inl w ↦ ap (λ x. x.now) w.source-is ∙ sym (ap (λ b. cond b known.args.store.now known.args.archive.now) w.if-stored.is)
+            | inr w ↦ ap (λ x. x.now) w.source-is ∙ sym (ap (λ b. cond b known.args.store.now known.args.archive.now) w.if-stored.is) ] in
+        let bytes : way.index.result.now ≡ take n (drop known.match-at.from whole)
+          = way.index.ensures.value
+            ∙ ap (λ l. drop (g.at + known.match-at.from) (take (g.at + known.match-at.from + n) l)) source
+            ∙ inside-of (cond g.stored known.args.store.now known.args.archive.now) g.at g.length known.match-at.from n q.2
+            ∙ sym (ap (λ (x : files-File). take n (drop known.match-at.from
+                        (take x.length (drop x.at (cond x.stored known.args.store.now known.args.archive.now))))) there) in
+        let few : length (take n (drop known.match-at.from whole)) ≤ n = grind only (length-take n (drop known.match-at.from whole)) in
+        let put_ : Put known.args.who known.args.tables.old known.args.user.old known.args.tables.new known.args.user.new s
+              (take n (drop known.match-at.from whole))
+          = rw (known.end-tables, known.end-user, way.user-is)
+              (put-later known.args.who known.args.tables.old known.args.user.old known.borrow-reach-2.new known.borrow-reach.new
+                way.borrow-deliver.new _ s (omega (hit.0.1, few)) known.reach.ensures.same
+                (subst (λ b. Put known.args.who known.borrow-reach-2.new known.borrow-reach.new known.borrow-reach-2.new
+                               way.borrow-deliver.new s b) bytes way.deliver.ensures.put)) in
+        let opens : known.args.files.new.opens ≡ moved f o known.args.at (known.match-at.from + n)
+          = ap (λ (x : files-Files). x.opens) known.end-files ∙ way.files-opens-is
+            ∙ elim way.if-is_none.branch [
+                inl w ↦
+                  let none : known.args.at ≡ None = no-place known.args.at w.if-is_none.is way.is_none.ensures.value in
+                  w.files-opens-is
+                  ∙ ap (λ (x : files-Open). set f.opens o (record x { offset = known.match-at.from + n })) (sym op)
+                  ∙ sym (ap (λ a. moved f o a (known.match-at.from + n)) none)
+              | inr w ↦
+                  w.files-opens-is
+                  ∙ sym (a-place known.args.at w.if-is_none.is way.is_none.ensures.value f o (known.match-at.from + n)) ] in
+        inr ( subst (λ m. 0 < m) (sym n-is) (grind (known.least-n.ensures.value, known.if-length-from.is, known.if-count-eq0.is))
+            , way.value-is ∙ ap Value (sym n-is)
+            , (known.end-files ∙ ap (λ (x : List files-Open). record f { opens = x })
+                                   (sym (ap (λ (x : files-Files). x.opens) known.end-files) ∙ opens
+                                    ∙ (ap (λ a. moved f o known.args.at (a + n)) from
+                                       ∙ ap (λ m. moved f o known.args.at (place (opening f o).offset known.args.at + m)) (sym n-is))))
+            , ( s
+              , subst (λ m. Reaches known.args.who known.args.tables.old known.args.address m true s) (sym n-is) hit.0
+              , subst (λ m. Put known.args.who known.args.tables.old known.args.user.old known.args.tables.new known.args.user.new s
+                              (take m (drop (place (opening f o).offset known.args.at) whole))) (sym n-is)
+                  (subst (λ a. Put known.args.who known.args.tables.old known.args.user.old known.args.tables.new known.args.user.new s
+                                 (take n (drop a whole))) from put_) ) ) ]
+  where
+    no-place : (a : Option ℕ) {b : Bool} → b ≡ true → b ≡ elim a [ Some _ ↦ false | None ↦ true ] → a ≡ None
+    no-place None _ _ = refl
+    no-place (Some x) t is = absurd (clash t is)
+    a-place : (a : Option ℕ) {b : Bool} → b ≡ false → b ≡ elim a [ Some _ ↦ false | None ↦ true ]
+        → (f : files-Files) (o to : ℕ) → moved f o a to ≡ f.opens
+    a-place None n is _ _ _ = absurd (clash is n)
+    a-place (Some x) _ _ _ _ _ = refl
+
+pub file_calls-read_terminal-returns-clause-does {𝓁} : file_calls-read_terminal-returns-clause-does-goal {𝓁}
+file_calls-read_terminal-returns-clause-does known =
+    let t : terminal-Terminal = known.args.terminal.old in
+    let n : ℕ = known.part-n.result in
+    let part : _ = known.part-n.ensures.value in
+    let steady : _ = known.requires.steady in
+    let few : n ≤ t.length = omega (part.1, steady.2) in
+    let bytes : known.index.result.now ≡ take n (typed t)
+      = known.index.ensures.value
+        ∙ sym (take-take n t.length t.bytes ∙ ap (λ m. take m t.bytes) (let m : min n t.length ≡ n = grind only (few) in m)) in
+    let long : length known.index.result.now ≡ n
+      = ap length known.index.ensures.value ∙ length-take_of_le n t.bytes (omega (few, steady.0, steady.3)) in
+    elim known.give-e.ensures.does [
+      inl bad ↦ absurd (omega (bad.2, known.if-e-ne0.is))
+    | inr good ↦
+        let s : ℕ = good.0 in
+        inr ( n
+            , omega (known.if-n-eq0.is)
+            , grind (known.least.ensures.value, part.0)
+            , part.1, refl
+            , ( s
+              , subst (λ m. Reaches known.args.who known.args.tables.old known.args.address m true s) long good.1
+              , rw (known.end-tables, known.end-user)
+                  (subst (λ b. Put known.args.who known.args.tables.old known.args.user.old known.borrow-give.new known.borrow-give-3.new s b)
+                    bytes good.2) )
+            , known.drop_first.ensures.rest ) ]
+
+pub file_calls-read-in_bounds-files-files {𝓁} : file_calls-read-in_bounds-files-files-goal {𝓁}
+file_calls-read-in_bounds-files-files known =
+    let l : _ = found known.args.files.old known.args.who known.args.d known.in-Some.field-0 known.opened.ensures.value known.in-Some.is in
+    (index-of (length known.args.archive.now) (length known.args.store.now) known.args.files.old known.in-Some.field-0 known.requires.ready.0 l.0
+      known.element-files-opens.is).0
+
+pub file_calls-read-returns-then-not-read-clause-does {𝓁} : file_calls-read-returns-then-not-read-clause-does-goal {𝓁}
+file_calls-read-returns-then-not-read-clause-does known =
+    let f : files-Files = known.args.files.old in
+    let p : ℕ = known.in-Some.field-0 in
+    let l : _ = found f known.args.who known.args.d p known.opened.ensures.value known.in-Some.is in
+    let op : opening f p ≡ known.element-files-opens.value = item f.opens no_open p known.element-files-opens.is in
+    ( (λ _. ( ap Value known.error-then-not-read.ensures.value
+            , unmoved known.args.who known.args.tables.old known.args.user.old known.end-tables known.end-user
+            , known.end-files, known.end-pipes, known.end-terminal ))
+    , λ o m can. absurd (clash can (ap (λ q. (opening f q).read) (one f known.args.who known.args.d o p m l.1)
+                                    ∙ ap (λ x. x.read) op ∙ known.if-not-read.is)) )
+
+pub file_calls-read-returns-then-not-present-clause-does {𝓁} : file_calls-read-returns-then-not-present-clause-does-goal {𝓁}
+file_calls-read-returns-then-not-present-clause-does known =
+    let f : files-Files = known.args.files.old in
+    let p : ℕ = known.in-Some.field-0 in
+    let l : _ = found f known.args.who known.args.d p known.opened.ensures.value known.in-Some.is in
+    let op : opening f p ≡ known.element-files-opens.value = item f.opens no_open p known.element-files-opens.is in
+    let kind : (opening f p).kind ≡ Console = ap (λ x. x.kind) op ∙ known.in-Console.is in
+    ( (λ none. absurd (clash (ap (λ x. x.read) op ∙ known.if-not-read.is) (none p l.1)))
+    , λ o m. rw (one f known.args.who known.args.d o p m l.1) (λ _.
+        ( (λ k. absurd (other-kind kind k (unfold kind-number in λ e. absurd (omega (e)))))
+        , (λ k. absurd (other-kind kind k (unfold kind-number in λ e. absurd (omega (e)))))
+        , (λ _ there. absurd (clash there known.if-not-present.is))
+        , (λ k. absurd (other-kind kind k (unfold kind-number in λ e. absurd (omega (e))))) )) )
+
+pub file_calls-read-returns-then-is_some-clause-does {𝓁} : file_calls-read-returns-then-is_some-clause-does-goal {𝓁}
+file_calls-read-returns-then-is_some-clause-does known =
+    let f : files-Files = known.args.files.old in
+    let p : ℕ = known.in-Some.field-0 in
+    let l : _ = found f known.args.who known.args.d p known.opened.ensures.value known.in-Some.is in
+    let op : opening f p ≡ known.element-files-opens.value = item f.opens no_open p known.element-files-opens.is in
+    let kind : (opening f p).kind ≡ KindPipe = ap (λ x. x.kind) op ∙ known.in-Pipe.is in
+    ( (λ none. absurd (clash (ap (λ x. x.read) op ∙ known.if-not-read.is) (none p l.1)))
+    , λ o m. rw (one f known.args.who known.args.d o p m l.1) (λ _.
+        ( (λ k. absurd (other-kind kind k (unfold kind-number in λ e. absurd (omega (e)))))
+        , (λ _ none _. absurd (grind_qf only (none, known.is_some.ensures.value, known.if-is_some.is)))
+        , (λ k. absurd (other-kind kind k (unfold kind-number in λ e. absurd (omega (e)))))
+        , (λ k. absurd (other-kind kind k (unfold kind-number in λ e. absurd (omega (e))))) )) )
+
+pub file_calls-read-returns-then-folder-clause-does {𝓁} : file_calls-read-returns-then-folder-clause-does-goal {𝓁}
+file_calls-read-returns-then-folder-clause-does known =
+    let f : files-Files = known.args.files.old in
+    let p : ℕ = known.in-Some.field-0 in
+    let l : _ = found f known.args.who known.args.d p known.opened.ensures.value known.in-Some.is in
+    let op : opening f p ≡ known.element-files-opens.value = item f.opens no_open p known.element-files-opens.is in
+    let kind : (opening f p).kind ≡ KindFile = ap (λ x. x.kind) op ∙ known.in-File.is in
+    let there : _ = file-of f p known.element-files-opens.is known.element-files-files.is in
+    ( (λ none. absurd (clash (ap (λ x. x.read) op ∙ known.if-not-read.is) (none p l.1)))
+    , λ o m. rw (one f known.args.who known.args.d o p m l.1) (λ _.
+        ( (λ _ no_. absurd (clash (ap (λ x. x.folder) there ∙ known.if-folder.is) no_))
+        , (λ k. absurd (other-kind kind k (unfold kind-number in λ e. absurd (omega (e)))))
+        , (λ k. absurd (other-kind kind k (unfold kind-number in λ e. absurd (omega (e)))))
+        , (λ k. absurd (other-kind kind k (unfold kind-number in λ e. absurd (omega (e))))) )) )
+
+-- A small number is its own remainder.
+same-pipe : (i j k : ℕ) → k ≡ j % 16 → i ≡ j → i < 16 → k ≡ i
+same-pipe i j k is e i< = grind
+
+pub file_calls-read-returns-clause-does {𝓁} : file_calls-read-returns-clause-does-goal {𝓁}
+file_calls-read-returns-clause-does known =
+    let f : files-Files = known.args.files.old in
+    let p : ℕ = known.in-Some.field-0 in
+    let l : _ = found f known.args.who known.args.d p known.opened.ensures.value known.in-Some.is in
+    let op : opening f p ≡ known.element-files-opens.value = item f.opens no_open p known.element-files-opens.is in
+    ( (λ none. absurd (clash (ap (λ x. x.read) op ∙ known.if-not-read.is) (none p l.1)))
+    , λ o m. rw (one f known.args.who known.args.d o p m l.1) (λ _. elim known.match-kind.branch [
+        inl way ↦
+          let kind : (opening f p).kind ≡ Null = ap (λ x. x.kind) op ∙ way.in-Null.is in
+          ( (λ k. absurd (other-kind kind k (unfold kind-number in λ e. absurd (omega (e)))))
+          , (λ k. absurd (other-kind kind k (unfold kind-number in λ e. absurd (omega (e)))))
+          , (λ k. absurd (other-kind kind k (unfold kind-number in λ e. absurd (omega (e)))))
+          , (λ _. ( way.value-is, way.end-files
+                  , unmoved known.args.who known.args.tables.old known.args.user.old (known.end-tables ∙ way.tables-is)
+                      (known.end-user ∙ way.user-is) )) )
+      | inr r₁ ↦ elim r₁ [
+        inl way ↦
+          let kind : (opening f p).kind ≡ Zero = ap (λ x. x.kind) op ∙ way.in-Zero.is in
+          ( (λ k. absurd (other-kind kind k (unfold kind-number in λ e. absurd (omega (e)))))
+          , (λ k. absurd (other-kind kind k (unfold kind-number in λ e. absurd (omega (e)))))
+          , (λ k. absurd (other-kind kind k (unfold kind-number in λ e. absurd (omega (e)))))
+          , (λ k. absurd (other-kind kind k (unfold kind-number in λ e. absurd (omega (e))))) )
+      | inr r₂ ↦ elim r₂ [
+        inl way ↦
+          let kind : (opening f p).kind ≡ Console = ap (λ x. x.kind) op ∙ way.in-Console.is in
+          ( (λ k. absurd (other-kind kind k (unfold kind-number in λ e. absurd (omega (e)))))
+          , (λ k. absurd (other-kind kind k (unfold kind-number in λ e. absurd (omega (e)))))
+          , (λ _ _. ( way.end-files
+                    , rw (known.end-tables, way.tables-is, known.end-user, way.user-is, way.value-is) way.read_terminal.ensures.does ))
+          , (λ k. absurd (other-kind kind k (unfold kind-number in λ e. absurd (omega (e))))) )
+      | inr r₃ ↦ elim r₃ [
+        inl way ↦
+          let kind : (opening f p).kind ≡ KindPipe = ap (λ x. x.kind) op ∙ way.in-Pipe.is in
+          ( (λ k. absurd (other-kind kind k (unfold kind-number in λ e. absurd (omega (e)))))
+          , (λ _ _ i<.
+              let k : way.k.result ≡ (opening f p).index
+                = same-pipe (opening f p).index known.element-files-opens.value.index way.k.result way.k.is (ap (λ x. x.index) op) i< in
+              ( way.joined-writer.result, way.pull.result
+              , subst (λ i. (way.joined-writer.result ≡ true) ↔ Joined f i true) k way.joined-writer.ensures.value
+              , way.value-is ∙ elim way.match-pull.branch [
+                    inl w ↦ w.value-is ∙ ap answered (sym w.in-None-pull.is)
+                  | inr w ↦ w.value-is ∙ ap answered (sym w.in-Some-pull.is) ]
+              , way.end-files
+              , subst (λ i. DoesPull known.args.pages known.args.who known.args.tables.old known.args.user.old known.args.tables.new
+                              known.args.owners.new known.args.user.new known.args.bytes.now known.args.pipes.old known.args.pipes.new i
+                              way.joined-writer.result known.args.address known.args.count way.pull.result) k
+                  (rw (known.end-tables, way.tables-is, known.end-owners, way.owners-is, known.end-user, way.user-is)
+                    way.pull.ensures.does) ))
+          , (λ k. absurd (other-kind kind k (unfold kind-number in λ e. absurd (omega (e)))))
+          , (λ k. absurd (other-kind kind k (unfold kind-number in λ e. absurd (omega (e))))) )
+      | inr way ↦
+          let kind : (opening f p).kind ≡ KindFile = ap (λ x. x.kind) op ∙ way.in-File.is in
+          ( (λ _ _. rw (known.end-tables, way.tables-is, known.end-owners, way.owners-is, known.end-user, way.user-is, way.value-is)
+                      way.read_file.ensures.does)
+          , (λ k. absurd (other-kind kind k (unfold kind-number in λ e. absurd (omega (e)))))
+          , (λ k. absurd (other-kind kind k (unfold kind-number in λ e. absurd (omega (e)))))
+          , (λ k. absurd (other-kind kind k (unfold kind-number in λ e. absurd (omega (e))))) ) ] ] ] ]) )
+
+-- ## write
+
+three : (j a b : ℕ) → (j < a) ⊎ ((a ≤ j) × (j < b)) ⊎ (b ≤ j)
+three j a b = grind
+
+min-first : (a n : ℕ) → min a (a + n) ≡ a
+min-first a n = grind
+
+-- What a file of `len` bytes at `i` holds after `b` is put at its byte `o`.
+grafted : (store b : List ℕ) (i o len : ℕ) → o + length b ≤ len → i + len ≤ length store
+    → take len (drop i (patch store (i + o) b)) ≡ patch (take len (drop i store)) o b
+grafted store b i o len fits was = ext_get_or 0 (take len (drop i (patch store (i + o) b))) (patch c o b) (left ∙ sym right) each
+  where
+    c : List ℕ
+    c = take len (drop i store)
+    c-long : length c ≡ len
+    c-long = part-long store i len was
+    same : length (patch store (i + o) b) ≡ length store
+    same = patch-length store (i + o) b (omega (fits, was))
+    left : length (take len (drop i (patch store (i + o) b))) ≡ len
+    left = part-long (patch store (i + o) b) i len (omega (same, was))
+    right : length (patch c o b) ≡ len
+    right = patch-length c o b (omega (c-long, fits)) ∙ c-long
+    old : (j : ℕ) → j < len → at c j ≡ at store (i + j)
+    old j j< = get_or-take len (drop i store) j 0 j< ∙ get_or-drop i store j 0
+    each : (j : ℕ) → j < length (take len (drop i (patch store (i + o) b)))
+        → at (take len (drop i (patch store (i + o) b))) j ≡ at (patch c o b) j
+    each j j<₁ =
+        let j< : j < len = omega (left, j<₁) in
+        let here : at (take len (drop i (patch store (i + o) b))) j ≡ at (patch store (i + o) b) (i + j)
+          = get_or-take len (drop i (patch store (i + o) b)) j 0 j< ∙ get_or-drop i (patch store (i + o) b) j 0 in
+        let cases : (j < o) ⊎ ((o ≤ j) × (j < o + length b)) ⊎ (o + length b ≤ j) = three j o (o + length b) in
+        here ∙ elim cases [
+          inl before ↦
+            patch-before store (i + o) b (omega (fits, was)) (i + j) (omega (before))
+            ∙ sym (patch-before c o b (omega (c-long, fits)) j before ∙ old j j<)
+        | inr rest ↦ elim rest [
+            inl in_ ↦
+              ap (at (patch store (i + o) b)) (omega (in_.0))
+              ∙ patch-inside store (i + o) b (omega (fits, was)) (j - o) (omega (in_.0, in_.1))
+              ∙ sym (ap (at (patch c o b)) (omega (in_.0)) ∙ patch-inside c o b (omega (c-long, fits)) (j - o) (omega (in_.0, in_.1)))
+          | inr after ↦
+              patch-after store (i + o) b (omega (fits, was)) (i + j) (omega (after))
+              ∙ sym (patch-after c o b (omega (c-long, fits)) j after ∙ old j j<) ] ]
+
+-- Bytes elsewhere in the store change nothing of a file.
+beside : (store b : List ℕ) (i n p : ℕ) → i + n ≤ length store → p + length b ≤ length store
+    → (i + n ≤ p) ⊎ (p + length b ≤ i)
+    → take n (drop i (patch store p b)) ≡ take n (drop i store)
+beside store b i n p fits room which =
+    ext_get_or 0 (take n (drop i (patch store p b))) (take n (drop i store)) (left ∙ sym (part-long store i n fits)) λ j j<₁.
+      let j< : j < n = omega (j<₁, left) in
+      get_or-take n (drop i (patch store p b)) j 0 j< ∙ get_or-drop i (patch store p b) j 0
+      ∙ patch-outside store p b (omega (room)) (i + j) (elim which [ inl l ↦ inl (omega (l, j<)) | inr g ↦ inr (omega (g)) ])
+      ∙ sym (get_or-take n (drop i store) j 0 j< ∙ get_or-drop i store j 0)
+  where
+    left : length (take n (drop i (patch store p b))) ≡ n
+    left = part-long (patch store p b) i n (omega (patch-length store p b room, fits))
+
+extend-long : (l : List ℕ) (n : ℕ) → length (extend l n) ≡ n
+extend-long l n = grind (lengths)
+
+-- The file has its new size and lies in the store. Now its bytes go there.
+put-in : (archive store : List ℕ) (f : files-Files) (store₁ : List ℕ) (f₁ : files-Files) (i size to : ℕ) (b : List ℕ) (opens_ : List files-Open)
+    → Ready store₁ archive f₁ → i < 512
+    → Rewritten archive store f store₁ f₁ i (extend (contents archive store f i) size)
+    → size ≡ max (length (contents archive store f i)) (to + length b)
+    → Rewritten archive store f (patch store₁ ((file f₁ i).at + to) b) (record f₁ { opens = opens_ }) i
+        (written (contents archive store f i) to b)
+put-in archive store f store₁ f₁ i size to b opens_ r i< w size-is =
+    ( inside, long, w.2
+    , subst (λ n. file f₁ i ≡ record (file f i)
+                    { made = true; length = n; stored = (file f₁ i).stored; at = (file f₁ i).at; space = (file f₁ i).space })
+        (sym w.1 ∙ long) w.3
+    , others, w.5 )
+  where
+    p : ℕ
+    p = (file f₁ i).at + to
+    e : List ℕ
+    e = extend (contents archive store f i) (max (length (contents archive store f i)) (to + length b))
+    e-is : extend (contents archive store f i) size ≡ e
+    e-is = ap (extend (contents archive store f i)) size-is
+    size-long : (file f₁ i).length ≡ size
+    size-long = w.1 ∙ extend-long (contents archive store f i) size
+    to-fits : to + length b ≤ size
+    to-fits = grind (size-is)
+    room : ((file f₁ i).at + (file f₁ i).space ≤ length store₁) × ((file f₁ i).length ≤ (file f₁ i).space)
+    room = (r.0.3 i i<).2 w.2
+    held₁ : take (file f₁ i).length (drop (file f₁ i).at store₁) ≡ e
+    held₁ = sym (ap (λ s. take (file f₁ i).length (drop (file f₁ i).at (cond s store₁ archive))) w.2) ∙ w.0 ∙ e-is
+    inside : take (file f₁ i).length (drop (file f₁ i).at (cond (file f₁ i).stored (patch store₁ p b) archive)) ≡ patch e to b
+    inside =
+        ap (λ s. take (file f₁ i).length (drop (file f₁ i).at (cond s (patch store₁ p b) archive))) w.2
+        ∙ grafted store₁ b (file f₁ i).at to (file f₁ i).length (omega (to-fits, size-long)) (omega (room.0, room.1))
+        ∙ ap (λ l. patch l to b) held₁
+    long : (file f₁ i).length ≡ length (patch e to b)
+    long =
+        size-long
+        ∙ sym (patch-length e to b (omega (to-fits, extend-long (contents archive store f i) size, ap length e-is))
+               ∙ sym (ap length e-is) ∙ extend-long (contents archive store f i) size)
+    others : (j : ℕ) → j < 512 → j ≢ i
+        → (file f₁ j ≡ record (file f j) { stored = (file f₁ j).stored; at = (file f₁ j).at; space = (file f₁ j).space })
+          × (contents archive (patch store₁ p b) (record f₁ { opens = opens_ }) j ≡ contents archive store f j)
+    others j j< ne = ((w.4 j j< ne).0, go (file f₁ j).stored refl ∙ (w.4 j j< ne).1)
+      where
+        go : (s : Bool) → (file f₁ j).stored ≡ s
+            → take (file f₁ j).length (drop (file f₁ j).at (cond (file f₁ j).stored (patch store₁ p b) archive))
+              ≡ take (file f₁ j).length (drop (file f₁ j).at (cond (file f₁ j).stored store₁ archive))
+        go false s =
+            ap (λ x. take (file f₁ j).length (drop (file f₁ j).at (cond x (patch store₁ p b) archive))) s
+            ∙ sym (ap (λ x. take (file f₁ j).length (drop (file f₁ j).at (cond x store₁ archive))) s)
+        go true s =
+            let mine : _ = (r.0.3 j j<).2 s in
+            ap (λ x. take (file f₁ j).length (drop (file f₁ j).at (cond x (patch store₁ p b) archive))) s
+            ∙ beside store₁ b (file f₁ j).at (file f₁ j).length p (omega (mine.0, mine.1))
+                (omega (room.0, room.1, to-fits, size-long))
+                (elim (r.0.4 j i j< i< ne s w.2) [
+                    inl l ↦ inl (omega (l, mine.1))
+                  | inr g ↦ inr (omega (g, room.1, to-fits, size-long)) ])
+            ∙ sym (ap (λ x. take (file f₁ j).length (drop (file f₁ j).at (cond x store₁ archive))) s)
+
+resized : (archive store : List ℕ) (f : files-Files) (store₁ : List ℕ) (f₁ : files-Files) (i size : ℕ) (result : Bool)
+    → DoesResize archive store f store₁ f₁ i size result → result ≡ true
+    → Rewritten archive store f store₁ f₁ i (extend (contents archive store f i) size) × (f₁.opens ≡ f.opens)
+resized archive store f store₁ f₁ i size result does yes_ = elim does [ inl n ↦ absurd (clash yes_ n.0) | inr y ↦ (y.1, y.2) ]
+
+-- After that, the file has all its room in the store.
+roomy : (archive store : List ℕ) (f : files-Files) (store₁ : List ℕ) (f₁ : files-Files) (i size : ℕ) (result : Bool) {g : files-File}
+    → Ready store₁ archive f₁ → i < 512 → DoesResize archive store f store₁ f₁ i size result → result ≡ true
+    → get_elem? f₁.files i ≡ Some g → (g.at + size ≤ length store₁) × (length store₁ ≤ 4294967296)
+roomy archive store f store₁ f₁ i size result {g} r i< does yes_ there =
+    let w : _ = (resized archive store f store₁ f₁ i size result does yes_).0 in
+    let is : file f₁ i ≡ g = item f₁.files no_file i there in
+    let room : _ = (r.0.3 i i<).2 w.2 in
+    let long : (file f₁ i).length ≡ size = w.1 ∙ extend-long (contents archive store f i) size in
+    (omega (room.0, room.1, long, ap (λ (x : files-File). x.at) is), r.2)
+
+larger : (a b size : ℕ) → ((a < b) × (size ≡ b)) ⊎ ((b ≤ a) × (size ≡ a)) → size ≡ max a b
+larger a b size h = grind
+
+pub file_calls-write_file-in_bounds-files-files {𝓁} : file_calls-write_file-in_bounds-files-files-goal {𝓁}
+file_calls-write_file-in_bounds-files-files known =
+    (index-of (length known.args.archive.now) (length known.args.store.old) known.args.files.old known.args.o known.requires.ready.0.0
+      known.requires.ready.1 known.element-files-opens.is).0
+
+pub file_calls-write_file-overflow_add-end {𝓁} : file_calls-write_file-overflow_add-end-goal {𝓁}
+file_calls-write_file-overflow_add-end known =
+    let r : _ = known.requires.ready.0 in
+    let f : files-Files = known.args.files.old in
+    let i : _ = index-of (length known.args.archive.now) (length known.args.store.old) f known.args.o r.0 known.requires.ready.1
+          known.element-files-opens.is in
+    let fit : _ = fits-in known.args.archive.now known.args.store.old f known.element-files-opens.value.index r i.0
+          (item f.files no_file _ known.element-files-files.is) in
+    let most : known.match-at.to ≤ 4294967296
+      = elim known.match-at.branch [
+          inl way ↦ elim way.if-append.branch [
+              inl w ↦ omega (way.to-is, w.to-is, fit.1)
+            | inr w ↦ omega (way.to-is, w.to-is, i.1) ]
+        | inr way ↦ omega (way.to-is, way.to.is, way.if-at.is) ] in
+    let few : known.least-n.result ≤ 1073741824 = grind only (known.least-n.ensures.value) in
+    omega (most, few, known.wide_words.address_space)
+
+pub file_calls-write_file-overflow_add-from {𝓁} : file_calls-write_file-overflow_add-from-goal {𝓁}
+file_calls-write_file-overflow_add-from known =
+    let i : _ = index-of (length known.args.archive.now) (length known.args.store.old) known.args.files.old known.args.o known.requires.ready.0.0
+          known.requires.ready.1 known.element-files-opens.is in
+    let q : _ = roomy known.args.archive.now known.args.store.old known.args.files.old known.borrow-resize-in-Some.new known.borrow-resize.new
+          known.element-files-opens.value.index known.if-length-end.value known.resize.result known.resize.ensures.ready i.0
+          known.resize.ensures.does known.if-not-resize.is known.element-files-files-2.is in
+    let fits_ : known.end.result ≤ known.if-length-end.value
+      = elim known.if-length-end.branch [
+          inl w ↦ omega (w.value-is) | inr w ↦ omega (w.value-is, w.if-length-end.is) ] in
+    omega (q.0, q.1, fits_, known.end.is, known.wide_words.address_space)
+
+pub file_calls-write_file-overflow_add-from-in-Some {𝓁} : file_calls-write_file-overflow_add-from-in-Some-goal {𝓁}
+file_calls-write_file-overflow_add-from-in-Some known =
+    let i : _ = index-of (length known.args.archive.now) (length known.args.store.old) known.args.files.old known.args.o known.requires.ready.0.0
+          known.requires.ready.1 known.element-files-opens.is in
+    let q : _ = roomy known.args.archive.now known.args.store.old known.args.files.old known.borrow-resize-in-Some.new known.borrow-resize.new
+          known.element-files-opens.value.index known.if-length-end.value known.resize.result known.resize.ensures.ready i.0
+          known.resize.ensures.does known.if-not-resize.is known.element-files-files-2.is in
+    let fits_ : known.end.result ≤ known.if-length-end.value
+      = elim known.if-length-end.branch [
+          inl w ↦ omega (w.value-is) | inr w ↦ omega (w.value-is, w.if-length-end.is) ] in
+    omega (q.0, q.1, fits_, known.end.is, known.from.is, known.wide_words.address_space)
+
+pub file_calls-write_file-index-requires {𝓁} : file_calls-write_file-index-requires-goal {𝓁}
+file_calls-write_file-index-requires known =
+    let i : _ = index-of (length known.args.archive.now) (length known.args.store.old) known.args.files.old known.args.o known.requires.ready.0.0
+          known.requires.ready.1 known.element-files-opens.is in
+    let q : _ = roomy known.args.archive.now known.args.store.old known.args.files.old known.borrow-resize-in-Some.new known.borrow-resize.new
+          known.element-files-opens.value.index known.if-length-end.value known.resize.result known.resize.ensures.ready i.0
+          known.resize.ensures.does known.if-not-resize.is known.element-files-files-2.is in
+    let fits_ : known.end.result ≤ known.if-length-end.value
+      = elim known.if-length-end.branch [
+          inl w ↦ omega (w.value-is) | inr w ↦ omega (w.value-is, w.if-length-end.is) ] in
+    (omega, omega (q.0, fits_, known.end.is, known.from.is))
+
+no-place : (a : Option ℕ) {b : Bool} → b ≡ true → b ≡ elim a [ Some _ ↦ false | None ↦ true ] → a ≡ None
+no-place None _ _ = refl
+no-place (Some x) t is = absurd (clash t is)
+
+a-place : (a : Option ℕ) {b : Bool} → b ≡ false → b ≡ elim a [ Some _ ↦ false | None ↦ true ]
+    → (f : files-Files) (o to : ℕ) → moved f o a to ≡ f.opens
+a-place None n is _ _ _ = absurd (clash is n)
+a-place (Some x) _ _ _ _ _ = refl
+
+pub file_calls-write_file-returns-clause-does {𝓁} : file_calls-write_file-returns-clause-does-goal {𝓁}
+file_calls-write_file-returns-clause-does known =
+    let archive : List ℕ = known.args.archive.now in
+    let store : List ℕ = known.args.store.old in
+    let r : _ = known.requires.ready.0 in
+    let f : files-Files = known.args.files.old in
+    let o : ℕ = known.args.o in
+    let n : ℕ = known.least-n.result in
+    let i : ℕ = (opening f o).index in
+    let op : opening f o ≡ known.element-files-opens.value = item f.opens no_open o known.element-files-opens.is in
+    let iq : known.element-files-opens.value.index ≡ i = sym (ap (λ x. x.index) op) in
+    let i< : i < 512 = (r.0.5 o known.requires.ready.1).0 in
+    let there : file f i ≡ known.element-files-files.value = file-of f o known.element-files-opens.is known.element-files-files.is in
+    let whole : List ℕ = contents archive store f i in
+    let long : length whole ≡ known.element-files-files.value.length = holds-long archive store f i r i< there in
+    let own : ℕ = cond (opening f o).append (length whole) (opening f o).offset in
+    let to : known.match-at.to ≡ place own known.args.at
+      = elim known.match-at.branch [
+          inl way ↦
+            way.to-is
+            ∙ elim way.if-append.branch [
+                inl w ↦ w.to-is ∙ sym long ∙ sym (ap (λ b. cond b (length whole) (opening f o).offset) (ap (λ x. x.append) op ∙ w.if-append.is))
+              | inr w ↦ w.to-is ∙ sym (ap (λ x. x.offset) op)
+                        ∙ sym (ap (λ b. cond b (length whole) (opening f o).offset) (ap (λ x. x.append) op ∙ w.if-append.is)) ]
+            ∙ ap (place own) (sym way.in-None.is)
+        | inr way ↦ way.to-is ∙ way.to.is ∙ ap (place own) (sym way.in-Some.is) ] in
+    let n-is : min known.args.count 1073741824 ≡ n = sym known.least-n.ensures.value in
+    elim known.match-reach.branch [
+      inl way ↦
+        inl ( known.end-store ∙ way.store-is, known.end-files ∙ way.files-is
+            , inr (inl ( subst (λ m. Refused known.args.pages known.args.who known.args.tables.old known.args.owners.new known.args.address m false)
+                           (sym n-is)
+                           (rw known.end-owners (known.reach.ensures.miss way.in-None-reach.is))
+                       , way.value-is ∙ ap Value way.error-in-None.ensures.value )) )
+    | inr way ↦
+        let s : ℕ = way.in-Some-reach.field-0 in
+        let hit : _ = known.reach.ensures.hit s way.in-Some-reach.is in
+        let store₁ : List ℕ = way.borrow-resize-in-Some.new in
+        let f₁ : files-Files = way.borrow-resize.new in
+        let b : List ℕ = way.borrow.new in
+        let w : _ = subst (λ k. Rewritten archive store f store₁ f₁ k (extend (contents archive store f k) way.if-length-end.value)
+                              × (f₁.opens ≡ f.opens)) iq
+              (resized archive store f store₁ f₁ known.element-files-opens.value.index way.if-length-end.value way.resize.result
+                way.resize.ensures.does way.if-not-resize.is) in
+        let q : _ = roomy archive store f store₁ f₁ known.element-files-opens.value.index way.if-length-end.value way.resize.result
+              way.resize.ensures.ready (subst (λ k. k < 512) (sym iq) i<) way.resize.ensures.does way.if-not-resize.is
+              way.element-files-files-2.is in
+        let fits_ : way.end.result ≤ way.if-length-end.value
+          = elim way.if-length-end.branch [
+              inl w ↦ omega (w.value-is) | inr w ↦ omega (w.value-is, w.if-length-end.is) ] in
+        let here : (file f₁ i).at ≡ way.element-files-files-2.value.at
+          = ap (λ (x : files-File). x.at) (ap (file f₁) (sym iq) ∙ item f₁.files no_file _ way.element-files-files-2.is) in
+        let out-long : length way.index.result.old ≡ n
+          = ap length way.index.ensures.value.0 ∙ slice-long store₁ way.from.result n (omega (q.0, fits_, way.end.is, way.from.is)) in
+        let b-long : length b ≡ n = way.borrow.length ∙ out-long in
+        let stored_ : known.args.store.new ≡ patch store₁ ((file f₁ i).at + known.match-at.to) b
+          = known.end-store ∙ way.store-is ∙ way.index.ensures.value.1
+            ∙ (let front : take way.from.result (take (way.from.result + n) store₁) ≡ take way.from.result store₁
+                 = take-take way.from.result (way.from.result + n) store₁
+                   ∙ ap (λ k. take k store₁) (min-first way.from.result n) in
+               let back : way.from.result + n ≡ way.from.result + length b = omega (b-long) in
+               rw (front, way.end-value, back)
+                 (append_assoc (take way.from.result store₁) b (drop (way.from.result + length b) store₁))
+               ∙ ap (λ k. patch store₁ k b) (way.from.is ∙ ap (λ a. a + known.match-at.to) (sym here))) in
+        let size-is : way.if-length-end.value ≡ max (length whole) (known.match-at.to + length b)
+          = larger (length whole) (known.match-at.to + length b) way.if-length-end.value (elim way.if-length-end.branch [
+              inl g ↦ inl (omega (g.if-length-end.is, long, b-long, way.end.is), omega (g.value-is, b-long, way.end.is))
+            | inr g ↦ inr (omega (g.if-length-end.is, long, b-long, way.end.is), omega (g.value-is, long)) ]) in
+        let done : Rewritten archive store f (patch store₁ ((file f₁ i).at + known.match-at.to) b)
+              (record f₁ { opens = way.if-is_none.files-opens }) i (written whole known.match-at.to b)
+          = put-in archive store f store₁ f₁ i way.if-length-end.value known.match-at.to b way.if-is_none.files-opens
+              way.resize.ensures.ready i< w.0 size-is in
+        let opens : way.if-is_none.files-opens ≡ moved f o known.args.at (known.match-at.to + n)
+          = elim way.if-is_none.branch [
+              inl u ↦
+                let none : known.args.at ≡ None = no-place known.args.at u.if-is_none.is way.is_none.ensures.value in
+                let op₁ : opening f o ≡ u.element-files-opens-2.value
+                  = sym (ap (λ (l : List files-Open). get_or l o no_open) w.1) ∙ item f₁.opens no_open o u.element-files-opens-2.is in
+                u.files-opens-is
+                ∙ ap (λ (l : List files-Open). set l o (record u.element-files-opens-2.value { offset = way.end.result })) w.1
+                ∙ ap (λ (x : files-Open). set f.opens o (record x { offset = way.end.result })) (sym op₁)
+                ∙ ap (λ m. set f.opens o (record (opening f o) { offset = m })) way.end.is
+                ∙ sym (ap (λ a. moved f o a (known.match-at.to + n)) none)
+            | inr u ↦
+                u.files-opens-is ∙ w.1
+                ∙ sym (a-place known.args.at u.if-is_none.is way.is_none.ensures.value f o (known.match-at.to + n)) ] in
+        inr ( subst (λ m. 0 < m) (sym n-is) (omega (known.if-n-eq0.is))
+            , way.value-is ∙ ap Value (sym n-is)
+            , ( s, b
+              , subst (λ m. Reaches known.args.who known.args.tables.old known.args.address m false s) (sym n-is) hit.0
+              , b-long ∙ sym n-is
+              , (λ j j<.
+                  let j<n : j < n = omega (j<, n-is) in
+                  way.fetch.ensures.bytes j (omega (out-long, j<n))
+                  ∙ known.reach.ensures.same.1 (s + j) (omega (hit.0.1, j<n)))
+              , subst (λ t. Rewritten archive store f known.args.store.new known.args.files.new i (written whole t b)) to
+                  (rw (stored_, known.end-files, way.files-is) done) )
+            , ap (λ (x : files-Files). x.opens) (known.end-files ∙ way.files-is) ∙ opens
+              ∙ ap (λ t. moved f o known.args.at (t + n)) to
+              ∙ ap (λ m. moved f o known.args.at (place own known.args.at + m)) (sym n-is) ) ]
+
+pub file_calls-write-returns-then-not-write-clause-does {𝓁} : file_calls-write-returns-then-not-write-clause-does-goal {𝓁}
+file_calls-write-returns-then-not-write-clause-does known =
+    let f : files-Files = known.args.files.old in
+    let p : ℕ = known.in-Some.field-0 in
+    let l : _ = found f known.args.who known.args.d p known.opened.ensures.value known.in-Some.is in
+    let op : opening f p ≡ known.element-files-opens.value = item f.opens no_open p known.element-files-opens.is in
+    ( (λ _. (ap Value known.error-then-not-write.ensures.value, known.end-store, known.end-files, known.end-bytes, known.end-pipes))
+    , λ o m can. absurd (clash can (ap (λ q. (opening f q).write) (one f known.args.who known.args.d o p m l.1)
+                                    ∙ ap (λ x. x.write) op ∙ known.if-not-write.is)) )
+
+pub file_calls-write-returns-then-is_some-clause-does {𝓁} : file_calls-write-returns-then-is_some-clause-does-goal {𝓁}
+file_calls-write-returns-then-is_some-clause-does known =
+    let f : files-Files = known.args.files.old in
+    let p : ℕ = known.in-Some.field-0 in
+    let l : _ = found f known.args.who known.args.d p known.opened.ensures.value known.in-Some.is in
+    let op : opening f p ≡ known.element-files-opens.value = item f.opens no_open p known.element-files-opens.is in
+    let kind : (opening f p).kind ≡ KindPipe = ap (λ x. x.kind) op ∙ known.in-Pipe.is in
+    ( (λ none. absurd (clash (ap (λ x. x.write) op ∙ known.if-not-write.is) (none p l.1)))
+    , λ o m. rw (one f known.args.who known.args.d o p m l.1) (λ _.
+        ( (λ k. absurd (other-kind kind k (unfold kind-number in λ e. absurd (omega (e)))))
+        , (λ _ none _. absurd (grind_qf only (none, known.is_some.ensures.value, known.if-is_some.is)))
+        , (λ _. (known.end-files, known.end-store)) )) )
+
+pub file_calls-write-returns-clause-does {𝓁} : file_calls-write-returns-clause-does-goal {𝓁}
+file_calls-write-returns-clause-does known =
+    let f : files-Files = known.args.files.old in
+    let p : ℕ = known.in-Some.field-0 in
+    let l : _ = found f known.args.who known.args.d p known.opened.ensures.value known.in-Some.is in
+    let op : opening f p ≡ known.element-files-opens.value = item f.opens no_open p known.element-files-opens.is in
+    ( (λ none. absurd (clash (ap (λ x. x.write) op ∙ known.if-not-write.is) (none p l.1)))
+    , λ o m. rw (one f known.args.who known.args.d o p m l.1) (λ _. elim known.match-kind.branch [
+        inl way ↦
+          ( (λ k. absurd (elim way.in-Null.is [
+                inl w ↦ other-kind (sym (ap (λ x. x.kind) op) ∙ k) w.is (unfold kind-number in λ e. absurd (omega (e)))
+              | inr w ↦ other-kind (sym (ap (λ x. x.kind) op) ∙ k) w.is (unfold kind-number in λ e. absurd (omega (e))) ]))
+          , (λ k. absurd (elim way.in-Null.is [
+                inl w ↦ other-kind (sym (ap (λ x. x.kind) op) ∙ k) w.is (unfold kind-number in λ e. absurd (omega (e)))
+              | inr w ↦ other-kind (sym (ap (λ x. x.kind) op) ∙ k) w.is (unfold kind-number in λ e. absurd (omega (e))) ]))
+          , (λ _. (way.end-files, known.end-store ∙ way.store-is)) )
+      | inr r₁ ↦ elim r₁ [
+        inl way ↦
+          let kind : (opening f p).kind ≡ KindPipe = ap (λ x. x.kind) op ∙ way.in-Pipe.is in
+          ( (λ k. absurd (other-kind kind k (unfold kind-number in λ e. absurd (omega (e)))))
+          , (λ _ _ i<.
+              let k : way.k.result ≡ (opening f p).index
+                = same-pipe (opening f p).index known.element-files-opens.value.index way.k.result way.k.is (ap (λ x. x.index) op) i< in
+              ( way.joined-reader.result, way.push.result
+              , subst (λ i. (way.joined-reader.result ≡ true) ↔ Joined f i false) k way.joined-reader.ensures.value
+              , way.value-is ∙ elim way.match-push.branch [
+                    inl w ↦ w.value-is ∙ ap answered (sym w.in-None-push.is)
+                  | inr w ↦ w.value-is ∙ ap answered (sym w.in-Some-push.is) ]
+              , way.end-files, known.end-store ∙ way.store-is
+              , subst (λ i. DoesPush known.args.pages known.args.who known.args.tables.old known.args.user.old known.args.owners.new
+                              known.args.bytes.old known.args.bytes.new known.args.pipes.old known.args.pipes.new i
+                              way.joined-reader.result known.args.address known.args.count way.push.result) k
+                  (rw (known.end-owners, way.owners-is, known.end-bytes, way.bytes-is) way.push.ensures.does) ))
+          , (λ _. (way.end-files, known.end-store ∙ way.store-is)) )
+      | inr r₂ ↦ elim r₂ [
+        inl way ↦
+          let kind : (opening f p).kind ≡ Console = ap (λ x. x.kind) op ∙ way.in-Console.is in
+          ( (λ k. absurd (other-kind kind k (unfold kind-number in λ e. absurd (omega (e)))))
+          , (λ k. absurd (other-kind kind k (unfold kind-number in λ e. absurd (omega (e)))))
+          , (λ _. (way.end-files, known.end-store ∙ way.store-is)) )
+      | inr way ↦
+          let kind : (opening f p).kind ≡ KindFile = ap (λ x. x.kind) op ∙ way.in-File.is in
+          ( (λ _. ( known.end-bytes ∙ way.bytes-is, way.end-pipes
+                  , rw (known.end-owners, way.owners-is, known.end-store, way.store-is, way.value-is) way.write_file.ensures.does ))
+          , (λ k. absurd (other-kind kind k (unfold kind-number in λ e. absurd (omega (e)))))
+          , (λ ne. absurd (ne kind)) ) ] ] ]) )

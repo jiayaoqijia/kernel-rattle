@@ -1,0 +1,159 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the system calls on names do: open and rename. A name with `after_` is the state after it.
+
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, not, true, ℕ, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌/◌, ◌<◌, ◌≡◌, ◌≢◌, ◌⊎◌, ◌∷◌
+from Rattle.kernel.types use Console, files-File, files-Files, files-Kind, Null, files-Open, names-Name, Zero
+from Rattle.kernel.types use File as KindFile
+from Rattle.fatfs.specs use Geometry
+from Rattle.kernel.specs.Descriptors use DoesDouble
+from Rattle.kernel.specs.Disk use DoesBring
+from Rattle.kernel.specs.Files use Busy, Created, DoesAttach, IsFolder, Names, Rewritten, file, slot
+from Rattle.kernel.specs.Memory use error
+from Rattle.kernel.specs.Paths use Within, above, spelled
+
+-- ## Names that stand for no file
+
+-- The number `d` in one digit or two.
+abbrev pub Digits : List ℕ → ℕ → Type 0
+Digits l d =
+    ((d < 10) × (l ≡ [ 48 + d ]))
+    ⊎ ((ten one : ℕ) × (ten < 10) × (one < 10) × (l ≡ [ 48 + ten, 48 + one ]) × (d ≡ ten * 10 + one))
+
+-- The name stands for the program's own descriptor `d`: `/dev/stdin`, `/dev/stdout`, `/dev/stderr`, or a number behind
+-- `/dev/fd/` or `/proc/self/fd/`.
+abbrev pub OwnDescriptor : List ℕ → ℕ → Type 0
+OwnDescriptor name d =
+    ((name ≡ [ 47, 100, 101, 118, 47, 115, 116, 100, 105, 110 ]) × (d ≡ 0))
+    ⊎ ((name ≡ [ 47, 100, 101, 118, 47, 115, 116, 100, 111, 117, 116 ]) × (d ≡ 1))
+    ⊎ ((name ≡ [ 47, 100, 101, 118, 47, 115, 116, 100, 101, 114, 114 ]) × (d ≡ 2))
+    ⊎ ((digits : List ℕ) × (name ≡ [ 47, 100, 101, 118, 47, 102, 100, 47 ] ++ digits) × Digits digits d)
+    ⊎ ((digits : List ℕ) × (name ≡ [ 47, 112, 114, 111, 99, 47, 115, 101, 108, 102, 47, 102, 100, 47 ] ++ digits) × Digits digits d)
+
+-- The name stands for a device: `/dev/null`, `/dev/zero`, or for a program that has the terminal `/dev/tty` and `/dev/console`.
+abbrev pub Device : List ℕ → Bool → files-Kind → Type 0
+Device name terminal kind =
+    ((name ≡ [ 47, 100, 101, 118, 47, 110, 117, 108, 108 ]) × (kind ≡ Null))
+    ⊎ ((name ≡ [ 47, 100, 101, 118, 47, 122, 101, 114, 111 ]) × (kind ≡ Zero))
+    ⊎ ((terminal ≡ true)
+       × ((name ≡ [ 47, 100, 101, 118, 47, 116, 116, 121 ]) ⊎ (name ≡ [ 47, 100, 101, 118, 47, 99, 111, 110, 115, 111, 108, 101 ]))
+       × (kind ≡ Console))
+
+-- ## open
+
+-- Whether the flags have this bit.
+abbrev pub flag : ℕ → ℕ → Bool
+flag flags bit = eqb (flags / bit % 2) 1
+
+-- The two lowest bits: 0 only reads, 1 only writes, and 2 does both.
+abbrev pub reads : ℕ → Bool
+reads flags = not (eqb (flags % 4) 1)
+
+abbrev pub writes : ℕ → Bool
+writes flags = not (eqb (flags % 4) 0)
+
+-- The program's lowest descriptor that is free.
+abbrev pub Lowest : files-Files → ℕ → ℕ → Type 0
+Lowest files who d =
+    (d < 32) × ((slot files (who * 32 + d)).used ≡ false) × ((c : ℕ) → c < d → (slot files (who * 32 + c)).used ≡ true)
+
+-- File `i` is the one to open. Either it was there, and is empty now if the flags have 0x200 and a right to write; or
+-- nothing had this name, the flags have 0x40, and it was made in a folder that is there.
+abbrev pub Provides : List ℕ → List ℕ → files-Files → List ℕ → files-Files → names-Name → ℕ → ℕ → Type 0
+Provides archive store files after_store after_files name flags i =
+    ((i < 512) × Names files i (spelled name)
+     × (flag flags 64 && flag flags 128 ≡ false)
+     × ((file files i).folder ≡ true → writes flags ≡ false)
+     × ((file files i).folder ≡ false → flag flags 65536 ≡ false)
+     × (((flag flags 512 && writes flags ≡ true) × ((file files i).folder ≡ false)
+         × Rewritten archive store files after_store after_files i [] × (after_files.opens ≡ files.opens))
+        ⊎ (((flag flags 512 && writes flags ≡ false) ⊎ ((file files i).folder ≡ true))
+           × (after_files ≡ files) × (after_store ≡ store))))
+    ⊎ (((j : ℕ) → j < 512 → Names files j (spelled name) → ⊥) × (flag flags 64 ≡ true)
+       × IsFolder files (above (spelled name)) × Created files after_files name false i × (after_store ≡ store))
+
+-- Why a file can't be opened, as one of Linux's numbers.
+abbrev pub Unopened : files-Files → List ℕ → ℕ → ℕ → Type 0
+Unopened files name flags e =
+    -- Too much is open in all, or there is no room.
+    (e ≡ 23) ⊎ (e ≡ 28)
+    -- There is no such file.
+    ⊎ (((e ≡ 2) ⊎ (e ≡ 20)) × ((j : ℕ) → j < 512 → Names files j name → ⊥))
+    -- There is one, though the program wants to make it; or it's a folder, or no folder.
+    ⊎ ((i : ℕ) × (i < 512) × Names files i name
+       × (((e ≡ 17) × (flag flags 64 && flag flags 128 ≡ true))
+          ⊎ ((e ≡ 21) × ((file files i).folder ≡ true) × (writes flags ≡ true))
+          ⊎ ((e ≡ 20) × ((file files i).folder ≡ false) × (flag flags 65536 ≡ true))))
+
+-- The answer is the lowest free descriptor. `disk` is what the disk has, if there is one. It leads to something new, at its start, with the rights that the flags say.
+-- `brought` is the state when the file has come from the disk, with the error `e` or 0: for another name, the state before.
+abbrev pub DoesOpen :
+    ℕ → List ℕ → List ℕ → files-Files → List ℕ → files-Files → names-Name → ℕ → Bool → Option (List ℕ × Geometry) → ℕ
+    → Type 0
+DoesOpen who archive store files after_store after_files name flags terminal disk result =
+    -- All descriptors are in use.
+    ((result ≡ error 24) × ((d : ℕ) → d < 32 → (slot files (who * 32 + d)).used ≡ true) × (after_files ≡ files)
+     × (after_store ≡ store))
+    ⊎ ((d : ℕ) × OwnDescriptor (spelled name) d × DoesDouble who files after_files d 0 (flag flags 524288) result
+       × (after_store ≡ store))
+    ⊎ ((kind : files-Kind) × Device (spelled name) terminal kind × (after_store ≡ store)
+       × (((result ≡ error 23) × (after_files ≡ files))
+          ⊎ (Lowest files who result
+             × DoesAttach who files after_files result
+                 (record { kind = kind; read = reads flags; write = writes flags; append = false; index = 0; offset = 0 })
+                 (flag flags 524288) true)))
+    ⊎ (((d : ℕ) → OwnDescriptor (spelled name) d → ⊥) × ((kind : files-Kind) → Device (spelled name) terminal kind → ⊥)
+       × ((brought : files-Files) × (brought_store : List ℕ) × (e : ℕ)
+          × DoesBring archive store files brought_store brought (spelled name) disk e
+          × (((e ≢ 0) × (result ≡ error e) × (after_files ≡ brought) × (after_store ≡ brought_store))
+             ⊎ ((e ≡ 0) × ((u : ℕ) × (result ≡ error u) × Unopened brought (spelled name) flags u × (after_files ≡ brought)
+                           × (after_store ≡ brought_store)))
+             ⊎ ((e ≡ 0) × Lowest files who result
+                × ((i : ℕ) × (provided : files-Files) × Provides archive brought_store brought after_store provided name flags i
+                   × DoesAttach who provided after_files result
+                       (record { kind = KindFile; read = reads flags; write = writes flags; append = flag flags 1024; index = i
+                               ; offset = 0 })
+                       (flag flags 524288) true)))))
+
+-- ## rename
+
+-- What the rename makes of file `k`: file `i` has the new name; what lies in it, if it is a folder, is under the new name
+-- with the same rest; and any other is as it was. No file holds anything else, since nothing but the name changes.
+abbrev pub Renamed : names-Name → names-Name → ℕ → Bool → ℕ → files-File → files-File → Type 0
+Renamed name to i folder k old new =
+    ((k ≡ i) × (new ≡ record old { name = to; made = true }))
+    ⊎ ((k ≢ i) × (folder ≡ true) × (new ≡ record old { name = new.name; made = true })
+       × ((rest : List ℕ) × (spelled old.name ≡ spelled name ++ (47 ∷ rest)) × (spelled new.name ≡ spelled to ++ (47 ∷ rest))))
+    ⊎ ((k ≢ i) × (folder ≡ true → Within (spelled old.name) (spelled name) → ⊥) × (new ≡ old))
+
+-- The same for each entry of the table: one without a name stays as it is.
+abbrev pub Moved : names-Name → names-Name → ℕ → Bool → ℕ → files-File → files-File → Type 0
+Moved name to i folder k old new =
+    (old.used ≡ true → Renamed name to i folder k old new) × (old.used ≡ false → k ≢ i → new ≡ old)
+
+-- What had the new name before, if anything did, has no name any more. It was a file for a file, or an empty folder for a
+-- folder. Who has it open can still use it.
+abbrev pub Replaced : files-Files → files-Files → List ℕ → Bool → Option ℕ → Type 0
+Replaced files after_files to folder None = (j : ℕ) → j < 512 → Names files j to → ⊥
+Replaced files after_files to folder (Some j) =
+    (j < 512) × Names files j to × ((file files j).folder ≡ folder)
+    × ((k : ℕ) → k < 512 → (file files k).used ≡ true → Within (spelled (file files k).name) to → ⊥)
+    × ((file after_files j).used ≡ false)
+    × (Busy files j → file after_files j ≡ record (file files j) { used = false })
+
+abbrev pub DoesRename : List ℕ → files-Files → List ℕ → files-Files → names-Name → names-Name → ℕ → Type 0
+DoesRename store files after_store after_files name to result =
+    (after_store ≡ store)
+    × (((result ≢ 0) × (after_files ≡ files))
+       ⊎ ((result ≡ 0)
+          × ((i : ℕ) × (i < 512) × Names files i (spelled name)
+             × (((spelled to ≡ spelled name) × (after_files ≡ files))
+                ⊎ ((spelled to ≢ spelled name) × (Within (spelled to) (spelled name) → ⊥) × IsFolder files (above (spelled to))
+                   × (after_files.opens ≡ files.opens) × (after_files.slots ≡ files.slots)
+                   × ((gone : Option ℕ) × Replaced files after_files (spelled to) (file files i).folder gone
+                      × ((k : ℕ) → k < 512 → gone ≢ Some k → (file files k).used ≡ true
+                         → Renamed name to i (file files i).folder k (file files k) (file after_files k)))
+                   -- A file without a name that somebody still has open.
+                   × ((k : ℕ) → k < 512 → (file files k).used ≡ false → Busy files k → file after_files k ≡ file files k))))))

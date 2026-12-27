@@ -1,11 +1,16 @@
 -- Copyright 2026 The kernel-rattle Authors
 -- SPDX-License-Identifier: GPL-3.0-only
 
--- A program in memory, as its ELF file describes it.
+-- A program in memory, as its ELF file describes it, and what it finds on its stack.
 
-from RattleGenerated.Prelude use List, cond, eqb, ltb, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌
-from Rattle.kernel.types use program-Segment
-from Rattle.kernel.specs.Bytes use at, number
+from RattleGenerated.Prelude use
+    Bool, List, cond, eqb, false, length, ltb, true, ℕ, ◌%◌, ◌&&◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.List use get_or
+from RattleGenerated.Prelude use drop
+from Rattle.kernel.types use program-Plan, program-Segment, program-Words
+from Rattle.kernel.specs.Bytes use at, number, word
+from Rattle.kernel.specs.Files use cut
+from Rattle.kernel.specs.Memory use Text
 from Rattle.kernel.specs.Paging use byte, entry, promised, rights
 
 -- Program header `k` of the table at `table`.
@@ -15,16 +20,111 @@ segment image table k =
            ; offset = number image (table + k * 56 + 8) 8; address = number image (table + k * 56 + 16) 8
            ; kept = number image (table + k * 56 + 32) 8; size = number image (table + k * 56 + 40) 8 }
 
+-- A segment to load.
+abbrev pub Loadable : program-Segment → Type 0
+Loadable s = (s.kind ≡ 1) × (s.size ≢ 0)
+
+-- The file is a static program whose segments lie in the file and, moved by `shift`, in pages of their own below page `limit`.
+abbrev pub Planned : List ℕ → ℕ → program-Plan → Type 0
+Planned image limit p =
+    (p.table ≡ number image 32 8) × (p.count ≡ number image 56 2) × (p.count < 65536)
+    × (p.table + p.count * 56 ≤ length image)
+    × (p.shift ≡ cond (eqb (number image 16 2) 3) 4194304 0) × (p.start ≡ p.shift + number image 24 8)
+    × (p.start < limit * 4096) × (65536 ≤ p.end) × (p.end ≤ limit * 4096) × (p.end % 4096 ≡ 0)
+    × ((k : ℕ) → k < p.count → Loadable (segment image p.table k)
+       → (65536 ≤ p.shift + (segment image p.table k).address)
+         × (p.shift + (segment image p.table k).address + (segment image p.table k).size ≤ p.end)
+         × ((segment image p.table k).kept ≤ (segment image p.table k).size)
+         × ((segment image p.table k).offset + (segment image p.table k).kept ≤ length image))
+    × ((j k : ℕ) → j < k → k < p.count → Loadable (segment image p.table j) → Loadable (segment image p.table k)
+       → (p.shift + (segment image p.table j).address + (segment image p.table j).size + 4095) / 4096
+         ≤ (p.shift + (segment image p.table k).address) / 4096)
+
 -- The program sees the bytes of the segment from the file, and then zeros. It may do with them what the flags say.
-abbrev pub InPlace : List ℕ → List ℕ → List ℕ → ℕ → program-Segment → Type 0
-InPlace image tables user who s =
-    ((i : ℕ) → i < s.size → byte tables user who (s.address + i) ≡ cond (ltb i s.kept) (at image (s.offset + i)) 0)
-    × ((v : ℕ) → s.address / 4096 ≤ v → v * 4096 < s.address + s.size
+abbrev pub InPlace : List ℕ → List ℕ → List ℕ → ℕ → ℕ → program-Segment → Type 0
+InPlace image tables user who shift s =
+    ((i : ℕ) → i < s.size → byte tables user who (shift + s.address + i) ≡ cond (ltb i s.kept) (at image (s.offset + i)) 0)
+    × ((v : ℕ) → (shift + s.address) / 4096 ≤ v → v * 4096 < shift + s.address + s.size
        → rights (entry tables who v) ≡ rights (promised (eqb (s.flags / 2 % 2) 1) (eqb (s.flags % 2) 1)))
 
 -- Each segment to load is in its place.
-abbrev pub Loaded : List ℕ → List ℕ → List ℕ → ℕ → Type 0
-Loaded image tables user who =
-    (k : ℕ) → k < number image 56 2
-    → (segment image (number image 32 8) k).kind ≡ 1 → (segment image (number image 32 8) k).size ≢ 0
-    → InPlace image tables user who (segment image (number image 32 8) k)
+abbrev pub Loaded : List ℕ → List ℕ → List ℕ → ℕ → program-Plan → Type 0
+Loaded image tables user who p =
+    (k : ℕ) → k < p.count → Loadable (segment image p.table k) → InPlace image tables user who p.shift (segment image p.table k)
+
+-- ## Arguments
+
+-- Text `k`: from where it begins up to its zero.
+abbrev pub said : program-Words → ℕ → List ℕ
+said w k = cut (drop (get_or w.starts k 0) w.bytes)
+
+-- Each text begins and ends inside what is used.
+abbrev pub Spoken : program-Words → Type 0
+Spoken w =
+    (length w.bytes ≡ 65536) × (length w.starts ≡ 2048) × (w.length ≤ 65536) × (w.count ≤ 2048) × (w.arguments ≤ w.count)
+    × ((k : ℕ) → k < w.count → get_or w.starts k 0 + length (said w k) < w.length)
+
+abbrev pub DoesSay : program-Words → program-Words → List ℕ → Bool → Bool → Type 0
+DoesSay w after_w text argument result =
+    ((result ≡ false) × (after_w ≡ w))
+    ⊎ ((result ≡ true) × (after_w.count ≡ w.count + 1) × (after_w.arguments ≡ cond argument (w.count + 1) w.arguments)
+       × (said after_w w.count ≡ cut text) × ((k : ℕ) → k < w.count → said after_w k ≡ said w k))
+
+-- The program has the word `p` at `a`.
+abbrev pub WordAt : List ℕ → List ℕ → ℕ → ℕ → ℕ → Type 0
+WordAt tables user who a p = (i : ℕ) → i < 8 → byte tables user who (a + i) ≡ at (word p) i
+
+-- A list of `count` parts lies at `address`, each an address and a size. The first that isn't empty is `size` bytes at `base`, or all
+-- are empty.
+abbrev pub FirstPart : ℕ → List ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+FirstPart who tables user address count base size =
+    ((base ≡ 0) × (size ≡ 0) × ((j : ℕ) → j < count → WordAt tables user who (address + j * 16 + 8) 0))
+    ⊎ ((i : ℕ) × (i < count) × (size ≢ 0) × WordAt tables user who (address + i * 16) base
+       × WordAt tables user who (address + i * 16 + 8) size
+       × ((j : ℕ) → j < i → WordAt tables user who (address + j * 16 + 8) 0))
+
+-- As Linux does it: at `s` lies the number of the arguments, then come the addresses of the arguments and a zero, and then those
+-- of the environment and a zero. At each address lies its text.
+abbrev pub Arranged : program-Words → List ℕ → List ℕ → ℕ → ℕ → Type 0
+Arranged w tables user who s =
+    (s % 16 ≡ 0) × (s < 1073741824) × WordAt tables user who s w.arguments
+    × ((k : ℕ) → k < w.arguments
+       → (p : ℕ) × WordAt tables user who (s + 8 + k * 8) p × Text who tables user p (said w k))
+    × WordAt tables user who (s + 8 + w.arguments * 8) 0
+    × ((k : ℕ) → w.arguments ≤ k → k < w.count
+       → (p : ℕ) × WordAt tables user who (s + 16 + k * 8) p × Text who tables user p (said w k))
+    × WordAt tables user who (s + 16 + w.count * 8) 0
+
+-- At `address` lie the addresses of texts, one after another, and then the address 0. The texts of `w` from number `from_` up to
+-- `to` are these, but for the first `skip` of them. No text lies at the address 0 itself.
+abbrev pub ListedAt : ℕ → List ℕ → List ℕ → ℕ → ℕ → program-Words → ℕ → ℕ → Type 0
+ListedAt who tables user address skip w from_ to =
+    ((address ≡ 0) × (to ≡ from_))
+    ⊎ ((n : ℕ) × (address + n * 8 + 8 ≤ 1073741824) × WordAt tables user who (address + n * 8) 0 × (to ≡ from_ + (n - skip))
+       × ((k : ℕ) → k < n
+          → (p : ℕ) × (p ≢ 0) × WordAt tables user who (address + k * 8) p
+            × (skip ≤ k → Text who tables user p (said w (from_ + (k - skip))))))
+
+-- The words are the old ones, and then the texts whose addresses lie at `address`.
+abbrev pub DoesGather : ℕ → List ℕ → List ℕ → ℕ → Bool → ℕ → program-Words → program-Words → Type 0
+DoesGather who tables user address argument skip w after_w =
+    ListedAt who tables user address skip after_w w.count after_w.count
+    × ((k : ℕ) → k < w.count → said after_w k ≡ said w k)
+    × (after_w.arguments ≡ cond (argument && ltb w.count after_w.count) after_w.count w.arguments)
+
+-- The block of bytes `block` has the word `p` at `a`.
+abbrev pub WordIn : List ℕ → ℕ → ℕ → Type 0
+WordIn block a p = (i : ℕ) → i < 8 → at block (a + i) ≡ at (word p) i
+
+-- Where text `k` will lie, if the block goes to `base`: after the words, of which there are 34 more than texts, and 16 random bytes.
+abbrev pub place : program-Words → ℕ → ℕ → ℕ
+place w base k = base + 8 * (w.count + 34) + 16 + get_or w.starts k 0
+
+-- The words that `Arranged` tells of, in a block that will go to `base`.
+abbrev pub Listed : program-Words → ℕ → List ℕ → Type 0
+Listed w base block =
+    WordIn block 0 w.arguments
+    × ((k : ℕ) → k < w.arguments → WordIn block (8 + k * 8) (place w base k))
+    × WordIn block (8 + w.arguments * 8) 0
+    × ((k : ℕ) → w.arguments ≤ k → k < w.count → WordIn block (16 + k * 8) (place w base k))
+    × WordIn block (16 + w.count * 8) 0

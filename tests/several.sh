@@ -23,13 +23,12 @@ check 0 '' p steady a '&' p steady b '&' p steady c '&' p steady d '&' p steady 
 if grep -q 'program caused' err; then echo "steady: $(head -c 300 err)"; bad=$((bad + 1)); fi
 for last in a b c; do check 0 '' p steady x '&' p steady y '&' p steady $last; done
 check 0 '' p leave '&' p find
-# Memory comes back as zeros after another program had it. With little memory, the frames are the same ones.
-MEMORY=300M check 0 '' p dirty '&' p spy
-MEMORY=300M check 0 '' p dirty '&' p again '&' p spy
-# A program that wants too much ends with 137, and the others go on.
-MEMORY=300M check 137 '' p again '&' p hungry
-MEMORY=300M check 0 '' p hungry '&' p spy
-MEMORY=300M check 0 '' p hungry '&' p hungry '&' p spy
+# Memory comes back as zeros after another program had it. There are 1008 MiB, so these get the same frames.
+check 0 '' p dirty '|' p spy
+check 0 '' p dirty '|' p again '|' p spy
+# When none is left, the program that wants more ends with 137, and the others go on.
+check 0 '' p hungry '&' p hungry '&' p steady a
+if ! grep -q 'no memory is left' err; then echo "hungry: there was enough: $(head -c 300 err)"; bad=$((bad + 1)); fi
 # Many calls of several programs, and pipes that fill up.
 check 0 "$(many a)" p chatty a
 check 0 "$(many a)" p chatty a '|' p chatty a

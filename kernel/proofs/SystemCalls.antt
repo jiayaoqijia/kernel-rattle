@@ -1,0 +1,411 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The system calls: whatever a program calls, the other programs see the same memory as before.
+
+from RattleGenerated.Prelude use ThisTarget
+mod SystemCalls ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use List, [], inl, inr, length, refl, ℕ, ◌%◌, ◌≡◌, ◌≤◌
+from std.Path use subst, sym, ◌∙◌
+from Rattle.kernel.types use files-File, files-Files
+from Rattle.kernel.specs use Apart, Kept, Sized
+from Rattle.kernel.crate.proofs.Tables use apart-refl, apart-trans
+from Rattle.kernel.crate.proofs.NameCalls use item-sized, kept-as, kept-put, led, open-index, put-file, sized-as
+from Rattle.kernel.crate.needs use
+    calls-answer-returns-clause-apart-goal,
+    calls-answer-returns-in-Some-3-clause-apart-goal,
+    calls-on_descriptors-resize-requires-goal,
+    calls-on_descriptors-returns-clause-apart-goal,
+    calls-on_descriptors-returns-in_19-clause-apart-goal,
+    calls-on_descriptors-returns-then-n-eq0-clause-apart-goal,
+    calls-on_names-index-in_89-2-requires-goal,
+    calls-on_names-returns-clause-apart-goal,
+    calls-on_names-returns-in-Err-clause-apart-goal,
+    calls-on_names-returns-then-from-ne4294967196-clause-apart-goal,
+    calls-plain-returns-clause-apart-goal,
+    calls-simple-in_bounds-files-files-goal,
+    calls-simple-in_bounds-files-files-2-goal,
+    calls-simple-returns-clause-healthy-goal,
+    calls-simple-returns-clause-ready-goal
+
+-- ## The other programs
+
+-- One change after another.
+far : {who : ℕ} {t₁ u₁ t₂ u₂ t₃ u₃ : List ℕ} → Apart who t₁ u₁ t₂ u₂ → Apart who t₂ u₂ t₃ u₃ → Apart who t₁ u₁ t₃ u₃
+far {who} {t₁} {u₁} {t₂} {u₂} {t₃} {u₃} a b = apart-trans who t₁ u₁ t₂ u₂ t₃ u₃ a b
+
+-- The same memory under another name.
+near : {who : ℕ} {t u t₁ u₁ t₂ u₂ : List ℕ} → t₂ ≡ t₁ → u₂ ≡ u₁ → Apart who t u t₁ u₁ → Apart who t u t₂ u₂
+near {who} {t} {u} {t₁} {u₁} {t₂} {u₂} e f a = subst (λ x. Apart who t u x u₂) (sym e) (subst (λ y. Apart who t u t₁ y) (sym f) a)
+
+pub calls-answer-returns-in-Some-3-clause-apart {𝓁} : calls-answer-returns-in-Some-3-clause-apart-goal {𝓁}
+calls-answer-returns-in-Some-3-clause-apart known =
+    near known.end-tables known.end-user (far (far (known.plain.ensures.apart) (known.on_descriptors.ensures.apart)) (known.on_names.ensures.apart))
+
+
+pub calls-answer-returns-clause-apart {𝓁} : calls-answer-returns-clause-apart-goal {𝓁}
+calls-answer-returns-clause-apart known =
+    near known.end-tables known.end-user (far (far (known.plain.ensures.apart) (known.on_descriptors.ensures.apart)) (known.on_names.ensures.apart))
+
+
+pub calls-plain-returns-clause-apart {𝓁} : calls-plain-returns-clause-apart-goal {𝓁}
+calls-plain-returns-clause-apart known =
+    let step1 : Apart known.args.who known.args.tables.old known.args.user.old known.match-registers.tables known.match-registers.user
+      = elim known.match-registers.branch [
+          inl w2 ↦
+            near w2.tables-is w2.user-is (w2.map.ensures.apart)
+        | inr (inl w3) ↦
+            near w3.tables-is w3.user-is (w3.guard.ensures.apart)
+        | inr (inr (inl w4)) ↦
+            near w4.tables-is w4.user-is (w4.unmap.ensures.apart)
+        | inr (inr (inr (inl w5))) ↦
+            near w5.tables-is w5.user-is (w5.stretch-high.ensures.apart)
+        | inr (inr (inr (inr (inl w6)))) ↦
+            let step7 : Apart known.args.who known.args.tables.old known.args.user.old w6.if-b-ne0-in_13.tables w6.if-b-ne0-in_13.user
+              = elim w6.if-b-ne0-in_13.branch [
+                  inl w8 ↦
+                    near w8.tables-is w8.user-is (w8.take.ensures.apart)
+                | inr w9 ↦
+                    near w9.tables-is w9.user-is (apart-refl known.args.who known.args.tables.old known.args.user.old) ] in
+            let step10 : Apart known.args.who known.args.tables.old known.args.user.old w6.if-c-eq0.tables w6.if-c-eq0.user
+              = elim w6.if-c-eq0.branch [
+                  inl w11 ↦
+                    near w11.tables-is w11.user-is (step7)
+                | inr w12 ↦
+                    near w12.tables-is w12.user-is (far (step7) (w12.give.ensures.apart)) ] in
+            near w6.tables-is w6.user-is (step10)
+        | inr (inr (inr (inr (inr (inl w13))))) ↦
+            let step14 : Apart known.args.who known.args.tables.old known.args.user.old w13.if-b-ne0-in_14.tables w13.if-b-ne0-in_14.user
+              = elim w13.if-b-ne0-in_14.branch [
+                  inl w15 ↦
+                    near w15.tables-is w15.user-is (w15.word_at.ensures.apart)
+                | inr w16 ↦
+                    near w16.tables-is w16.user-is (apart-refl known.args.who known.args.tables.old known.args.user.old) ] in
+            let step17 : Apart known.args.who known.args.tables.old known.args.user.old w13.if-c-eq0-in_14.tables w13.if-c-eq0-in_14.user
+              = elim w13.if-c-eq0-in_14.branch [
+                  inl w18 ↦
+                    near w18.tables-is w18.user-is (step14)
+                | inr w19 ↦
+                    near w19.tables-is w19.user-is (far (step14) (w19.give-else-c-eq0.ensures.apart)) ] in
+            near w13.tables-is w13.user-is (step17)
+        | inr (inr (inr (inr (inr (inr (inl w20)))))) ↦
+            near w20.tables-is w20.user-is (w20.advise.ensures.apart)
+        | inr (inr (inr (inr (inr (inr (inr (inl w21))))))) ↦
+            near w21.tables-is w21.user-is (apart-refl known.args.who known.args.tables.old known.args.user.old)
+        | inr (inr (inr (inr (inr (inr (inr (inr (inl w22)))))))) ↦
+            near w22.tables-is w22.user-is (apart-refl known.args.who known.args.tables.old known.args.user.old)
+        | inr (inr (inr (inr (inr (inr (inr (inr (inr (inl w23))))))))) ↦
+            near w23.tables-is w23.user-is (w23.give-in_63.ensures.apart)
+        | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl w24)))))))))) ↦
+            near w24.tables-is w24.user-is (apart-refl known.args.who known.args.tables.old known.args.user.old)
+        | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl w25))))))))))) ↦
+            let step26 : Apart known.args.who known.args.tables.old known.args.user.old w25.if-a-eq0-in_96.tables w25.if-a-eq0-in_96.user
+              = elim w25.if-a-eq0-in_96.branch [
+                  inl w27 ↦
+                    near w27.tables-is w27.user-is (apart-refl known.args.who known.args.tables.old known.args.user.old)
+                | inr w28 ↦
+                    near w28.tables-is w28.user-is (w28.give-else-a-eq0.ensures.apart) ] in
+            near w25.tables-is w25.user-is (step26)
+        | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl w29)))))))))))) ↦
+            let step30 : Apart known.args.who known.args.tables.old known.args.user.old w29.if-a-eq0-in_201.tables w29.if-a-eq0-in_201.user
+              = elim w29.if-a-eq0-in_201.branch [
+                  inl w31 ↦
+                    near w31.tables-is w31.user-is (apart-refl known.args.who known.args.tables.old known.args.user.old)
+                | inr w32 ↦
+                    near w32.tables-is w32.user-is (w32.give-e.ensures.apart) ] in
+            near w29.tables-is w29.user-is (step30)
+        | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl w33))))))))))))) ↦
+            near w33.tables-is w33.user-is (w33.give-in_228.ensures.apart)
+        | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl w34)))))))))))))) ↦
+            let step35 : Apart known.args.who known.args.tables.old known.args.user.old w34.if-b-eq0.tables w34.if-b-eq0.user
+              = elim w34.if-b-eq0.branch [
+                  inl w36 ↦
+                    near w36.tables-is w36.user-is (apart-refl known.args.who known.args.tables.old known.args.user.old)
+                | inr w37 ↦
+                    near w37.tables-is w37.user-is (w37.give-else-b-eq0.ensures.apart) ] in
+            near w34.tables-is w34.user-is (step35)
+        | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl w38))))))))))))))) ↦
+            near w38.tables-is w38.user-is (w38.give-in_98.ensures.apart)
+        | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl w39)))))))))))))))) ↦
+            let step40 : Apart known.args.who known.args.tables.old known.args.user.old w39.if-a-eq0-in_100.tables w39.if-a-eq0-in_100.user
+              = elim w39.if-a-eq0-in_100.branch [
+                  inl w41 ↦
+                    near w41.tables-is w41.user-is (apart-refl known.args.who known.args.tables.old known.args.user.old)
+                | inr w42 ↦
+                    near w42.tables-is w42.user-is (w42.give-e-else-a-eq0.ensures.apart) ] in
+            near w39.tables-is w39.user-is (step40)
+        | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl w43))))))))))))))))) ↦
+            let step44 : Apart known.args.who known.args.tables.old known.args.user.old w43.if-to-eq0.tables w43.if-to-eq0.user
+              = elim w43.if-to-eq0.branch [
+                  inl w45 ↦
+                    near w45.tables-is w45.user-is (apart-refl known.args.who known.args.tables.old known.args.user.old)
+                | inr w46 ↦
+                    near w46.tables-is w46.user-is (w46.give-else-to-eq0.ensures.apart) ] in
+            near w43.tables-is w43.user-is (step44)
+        | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl w47)))))))))))))))))) ↦
+            near w47.tables-is w47.user-is (w47.give-in_99.ensures.apart)
+        | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl w48))))))))))))))))))) ↦
+            near w48.tables-is w48.user-is (apart-refl known.args.who known.args.tables.old known.args.user.old)
+        | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl w49)))))))))))))))))))) ↦
+            let step50 : Apart known.args.who known.args.tables.old known.args.user.old w49.if-a-eq4098.tables w49.if-a-eq4098.user
+              = elim w49.if-a-eq4098.branch [
+                  inl w51 ↦
+                    near w51.tables-is w51.user-is (apart-refl known.args.who known.args.tables.old known.args.user.old)
+                | inr w52 ↦
+                    let step53 : Apart known.args.who known.args.tables.old known.args.user.old w52.if-a-eq4099.tables w52.if-a-eq4099.user
+                      = elim w52.if-a-eq4099.branch [
+                          inl w54 ↦
+                            near w54.tables-is w54.user-is (w54.give-then-a-eq4099.ensures.apart)
+                        | inr w55 ↦
+                            near w55.tables-is w55.user-is (apart-refl known.args.who known.args.tables.old known.args.user.old) ] in
+                    near w52.tables-is w52.user-is (step53) ] in
+            near w49.tables-is w49.user-is (step50)
+        | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr w56)))))))))))))))))))) ↦
+            near w56.tables-is w56.user-is (w56.chance.ensures.apart) ] in
+    near known.end-tables known.end-user (step1)
+
+
+pub calls-on_descriptors-returns-in_19-clause-apart {𝓁} : calls-on_descriptors-returns-in_19-clause-apart-goal {𝓁}
+calls-on_descriptors-returns-in_19-clause-apart known =
+    let step1 : Apart known.args.who known.args.tables.old known.args.user.old known.if-number-eq19.tables known.if-number-eq19.user
+      = elim known.if-number-eq19.branch [
+          inl w2 ↦
+            near w2.tables-is w2.user-is (far (known.portion.ensures.apart) (w2.read-then-number-eq19.ensures.apart))
+        | inr w3 ↦
+            near w3.tables-is w3.user-is (far (known.portion.ensures.apart) (w3.write-else-number-eq19.ensures.apart)) ] in
+    near known.end-tables known.end-user (step1)
+
+
+pub calls-on_descriptors-returns-then-n-eq0-clause-apart {𝓁} : calls-on_descriptors-returns-then-n-eq0-clause-apart-goal {𝓁}
+calls-on_descriptors-returns-then-n-eq0-clause-apart known =
+    let step1 : Apart known.args.who known.args.tables.old known.args.user.old known.if-not-waits.tables known.if-not-waits.user
+      = elim known.if-not-waits.branch [
+          inl w2 ↦
+            let step3 : Apart known.args.who known.args.tables.old known.args.user.old w2.if-number-eq7.tables w2.if-number-eq7.user
+              = elim w2.if-number-eq7.branch [
+                  inl w4 ↦
+                    near w4.tables-is w4.user-is (apart-refl known.args.who known.args.tables.old known.args.user.old)
+                | inr w5 ↦
+                    let step6 : Apart known.args.who known.args.tables.old known.args.user.old w5.if-c-eq0.tables w5.if-c-eq0.user
+                      = elim w5.if-c-eq0.branch [
+                          inl w7 ↦
+                            near w7.tables-is w7.user-is (apart-refl known.args.who known.args.tables.old known.args.user.old)
+                        | inr w8 ↦
+                            near w8.tables-is w8.user-is (w8.time_at.ensures.apart) ] in
+                    near w5.tables-is w5.user-is (step6) ] in
+            near w2.tables-is w2.user-is (step3)
+        | inr w9 ↦
+            near w9.tables-is w9.user-is (apart-refl known.args.who known.args.tables.old known.args.user.old) ] in
+    near known.end-tables known.end-user (far (step1) (known.poll.ensures.apart))
+
+
+pub calls-on_descriptors-returns-clause-apart {𝓁} : calls-on_descriptors-returns-clause-apart-goal {𝓁}
+calls-on_descriptors-returns-clause-apart known =
+    let step1 : Apart known.args.who known.args.tables.old known.args.user.old known.match-number.tables known.match-number.user
+      = elim known.match-number.branch [
+          inl w2 ↦
+            near w2.tables-is w2.user-is (apart-refl known.args.who known.args.tables.old known.args.user.old)
+        | inr (inl w3) ↦
+            near w3.tables-is w3.user-is (apart-refl known.args.who known.args.tables.old known.args.user.old)
+        | inr (inr (inl w4)) ↦
+            near w4.tables-is w4.user-is (w4.device.ensures.apart)
+        | inr (inr (inr (inl w5))) ↦
+            let step6 : Apart known.args.who known.args.tables.old known.args.user.old w5.match-pipe.tables w5.match-pipe.user
+              = elim w5.match-pipe.branch [
+                  inl w7 ↦
+                    near w7.tables-is w7.user-is (apart-refl known.args.who known.args.tables.old known.args.user.old)
+                | inr w8 ↦
+                    near w8.tables-is w8.user-is (w8.give-e.ensures.apart) ] in
+            near w5.tables-is w5.user-is (step6)
+        | inr (inr (inr (inr (inl w9)))) ↦
+            near w9.tables-is w9.user-is (apart-refl known.args.who known.args.tables.old known.args.user.old)
+        | inr (inr (inr (inr (inr (inl w10))))) ↦
+            near w10.tables-is w10.user-is (apart-refl known.args.who known.args.tables.old known.args.user.old)
+        | inr (inr (inr (inr (inr (inr (inl w11)))))) ↦
+            near w11.tables-is w11.user-is (apart-refl known.args.who known.args.tables.old known.args.user.old)
+        | inr (inr (inr (inr (inr (inr (inr (inl w12))))))) ↦
+            near w12.tables-is w12.user-is (apart-refl known.args.who known.args.tables.old known.args.user.old)
+        | inr (inr (inr (inr (inr (inr (inr (inr (inl w13)))))))) ↦
+            near w13.tables-is w13.user-is (apart-refl known.args.who known.args.tables.old known.args.user.old)
+        | inr (inr (inr (inr (inr (inr (inr (inr (inr (inl w14))))))))) ↦
+            near w14.tables-is w14.user-is (w14.list.ensures.apart)
+        | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr w15))))))))) ↦
+            let step16 : Apart known.args.who known.args.tables.old known.args.user.old w15.if-not-waits.tables w15.if-not-waits.user
+              = elim w15.if-not-waits.branch [
+                  inl w17 ↦
+                    let step18 : Apart known.args.who known.args.tables.old known.args.user.old w17.if-number-eq7.tables w17.if-number-eq7.user
+                      = elim w17.if-number-eq7.branch [
+                          inl w19 ↦
+                            near w19.tables-is w19.user-is (apart-refl known.args.who known.args.tables.old known.args.user.old)
+                        | inr w20 ↦
+                            let step21 : Apart known.args.who known.args.tables.old known.args.user.old w20.if-c-eq0.tables w20.if-c-eq0.user
+                              = elim w20.if-c-eq0.branch [
+                                  inl w22 ↦
+                                    near w22.tables-is w22.user-is (apart-refl known.args.who known.args.tables.old known.args.user.old)
+                                | inr w23 ↦
+                                    near w23.tables-is w23.user-is (w23.time_at.ensures.apart) ] in
+                            near w20.tables-is w20.user-is (step21) ] in
+                    near w17.tables-is w17.user-is (step18)
+                | inr w24 ↦
+                    near w24.tables-is w24.user-is (apart-refl known.args.who known.args.tables.old known.args.user.old) ] in
+            near w15.tables-is w15.user-is (far (step16) (w15.poll.ensures.apart)) ] in
+    near known.end-tables known.end-user (step1)
+
+
+pub calls-on_names-returns-then-from-ne4294967196-clause-apart {𝓁} : calls-on_names-returns-then-from-ne4294967196-clause-apart-goal {𝓁}
+calls-on_names-returns-then-from-ne4294967196-clause-apart known =
+    let step1 : Apart known.args.who known.args.tables.old known.args.user.old known.match-status.tables known.match-status.user
+      = elim known.match-status.branch [
+          inl w2 ↦
+            near w2.tables-is w2.user-is (known.word_at.ensures.apart)
+        | inr w3 ↦
+            near w3.tables-is w3.user-is (far (known.word_at.ensures.apart) (w3.give.ensures.apart)) ] in
+    near known.end-tables known.end-user (step1)
+
+
+pub calls-on_names-returns-in-Err-clause-apart {𝓁} : calls-on_names-returns-in-Err-clause-apart-goal {𝓁}
+calls-on_names-returns-in-Err-clause-apart known =
+    let step1 : Apart known.args.who known.args.tables.old known.args.user.old known.not-then-number-eq262.tables known.not-then-number-eq262.user
+      = elim known.not-then-number-eq262.branch [
+          inl w2 ↦
+            near w2.tables-is w2.user-is (apart-refl known.args.who known.args.tables.old known.args.user.old)
+        | inr (inl w3) ↦
+            near w3.tables-is w3.user-is (apart-refl known.args.who known.args.tables.old known.args.user.old)
+        | inr (inr (inl w4)) ↦
+            near w4.tables-is w4.user-is (w4.word_at.ensures.apart)
+        | inr (inr (inr w5)) ↦
+            near w5.tables-is w5.user-is (w5.word_at.ensures.apart) ] in
+    near known.end-tables known.end-user (far (step1) (known.name_at.ensures.apart))
+
+
+pub calls-on_names-returns-clause-apart {𝓁} : calls-on_names-returns-clause-apart-goal {𝓁}
+calls-on_names-returns-clause-apart known =
+    let step1 : Apart known.args.who known.args.tables.old known.args.user.old known.not-then-number-eq262.tables known.not-then-number-eq262.user
+      = elim known.not-then-number-eq262.branch [
+          inl w2 ↦
+            near w2.tables-is w2.user-is (apart-refl known.args.who known.args.tables.old known.args.user.old)
+        | inr (inl w3) ↦
+            near w3.tables-is w3.user-is (apart-refl known.args.who known.args.tables.old known.args.user.old)
+        | inr (inr (inl w4)) ↦
+            near w4.tables-is w4.user-is (w4.word_at.ensures.apart)
+        | inr (inr (inr w5)) ↦
+            near w5.tables-is w5.user-is (w5.word_at.ensures.apart) ] in
+    let step6 : Apart known.args.who known.args.tables.old known.args.user.old known.match-number-2.tables known.match-number-2.user
+      = elim known.match-number-2.branch [
+          inl w7 ↦
+            near w7.tables-is w7.user-is (far (step1) (known.name_at.ensures.apart))
+        | inr (inl w8) ↦
+            near w8.tables-is w8.user-is (far (step1) (known.name_at.ensures.apart))
+        | inr (inr (inl w9)) ↦
+            let step10 : Apart known.args.who known.args.tables.old known.args.user.old w9.match-look.tables w9.match-look.user
+              = elim w9.match-look.branch [
+                  inl w11 ↦
+                    near w11.tables-is w11.user-is (far (step1) (known.name_at.ensures.apart))
+                | inr w12 ↦
+                    near w12.tables-is w12.user-is (far (far (step1) (known.name_at.ensures.apart)) (w12.give-in-Ok.ensures.apart)) ] in
+            near w9.tables-is w9.user-is (step10)
+        | inr (inr (inr (inl w13))) ↦
+            near w13.tables-is w13.user-is (far (step1) (known.name_at.ensures.apart))
+        | inr (inr (inr (inr (inl w14)))) ↦
+            near w14.tables-is w14.user-is (far (step1) (known.name_at.ensures.apart))
+        | inr (inr (inr (inr (inr (inl w15))))) ↦
+            near w15.tables-is w15.user-is (far (step1) (known.name_at.ensures.apart))
+        | inr (inr (inr (inr (inr (inr (inl w16)))))) ↦
+            near w16.tables-is w16.user-is (far (far (step1) (known.name_at.ensures.apart)) (w16.name_at-in_82.ensures.apart))
+        | inr (inr (inr (inr (inr (inr (inr (inl w17))))))) ↦
+            near w17.tables-is w17.user-is (far (step1) (known.name_at.ensures.apart))
+        | inr (inr (inr (inr (inr (inr (inr (inr (inl w18)))))))) ↦
+            near w18.tables-is w18.user-is (far (step1) (known.name_at.ensures.apart))
+        | inr (inr (inr (inr (inr (inr (inr (inr (inr (inl w19))))))))) ↦
+            near w19.tables-is w19.user-is (far (step1) (known.name_at.ensures.apart))
+        | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl w20)))))))))) ↦
+            near w20.tables-is w20.user-is (far (step1) (known.name_at.ensures.apart))
+        | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl w21))))))))))) ↦
+            near w21.tables-is w21.user-is (far (far (step1) (known.name_at.ensures.apart)) (w21.give-e.ensures.apart))
+        | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl w22)))))))))))) ↦
+            near w22.tables-is w22.user-is (far (step1) (known.name_at.ensures.apart))
+        | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr w23)))))))))))) ↦
+            near w23.tables-is w23.user-is (far (step1) (known.name_at.ensures.apart)) ] in
+    near known.end-tables known.end-user (step6)
+
+
+-- ## The table of files, and the program's own folder
+
+pub calls-on_descriptors-resize-requires {𝓁} : calls-on_descriptors-resize-requires-goal {𝓁}
+calls-on_descriptors-resize-requires known =
+    ( known.requires.ready
+    , open-index (length known.args.archive.now) (length known.args.store.old) known.args.files.old known.in-Some.field-0 known.requires.ready.0
+        (led known.args.files.old known.args.who _ known.opened.result known.in-Some.field-0 known.opened.ensures.value known.in-Some.is)
+        known.element-files-opens.is )
+
+pub calls-on_names-index-in_89-2-requires {𝓁} : calls-on_names-index-in_89-2-requires-goal {𝓁}
+calls-on_names-index-in_89-2-requires known =
+    let s : _ = item-sized (length known.args.archive.now) (length known.args.store.old) known.args.files.old known.args.program.old.image
+          known.requires.ready.0 known.element-files-files.is in
+    grind (known.least-n.ensures.value, s.0, s.1)
+
+pub calls-simple-in_bounds-files-files {𝓁} : calls-simple-in_bounds-files-files-goal {𝓁}
+calls-simple-in_bounds-files-files known =
+    open-index (length known.args.archive.now) (length known.args.store.old) known.args.files.old known.in-Some-opened.field-0 known.requires.ready.0
+      (led known.args.files.old known.args.who _ known.opened.result known.in-Some-opened.field-0 known.opened.ensures.value known.in-Some-opened.is)
+      known.element-files-opens.is
+
+pub calls-simple-in_bounds-files-files-2 {𝓁} : calls-simple-in_bounds-files-files-2-goal {𝓁}
+calls-simple-in_bounds-files-files-2 known =
+    open-index (length known.args.archive.now) (length known.args.store.old) known.args.files.old known.in-Some-opened.field-0 known.requires.ready.0
+      (led known.args.files.old known.args.who _ known.opened.result known.in-Some-opened.field-0 known.opened.ensures.value known.in-Some-opened.is)
+      known.element-files-opens.is
+
+pub calls-simple-returns-clause-ready {𝓁} : calls-simple-returns-clause-ready-goal {𝓁}
+calls-simple-returns-clause-ready known =
+    let f : files-Files = known.args.files.old in
+    let k : _ = known.requires.ready.0 in
+    let a : ℕ = length known.args.archive.now in
+    let s : ℕ = length known.args.store.old in
+    let now_ : Kept a s (record { files = known.match-registers.files-files; opens = f.opens; slots = f.slots })
+      = elim known.match-registers.branch [
+          inl w ↦ kept-as a s f w.files-files-is k
+        | inr (inl w) ↦ kept-as a s f w.files-files-is k
+        | inr (inr (inl w)) ↦ elim w.match-opened.branch [
+            inl n ↦ kept-as a s f (w.files-files-is ∙ n.files-files-is) k
+          | inr o ↦ elim o.if-registers-eq91.branch [
+              inl c ↦ elim c.if-matches.branch [
+                inl y ↦
+                  let one : _
+                    = kept-put a s f o.element-files-opens.value.index
+                        (record y.element-files-files.value { mode = known.element-program-frame-registers-2.value % 512 }) k y.element-files-files.is
+                        (item-sized a s f o.element-files-opens.value.index k y.element-files-files.is) (refl, refl, refl, refl) in
+                  let g : files-Files
+                    = put-file f o.element-files-opens.value.index
+                        (record y.element-files-files.value { mode = known.element-program-frame-registers-2.value % 512 }) in
+                  kept-as a s f (w.files-files-is ∙ o.files-files-is ∙ c.files-files-is ∙ y.files-files-is)
+                    (kept-put a s g o.element-files-opens.value.index _ one y.element-files-files-2.is
+                      (item-sized a s g o.element-files-opens.value.index one y.element-files-files-2.is) (refl, refl, refl, refl))
+              | inr n ↦ kept-as a s f (w.files-files-is ∙ o.files-files-is ∙ c.files-files-is ∙ n.files-files-is) k ]
+            | inr c ↦ kept-as a s f (w.files-files-is ∙ o.files-files-is ∙ c.files-files-is) k ] ]
+        | inr (inr (inr (inl w))) ↦ kept-as a s f w.files-files-is k
+        | inr (inr (inr (inr w))) ↦ kept-as a s f w.files-files-is k ] in
+    rw (known.end-files, known.end-store) (now_, known.requires.ready.1, known.requires.ready.2)
+
+pub calls-simple-returns-clause-healthy {𝓁} : calls-simple-returns-clause-healthy-goal {𝓁}
+calls-simple-returns-clause-healthy known =
+    let h : _ = known.requires.sane.2 in
+    let own : _ = h.2 in
+    let folder : (length known.match-registers.program-folder-bytes ≡ 200) × (known.match-registers.program-folder-length ≤ 200)
+      = elim known.match-registers.branch [
+          inl w ↦ sized-as w.program-folder-bytes-is w.program-folder-length-is own
+        | inr (inl w) ↦ sized-as w.program-folder-bytes-is w.program-folder-length-is own
+        | inr (inr (inl w)) ↦ sized-as w.program-folder-bytes-is w.program-folder-length-is (elim w.match-opened.branch [
+            inl n ↦ sized-as n.program-folder-bytes-is n.program-folder-length-is own
+          | inr o ↦ sized-as o.program-folder-bytes-is o.program-folder-length-is (elim o.if-registers-eq91.branch [
+              inl c ↦ sized-as c.program-folder-bytes-is c.program-folder-length-is own
+            | inr c ↦ sized-as c.program-folder-bytes-is c.program-folder-length-is (elim c.after-match-kind.branch [
+                inl y ↦
+                  sized-as y.program-folder-bytes-is y.program-folder-length-is
+                    (item-sized (length known.args.archive.now) (length known.args.store.old) known.args.files.old o.element-files-opens.value.index
+                      known.requires.ready.0 y.element-files-files.is)
+              | inr n ↦ sized-as n.program-folder-bytes-is n.program-folder-length-is own ]) ]) ])
+        | inr (inr (inr (inl w))) ↦ sized-as w.program-folder-bytes-is w.program-folder-length-is own
+        | inr (inr (inr (inr w))) ↦ sized-as w.program-folder-bytes-is w.program-folder-length-is own ] in
+    rw known.end-program ((h.0, h.1, folder, h.3, h.4, h.5, h.6, h.7, h.8), (refl, refl, refl, refl))

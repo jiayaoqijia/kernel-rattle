@@ -4,13 +4,25 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
-pub mod Calls
+pub mod CallTable
+pub mod FileCalls
+pub mod FileTable
 pub mod Files
+pub mod Listing
+pub mod Loading
 pub mod Main
 pub mod Memory
+pub mod MemoryCalls
+pub mod NameCalls
+pub mod NameProofs
+pub mod Naming
 pub mod Paging
 pub mod Pipes
 pub mod Programs
+pub mod ServeTable
+pub mod Slices
+pub mod Small
+pub mod SystemCalls
 pub mod Tables
 pub mod Volume
 

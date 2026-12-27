@@ -1,0 +1,139 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod MemoryCalls ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use List, [], false, inl, inr, length, take, true, ℕ, ◌+◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from native.List use set
+from std.Path use ap, subst, sym, ◌∙◌
+from native.List use get_or-set-ne, get_or-set_same, get_or-take, length-set, length-take_of_le
+from Rattle.kernel.specs use Apart, Put, Reaches, Refused, Same, Text, at, byte
+from Rattle.kernel.crate.proofs.Tables use apart-trans, same-refl, same-trans
+from Rattle.kernel.crate.proofs.Memory use at-is
+from Rattle.kernel.crate.needs use
+    memory_calls-give-returns-clause-does-goal,
+    memory_calls-take-returns-clause-does-goal,
+    memory_calls-text_at-loop-tables-preserved-goal,
+    memory_calls-text_at-returns-then-c-eq0-clause-hit-goal
+
+-- ## Several steps one after another
+
+-- Nothing changed.
+pub still : (who : ℕ) (tables user : List ℕ) {after_tables after_user : List ℕ} → after_tables ≡ tables → after_user ≡ user
+    → Same who tables user after_tables after_user
+still who tables user t u = rw (t, u) (same-refl tables user who)
+
+pub put-after : (who : ℕ) (t₁ u₁ t₂ u₂ u₃ b : List ℕ) (s : ℕ) → s + length b ≤ 1073741824
+    → Same who t₁ u₁ t₂ u₂ → Put who t₂ u₂ t₂ u₃ s b → Put who t₁ u₁ t₂ u₃ s b
+put-after who t₁ u₁ t₂ u₂ u₃ b s fits a p =
+    ((λ v v<. p.0 v v< ∙ a.0 v v<), p.1, λ x x< where_. p.2 x x< where_ ∙ a.1 x x<)
+
+-- ## give and take
+
+pub memory_calls-give-returns-clause-does {𝓁} : memory_calls-give-returns-clause-does-goal {𝓁}
+memory_calls-give-returns-clause-does known =
+    elim known.match-reach.branch [
+      inl way ↦
+        inl ( rw (known.end-tables, known.end-user, way.user-is) known.reach.ensures.same
+            , rw known.end-owners
+                (subst (λ n. Refused known.args.pages known.args.who known.args.tables.old known.borrow-reach-2.new known.args.address n true)
+                  known.len.ensures.value (known.reach.ensures.miss way.in-None.is))
+            , way.value-is ∙ way.error.ensures.value )
+    | inr way ↦
+        let hit : _ = subst (λ n. Reaches known.args.who known.args.tables.old known.args.address n true way.in-Some.field-0)
+              known.len.ensures.value (known.reach.ensures.hit way.in-Some.field-0 way.in-Some.is).0 in
+        inr ( way.in-Some.field-0, hit
+            , rw (known.end-tables, known.end-user, way.user-is)
+                (put-after known.args.who known.args.tables.old known.args.user.old known.borrow-reach.new known.borrow-reach-3.new
+                  way.borrow-deliver.new known.args.bytes.now way.in-Some.field-0 hit.1 known.reach.ensures.same way.deliver.ensures.put)
+            , way.value-is ) ]
+
+pub memory_calls-take-returns-clause-does {𝓁} : memory_calls-take-returns-clause-does-goal {𝓁}
+memory_calls-take-returns-clause-does known =
+    let long : known.len.result ≡ length known.args.out.new
+      = known.len.ensures.value ∙ sym (ap length known.end-out ∙ known.match-reach.out-keeps_length) in
+    elim known.match-reach.branch [
+      inl way ↦
+        inl ( way.value-is
+            , rw known.end-owners
+                (subst (λ n. Refused known.args.pages known.args.who known.args.tables.old known.borrow-reach-2.new known.args.address n false)
+                  long (known.reach.ensures.miss way.in-None.is)) )
+    | inr way ↦
+        let hit : _ = subst (λ n. Reaches known.args.who known.args.tables.old known.args.address n false way.in-Some.field-0)
+              long (known.reach.ensures.hit way.in-Some.field-0 way.in-Some.is).0 in
+        inr ( way.value-is
+            , ( way.in-Some.field-0, hit
+              , λ i i<.
+                  ap (λ l. at l i) (known.end-out ∙ way.out-is)
+                  ∙ way.fetch.ensures.bytes i (omega (i<, long, known.len.ensures.value))
+                  ∙ known.reach.ensures.same.1 (way.in-Some.field-0 + i) (omega (i<, hit.1)) ) ) ]
+
+-- ## text_at
+
+-- The bytes before the zero, as they were copied one at a time.
+text-is : (who : ℕ) (tables user : List ℕ) (address : ℕ) (out : List ℕ) (n : ℕ) → n ≤ length out
+    → ((j : ℕ) → j < n → (at out j ≢ 0) × (at out j ≡ byte tables user who (address + j)))
+    → byte tables user who (address + n) ≡ 0 → address + n < 1073741824
+    → Text who tables user address (take n out)
+text-is who tables user address out n fits each zero_ low =
+    let long : length (take n out) ≡ n = length-take_of_le n out fits in
+    ( (λ i i<.
+        let i<n : i < n = omega (i<, long) in
+        let same : at (take n out) i ≡ at out i = get_or-take n out i 0 i<n in
+        ((λ e. (each i i<n).0 (sym same ∙ e)), sym (each i i<n).1 ∙ sym same))
+    , ap (λ k. byte tables user who (address + k)) long ∙ zero_
+    , omega (long, low) )
+
+pub memory_calls-text_at-returns-then-c-eq0-clause-hit {𝓁} : memory_calls-text_at-returns-then-c-eq0-clause-hit-goal {𝓁}
+memory_calls-text_at-returns-then-c-eq0-clause-hit known n is =
+    let old : _ = known.loop-tables.invariant in
+    let same : known.loop-tables.i ≡ n = grind_qf only (is) in
+    let hit : _ = (known.reach.ensures.hit known.in-Some.field-0 known.in-Some.is).0 in
+    let low : known.args.address + known.loop-tables.i < 1073741824 = omega (hit.0, hit.1) in
+    let fits : known.loop-tables.i ≤ length known.loop-tables.out = omega (old.3, old.4) in
+    let zero_ : byte known.args.tables.old known.args.user.old known.args.who (known.args.address + known.loop-tables.i) ≡ 0
+      = sym (old.2.1 (known.args.address + known.loop-tables.i) low)
+        ∙ sym (known.reach.ensures.same.1 (known.args.address + known.loop-tables.i) low)
+        ∙ ap (byte known.borrow-reach.new known.borrow-reach-3.new known.args.who) (omega (hit.0))
+        ∙ sym (known.fetch.ensures.bytes 0 omega) ∙ at-is known.borrow-fetch.new 0 known.element-one.is ∙ known.if-c-eq0.is in
+    subst (λ m. (m ≤ length known.args.out.new) × Text known.args.who known.args.tables.old known.args.user.old known.args.address (take m known.args.out.new))
+      same
+      (rw known.end-out
+        ( fits
+        , text-is known.args.who known.args.tables.old known.args.user.old known.args.address known.loop-tables.out known.loop-tables.i
+            fits old.5 zero_ low ))
+
+pub memory_calls-text_at-loop-tables-preserved {𝓁} : memory_calls-text_at-loop-tables-preserved-goal {𝓁}
+memory_calls-text_at-loop-tables-preserved known =
+    let old : _ = known.loop-tables.invariant in
+    let hit : _ = (known.reach.ensures.hit known.in-Some.field-0 known.in-Some.is).0 in
+    let c : at known.borrow-fetch.new 0 ≡ known.element-one.value = at-is known.borrow-fetch.new 0 known.element-one.is in
+    let low : known.args.address + known.loop-tables.i < 1073741824 = omega (hit.0, hit.1) in
+    let i< : known.loop-tables.i < length known.loop-tables.out
+      = at_bound known.loop-tables.out known.loop-tables.i known.element-out.is in
+    ( known.reach.ensures.sane
+    , apart-trans known.args.who known.args.tables.old known.args.user.old known.loop-tables.tables known.loop-tables.user _ _
+        old.1 known.reach.ensures.apart
+    , same-trans known.args.who known.args.tables.old known.args.user.old known.loop-tables.tables known.loop-tables.user _ _
+        old.2 known.reach.ensures.same
+    , omega (known.i.is, i<, old.4)
+    , length-set known.loop-tables.out known.loop-tables.i known.element-one.value ∙ old.4
+    , λ j j<.
+        let cases : (j < known.loop-tables.i) ⊎ (known.loop-tables.i ≡ j) = omega (j<, known.i.is) in
+        elim cases [
+          inl before ↦
+            let was : _ = old.5 j before in
+            let kept : _ = get_or-set-ne known.loop-tables.out known.loop-tables.i j known.element-one.value 0 (λ e. omega (before, e)) in
+            ((λ e. was.0 (sym kept ∙ e)), kept ∙ was.1)
+        | inr last ↦
+            subst (λ k. (at (set known.loop-tables.out known.loop-tables.i known.element-one.value) k ≢ 0)
+                × (at (set known.loop-tables.out known.loop-tables.i known.element-one.value) k
+                   ≡ byte known.args.tables.old known.args.user.old known.args.who (known.args.address + k))) last
+              (let new : _ = get_or-set_same known.loop-tables.out known.loop-tables.i known.element-one.value 0 i< in
+               ( (λ e. known.if-c-eq0.is (sym new ∙ e))
+               , new ∙ sym c ∙ known.fetch.ensures.bytes 0 omega
+                 ∙ ap (byte known.borrow-reach.new known.borrow-reach-3.new known.args.who) (omega (hit.0))
+                 ∙ known.reach.ensures.same.1 (known.args.address + known.loop-tables.i) low
+                 ∙ old.2.1 (known.args.address + known.loop-tables.i) low )) ] )

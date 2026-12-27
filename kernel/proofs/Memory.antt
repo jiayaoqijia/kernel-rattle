@@ -14,7 +14,7 @@ from Rattle.core.specs.Traits.Clone use AreClones, Equal, or_itself
 from native.Nat use pow-le-pow_right
 from native.List use drop-drop, drop-take, length-append, length-replicate, length-take, take-take, take-append-drop, take_left, get_or-append, get_or-append_right, get_or-take, get_or-drop, length-drop, length-take_of_le
 from Rattle.kernel.specs use at, number, patch
-from Rattle.kernel.crate.needs use memory-clear-returns-goal, memory-number-loop-i-preserved-goal, memory-put-returns-goal
+from Rattle.kernel.crate.needs use memory-again-returns-goal, memory-clear-returns-goal, memory-number-loop-i-preserved-goal, memory-put-returns-goal
 
 pub at-is : (l : List ℕ) (i : ℕ) {v : ℕ} → get_elem? l i ≡ Some v → at l i ≡ v
 at-is l i {v} is = grind (get_elem?-eq-get_or l 0 {n = i}, at_bound l i is, is)
@@ -94,6 +94,63 @@ memory-clear-returns known =
     ∙ rw (front, filled, length-replicate {A = ℕ} known.args.count 0)
         (append_assoc (take known.args.at known.args.to.old) (replicate known.args.count 0)
           (drop (known.args.at + known.args.count) known.args.to.old))
+
+-- `s` goes into the part before `middle`, and the two parts are put together again.
+again-low : (l s : List ℕ) (i middle n : ℕ) → i + n ≤ middle → length s ≡ n
+    → take i (take (i + n) (take middle l)) ++ s ++ drop (i + n) (take middle l) ++ drop middle l ≡ patch l i s
+again-low l s i middle n h long =
+    let front : take i (take (i + n) (take middle l)) ≡ take i l
+      = take-take i (i + n) (take middle l) ∙ ap (λ k. take k (take middle l)) (grind) ∙ take-take i middle l
+        ∙ ap (λ k. take k l) (grind (h)) in
+    let back : drop (i + n) (take middle l) ++ drop middle l ≡ drop (i + n) l
+      = ap (λ x. x ++ drop middle l) (drop-take (i + n) middle l)
+        ∙ ap (λ x. take (middle - (i + n)) (drop (i + n) l) ++ x)
+            (ap (λ k. drop k l) (omega (h)) ∙ sym (drop-drop (middle - (i + n)) (i + n) l))
+        ∙ take-append-drop (middle - (i + n)) (drop (i + n) l) in
+    append_assoc (take i (take (i + n) (take middle l)) ++ s) (drop (i + n) (take middle l)) (drop middle l)
+    ∙ append_assoc (take i (take (i + n) (take middle l))) s (drop (i + n) (take middle l) ++ drop middle l)
+    ∙ ap (λ x. x ++ (s ++ (drop (i + n) (take middle l) ++ drop middle l))) front
+    ∙ ap (λ x. take i l ++ (s ++ x)) back
+    ∙ ap (λ k. take i l ++ (s ++ drop (i + k) l)) (sym long)
+
+-- `n` bytes from `j` on, of the part before `middle`.
+again-high : (l : List ℕ) (j middle n : ℕ) → j + n ≤ middle → drop j (take (j + n) (take middle l)) ≡ take n (drop j l)
+again-high l j middle n h =
+    ap (drop j) (take-take (j + n) middle l ∙ ap (λ k. take k l) (grind (h)))
+    ∙ drop-take j (j + n) l ∙ ap (λ k. take k (drop j l)) omega
+
+pub taken-long : (l : List ℕ) (j n : ℕ) → j + n ≤ length l → length (take n (drop j l)) ≡ n
+taken-long l j n h = length-take_of_le n (drop j l) (omega (length-drop j l, h))
+
+pub memory-again-returns {𝓁} : memory-again-returns-goal {𝓁}
+memory-again-returns known =
+    let l : List ℕ = known.args.to.old in
+    let n : ℕ = known.args.count in
+    let long : length (take n (drop known.args.from l)) ≡ n = taken-long l known.args.from n known.requires.1 in
+    known.end-to ∙
+    elim known.if-at-from.branch [
+      inl way ↦
+        let halves : _ = way.split_at_mut-low.ensures in
+        let lent : _ = way.index.ensures.value in
+        let s : way.index.result.new ≡ take n (drop known.args.from l)
+          = way.copy_from_slice.ensures.value ∙ way.index-then-at-from.ensures.value ∙ ap (take n) halves.rest in
+        way.to-is ∙ halves.writes_back
+        ∙ rw (way.end-low, way.end-high, lent.1, s, halves.front, halves.rest)
+            (again-low l (take n (drop known.args.from l)) known.args.at known.args.from n
+              (elim known.requires.2 [ inl a ↦ a | inr b ↦ absurd (omega (b, way.if-at-from.is)) ]) long)
+    | inr way ↦
+        let halves : _ = way.split_at_mut-low-else-at-from.ensures in
+        let lent : _ = way.index-else-at-from.ensures.value in
+        let apart : known.args.from + n ≤ known.args.at
+          = elim known.requires.2 [ inl a ↦ omega (a, way.if-at-from.is) | inr b ↦ b ] in
+        let s : way.index-else-at-from.result.new ≡ take n (drop known.args.from l)
+          = way.copy_from_slice-else-at-from.ensures.value ∙ way.index-else-at-from-2.ensures.value
+            ∙ ap (λ x. drop known.args.from (take (known.args.from + n) x)) halves.front
+            ∙ again-high l known.args.from known.args.at n apart in
+        way.to-is ∙ halves.writes_back
+        ∙ rw (way.end-low, way.end-high, lent.1, s, halves.front, halves.rest)
+            (ap (λ x. take known.args.at l ++ (take n (drop known.args.from l) ++ x))
+              (drop-drop n known.args.at l ∙ ap (λ k. drop (known.args.at + k) l) (sym long))) ]
 
 -- ## Numbers
 

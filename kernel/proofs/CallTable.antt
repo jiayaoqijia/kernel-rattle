@@ -1,0 +1,1523 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The table of the system calls: each number leads to its call, with the arguments in their order.
+
+from RattleGenerated.Prelude use ThisTarget
+mod CallTable ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use Bool, List, None, Ok, Option, Result, Some, [], cond, eqb, false, inl, inr, length, refl, take, true, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.List use get_elem?, get_or, set
+from std.Path use ap, subst, sym, ◌∙◌
+from native.Decide use ℕ_discrete
+from native.List use get_or-set-ne, get_or-take, length-take_of_le, replicate
+from std.List use List-discrete
+from Rattle.kernel.types use calls-Answer, Value, Wait, files-Files, names-Name, pipes-Pipe, programs-Program, signals-Action, terminal-Terminal
+from Rattle.kernel.types use File as KindFile
+from Rattle.fatfs.specs use Geometry
+from Rattle.kernel.specs use
+    DescriptorTable, DoesAdvise, DoesAnswer, DoesDouble, DoesDoubleTo, DoesGuard, DoesMakeFolder, DoesMap, DoesRead, DoesRemove,
+    DoesClose, DoesGive, DoesList, DoesOpen, DoesPipe, DoesRename, DoesSeek, DoesStretch, DoesUnmap, DoesWrite, Leading, Meant, NameTable, OwnTable, Same, Text, at, called, descriptor_calls, error, has, name_calls, opening, own_calls,
+    Named, Names, volume_of, resolved, slot, spelled, state
+from Rattle.kernel.specs.Table use
+    ByFiles, ByName, ByPart, Fails, OnlyFiles, Opens, Pipes, Reads, Renames, State, Writes, fifth, first, fourth, low, own_folder, second, third
+from Rattle.kernel.specs.Disk use SameName
+from Rattle.kernel.specs.Files use no_file, no_open, no_slot
+from Rattle.kernel.crate.proofs.NameCalls use item-at
+from Rattle.kernel.crate.proofs.Programs use text-before
+from Rattle.kernel.crate.proofs.Tables use same-refl, same-trans
+from Rattle.kernel.crate.needs use
+    calls-answer-returns-in-Some-3-clause-table-goal,
+    calls-answer-returns-in-Some-clause-table-goal,
+    calls-on_descriptors-returns-clause-table-goal,
+    calls-on_descriptors-returns-in-Err-2-clause-table-goal,
+    calls-on_descriptors-returns-in-Err-clause-table-goal,
+    calls-on_descriptors-returns-in_0-clause-mine-goal,
+    calls-on_descriptors-returns-in_0-clause-table-goal,
+    calls-on_descriptors-returns-in_1-clause-mine-goal,
+    calls-on_descriptors-returns-in_1-clause-table-goal,
+    calls-on_descriptors-returns-in_17-clause-mine-goal,
+    calls-on_descriptors-returns-in_17-clause-table-goal,
+    calls-on_descriptors-returns-in_18-clause-mine-goal,
+    calls-on_descriptors-returns-in_18-clause-table-goal,
+    calls-on_descriptors-returns-in_19-clause-table-goal,
+    calls-on_descriptors-returns-then-n-eq0-clause-table-goal,
+    calls-on_names-returns-clause-table-goal,
+    calls-on_names-returns-in-Err-clause-table-goal,
+    calls-on_names-returns-in_5-clause-none-goal,
+    calls-on_names-returns-in_5-clause-table-goal,
+    calls-on_names-returns-in_default-clause-none-goal,
+    calls-on_names-returns-then-address-eq0-clause-table-goal,
+    calls-on_names-returns-then-b-clause-table-goal,
+    calls-on_names-returns-then-d-clause-table-goal,
+    calls-on_names-returns-then-e-ne0-clause-table-goal,
+    calls-on_names-returns-then-from-ne4294967196-clause-table-goal,
+    calls-on_names-returns-then-n-eq0-clause-mine-goal,
+    calls-on_names-returns-then-n-eq0-clause-table-goal,
+    calls-on_names-returns-then-not-same-clause-table-goal,
+    calls-plain-returns-clause-table-goal,
+    calls-plain-returns-in-Err-clause-table-goal,
+    calls-plain-returns-in-None-clause-table-goal,
+    calls-plain-returns-in_35-clause-table-goal,
+    calls-plain-returns-in_default-2-clause-none-goal,
+    calls-plain-returns-in_default-clause-table-goal,
+    calls-plain-returns-then-a-clause-table-goal,
+    calls-plain-returns-then-a-eq19-clause-table-goal,
+    calls-plain-returns-then-b-clause-table-goal,
+    calls-plain-returns-then-d-ne8-clause-table-goal,
+    calls-plain-returns-then-not-take-clause-table-goal,
+    name_calls-name_at-returns-clause-meant-goal
+
+-- ## Numbers
+
+-- A number is not two at once.
+pub two : {X : Type 0} {n j k : ℕ} → n ≡ j → n ≡ k → eqb j k ≡ false → X
+two e f h = absurd (grind only (e, f, h))
+
+-- It is not in a list and also out of it.
+pub out : {X : Type 0} {n k : ℕ} (l : List ℕ) → has n l ≡ false → n ≡ k → has k l ≡ true → X
+out l h e t = absurd (cc only (h, ap (λ x. has x l) e, t))
+
+-- The call's number is in no table that hasn't got it.
+pub off : (p : programs-Program) (l : List ℕ) {v k : ℕ} → get_elem? p.frame.registers 0 ≡ Some v → v ≡ k → has k l ≡ false → has (called p) l ≡ false
+off p l is e h = ap (λ x. has x l) (item-at p.frame.registers 0 0 is ∙ e) ∙ h
+
+pub never : {X : Type 0} {b : Bool} → b ≡ true → b ≡ false → X
+never t f = absurd (cc only (t, f))
+
+pub apart-from : {n k j : ℕ} → n ≡ k → eqb k j ≡ false → n ≢ j
+apart-from e h f = two e f h
+
+pub off-known : (p : programs-Program) (l : List ℕ) {v : ℕ} → get_elem? p.frame.registers 0 ≡ Some v → has v l ≡ false → has (called p) l ≡ false
+off-known p l is h = ap (λ x. has x l) (item-at p.frame.registers 0 0 is) ∙ h
+
+pub in-some : {A : Type 0} {x y : A} → Some x ≡ Some y → y ≡ x
+in-some e = cc only (e)
+
+pub in-ok : {A B : Type 0} {x y : A} → ◌≡◌ {A = Result A B} (Ok x) (Ok y) → y ≡ x
+in-ok e = cc only (e)
+
+-- ## Memory
+
+abbrev own_exact : List ℕ
+own_exact = [ 9, 10, 11, 28, 12, 158 ]
+
+
+no-own : (who : ℕ) (before after : State) (a : calls-Answer) → has (called before.program) own_exact ≡ false → OwnTable who before after a
+no-own who before after a h =
+    (λ e. out own_exact h e refl, λ e. out own_exact h e refl, λ e. out own_exact h e refl, λ e. out own_exact h e refl, λ e. out own_exact h e refl,
+     λ e _. out own_exact h e refl)
+
+-- The parts of a program that the calls about it can change.
+as-before : (p : programs-Program) {b h m l : ℕ} {a : List signals-Action} → b ≡ p.frame.base → h ≡ p.high → m ≡ p.mask → a ≡ p.actions → l ≡ p.blocked
+    → record p { frame = record p.frame { base = b }; high = h; mask = m; actions = a; blocked = l } ≡ p
+as-before p e f g i j = rw (e, f, g, i, j) refl
+
+
+own-9 : (who : ℕ) (p p' : programs-Program) (t t' o o' u u' s : List ℕ) (f : files-Files) (b : List ℕ) (q : List pipes-Pipe)
+    (m : terminal-Terminal) (a : calls-Answer) {r x y z w : ℕ} {t₁ : List ℕ}
+    → called p ≡ 9 → a ≡ Value r → p' ≡ p → t' ≡ t₁ → u' ≡ u → first p ≡ x → second p ≡ y → third p ≡ z → fourth p ≡ w
+    → DoesMap who t t₁ u x y z w r → OwnTable who (state p t o u s f b q m) (state p' t' o' u' s f b q m) a
+own-9 who p p' t t' o o' u u' s f b q m a {r} n is ep et eu ex ey ez ew d =
+    (λ _. (rw (ep, eu) refl, (r, is, rw (et, ex, ey, ez, ew) d))
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e _. two n e refl)
+
+own-10 : (who : ℕ) (p p' : programs-Program) (t t' o o' u u' s : List ℕ) (f : files-Files) (b : List ℕ) (q : List pipes-Pipe)
+    (m : terminal-Terminal) (a : calls-Answer) {r x y z : ℕ} {t₁ : List ℕ}
+    → called p ≡ 10 → a ≡ Value r → p' ≡ p → t' ≡ t₁ → u' ≡ u → first p ≡ x → second p ≡ y → third p ≡ z
+    → DoesGuard who t t₁ u x y z r → OwnTable who (state p t o u s f b q m) (state p' t' o' u' s f b q m) a
+own-10 who p p' t t' o o' u u' s f b q m a {r} n is ep et eu ex ey ez d =
+    (λ e. two n e refl
+    , λ _. (rw (ep, eu) refl, (r, is, rw (et, ex, ey, ez) d))
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e _. two n e refl)
+
+own-11 : (who : ℕ) (p p' : programs-Program) (t t' o o' u u' s : List ℕ) (f : files-Files) (b : List ℕ) (q : List pipes-Pipe)
+    (m : terminal-Terminal) (a : calls-Answer) {r x y : ℕ} {t₁ : List ℕ}
+    → called p ≡ 11 → a ≡ Value r → p' ≡ p → t' ≡ t₁ → u' ≡ u → first p ≡ x → second p ≡ y
+    → DoesUnmap who t t₁ u x y r → OwnTable who (state p t o u s f b q m) (state p' t' o' u' s f b q m) a
+own-11 who p p' t t' o o' u u' s f b q m a {r} n is ep et eu ex ey d =
+    (λ e. two n e refl
+    , λ e. two n e refl
+    , λ _. (rw (ep, eu) refl, (r, is, rw (et, ex, ey) d))
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e _. two n e refl)
+
+own-28 : (who : ℕ) (p p' : programs-Program) (t t' o o' u u' s : List ℕ) (f : files-Files) (b : List ℕ) (q : List pipes-Pipe)
+    (m : terminal-Terminal) (a : calls-Answer) {r x y z : ℕ} {t₁ : List ℕ}
+    → called p ≡ 28 → a ≡ Value r → p' ≡ p → t' ≡ t₁ → u' ≡ u → first p ≡ x → second p ≡ y → third p ≡ z
+    → DoesAdvise who t t₁ u x y z r → OwnTable who (state p t o u s f b q m) (state p' t' o' u' s f b q m) a
+own-28 who p p' t t' o o' u u' s f b q m a {r} n is ep et eu ex ey ez d =
+    (λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ _. (rw (ep, eu) refl, (r, is, rw (et, ex, ey, ez) d))
+    , λ e. two n e refl
+    , λ e _. two n e refl)
+
+own-12 : (who : ℕ) (p p' : programs-Program) (t t' o o' u u' s : List ℕ) (f : files-Files) (b : List ℕ) (q : List pipes-Pipe)
+    (m : terminal-Terminal) (a : calls-Answer) {r x : ℕ} {t₁ : List ℕ}
+    → called p ≡ 12 → a ≡ Value r → p' ≡ record p { high = r } → t' ≡ t₁ → u' ≡ u → first p ≡ x
+    → DoesStretch who t t₁ u p.low p.high x r → OwnTable who (state p t o u s f b q m) (state p' t' o' u' s f b q m) a
+own-12 who p p' t t' o o' u u' s f b q m a {r} n is ep et eu ex d =
+    (λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ _. (r, is, rw (ep, eu) refl, rw (et, ex) d)
+    , λ e _. two n e refl)
+
+own-158 : (who : ℕ) (p p' : programs-Program) (t t' o o' u u' s : List ℕ) (f : files-Files) (b : List ℕ) (q : List pipes-Pipe)
+    (m : terminal-Terminal) (a : calls-Answer)
+    → called p ≡ 158
+    → (first p ≡ 4098
+       → ((140737488355328 ≤ second p) × (a ≡ Value (error 1)) × (state p' t' o' u' s f b q m ≡ state p t o u s f b q m))
+         ⊎ ((second p < 140737488355328) × (a ≡ Value 0)
+            × (state p' t' o' u' s f b q m ≡ state (record p { frame = record p.frame { base = second p } }) t o u s f b q m)))
+    → OwnTable who (state p t o u s f b q m) (state p' t' o' u' s f b q m) a
+own-158 who p p' t t' o o' u u' s f b q m a n d =
+    (λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ _. d)
+
+-- Equal parts make equal states.
+pub alike : {p p' : programs-Program} {t t' o o' u u' s s' : List ℕ} {f f' : files-Files} {b b' : List ℕ} {q q' : List pipes-Pipe} {m m' : terminal-Terminal}
+    → p' ≡ p → t' ≡ t → o' ≡ o → u' ≡ u → s' ≡ s → f' ≡ f → b' ≡ b → q' ≡ q → m' ≡ m
+    → state p' t' o' u' s' f' b' q' m' ≡ state p t o u s f b q m
+alike e1 e2 e3 e4 e5 e6 e7 e8 e9 = rw (e1, e2, e3, e4, e5, e6, e7, e8, e9) refl
+
+
+pub calls-plain-returns-then-a-eq19-clause-table {𝓁} : calls-plain-returns-then-a-eq19-clause-table-goal {𝓁}
+calls-plain-returns-then-a-eq19-clause-table known a s f b q m is =
+    no-own _ _ _ _ (off known.args.program.old own_exact known.element-program-frame-registers-5.is known.in_13.is refl)
+
+pub calls-plain-returns-then-not-take-clause-table {𝓁} : calls-plain-returns-then-not-take-clause-table-goal {𝓁}
+calls-plain-returns-then-not-take-clause-table known a s f b q m is =
+    no-own _ _ _ _ (off known.args.program.old own_exact known.element-program-frame-registers-5.is known.in_13.is refl)
+
+pub calls-plain-returns-then-d-ne8-clause-table {𝓁} : calls-plain-returns-then-d-ne8-clause-table-goal {𝓁}
+calls-plain-returns-then-d-ne8-clause-table known a s f b q m is =
+    no-own _ _ _ _ (off known.args.program.old own_exact known.element-program-frame-registers-5.is known.in_14.is refl)
+
+pub calls-plain-returns-in-None-clause-table {𝓁} : calls-plain-returns-in-None-clause-table-goal {𝓁}
+calls-plain-returns-in-None-clause-table known a s f b q m is =
+    no-own _ _ _ _ (off known.args.program.old own_exact known.element-program-frame-registers-5.is known.in_14.is refl)
+
+pub calls-plain-returns-in_default-clause-table {𝓁} : calls-plain-returns-in_default-clause-table-goal {𝓁}
+calls-plain-returns-in_default-clause-table known a s f b q m is =
+    no-own _ _ _ _ (off known.args.program.old own_exact known.element-program-frame-registers-5.is known.in_14.is refl)
+
+pub calls-plain-returns-then-a-clause-table {𝓁} : calls-plain-returns-then-a-clause-table-goal {𝓁}
+calls-plain-returns-then-a-clause-table known a s f b q m is =
+    no-own _ _ _ _ (off known.args.program.old own_exact known.element-program-frame-registers-5.is known.in_228.is refl)
+
+pub calls-plain-returns-in-Err-clause-table {𝓁} : calls-plain-returns-in-Err-clause-table-goal {𝓁}
+calls-plain-returns-in-Err-clause-table known a s f b q m is =
+    no-own _ _ _ _ (off-known known.args.program.old own_exact known.element-program-frame-registers-5.is (grind only (known.in_35.is)))
+
+pub calls-plain-returns-in_35-clause-table {𝓁} : calls-plain-returns-in_35-clause-table-goal {𝓁}
+calls-plain-returns-in_35-clause-table known a s f b q m is =
+    no-own _ _ _ _ (off-known known.args.program.old own_exact known.element-program-frame-registers-5.is (grind only (known.in_35.is)))
+
+pub calls-plain-returns-then-b-clause-table {𝓁} : calls-plain-returns-then-b-clause-table-goal {𝓁}
+calls-plain-returns-then-b-clause-table known a s f b q m is =
+    own-158 known.args.who known.args.program.old known.args.program.new known.args.tables.old known.args.tables.new known.args.owners.old known.args.owners.new known.args.user.old known.args.user.new s f b q m a
+      (item-at known.args.program.old.frame.registers 0 0 known.element-program-frame-registers-5.is ∙ known.in_158.is) (λ _. inl (rw (item-at known.args.program.old.frame.registers 0 4 known.element-program-frame-registers-2.is) known.if-b.is, in-some is ∙ ap Value known.error-then-b.ensures.value,
+        alike known.end-program known.end-tables known.end-owners known.end-user refl refl refl refl refl))
+
+pub calls-plain-returns-in_default-2-clause-none {𝓁} : calls-plain-returns-in_default-2-clause-none-goal {𝓁}
+calls-plain-returns-in_default-2-clause-none known _ =
+    ( off-known known.args.program.old own_calls known.element-program-frame-registers-5.is (grind only (known.in_default-registers.is))
+    , known.end-program, known.end-tables, known.end-owners, known.end-user )
+
+-- Only the end of its data is another, or only where the segment `fs` begins.
+as-grown : (p : programs-Program) {b h m l r : ℕ} {a : List signals-Action} → b ≡ p.frame.base → h ≡ r → m ≡ p.mask → a ≡ p.actions → l ≡ p.blocked
+    → record p { frame = record p.frame { base = b }; high = h; mask = m; actions = a; blocked = l } ≡ record p { high = r }
+as-grown p e f g i j = rw (e, f, g, i, j) refl
+
+as-based : (p : programs-Program) {b h m l r : ℕ} {a : List signals-Action} → b ≡ r → h ≡ p.high → m ≡ p.mask → a ≡ p.actions → l ≡ p.blocked
+    → record p { frame = record p.frame { base = b }; high = h; mask = m; actions = a; blocked = l } ≡ record p { frame = record p.frame { base = r } }
+as-based p e f g i j = rw (e, f, g, i, j) refl
+
+
+pub calls-plain-returns-clause-table {𝓁} : calls-plain-returns-clause-table-goal {𝓁}
+calls-plain-returns-clause-table known a s f b q m is =
+    elim known.match-registers.branch [
+      inl w ↦
+        own-9 known.args.who known.args.program.old known.args.program.new known.args.tables.old known.args.tables.new known.args.owners.old known.args.owners.new known.args.user.old known.args.user.new s f b q m a (item-at known.args.program.old.frame.registers 0 0 known.element-program-frame-registers-5.is ∙ w.in_9.is) (in-some is ∙ ap Value w.value-is)
+          (known.end-program ∙ as-before known.args.program.old w.program-frame-base-is w.program-high-is w.program-mask-is w.program-actions-is w.program-blocked-is)
+          (known.end-tables ∙ w.tables-is) (known.end-user ∙ w.user-is) (item-at known.args.program.old.frame.registers 0 5 known.element-program-frame-registers.is) (item-at known.args.program.old.frame.registers 0 4 known.element-program-frame-registers-2.is) (item-at known.args.program.old.frame.registers 0 3 known.element-program-frame-registers-3.is) (item-at known.args.program.old.frame.registers 0 10 known.element-program-frame-registers-4.is) w.map.ensures.does
+    | inr (inl w) ↦
+        own-10 known.args.who known.args.program.old known.args.program.new known.args.tables.old known.args.tables.new known.args.owners.old known.args.owners.new known.args.user.old known.args.user.new s f b q m a (item-at known.args.program.old.frame.registers 0 0 known.element-program-frame-registers-5.is ∙ w.in_10.is) (in-some is ∙ ap Value w.value-is)
+          (known.end-program ∙ as-before known.args.program.old w.program-frame-base-is w.program-high-is w.program-mask-is w.program-actions-is w.program-blocked-is)
+          (known.end-tables ∙ w.tables-is) (known.end-user ∙ w.user-is) (item-at known.args.program.old.frame.registers 0 5 known.element-program-frame-registers.is) (item-at known.args.program.old.frame.registers 0 4 known.element-program-frame-registers-2.is) (item-at known.args.program.old.frame.registers 0 3 known.element-program-frame-registers-3.is) w.guard.ensures.does
+    | inr (inr (inl w)) ↦
+        own-11 known.args.who known.args.program.old known.args.program.new known.args.tables.old known.args.tables.new known.args.owners.old known.args.owners.new known.args.user.old known.args.user.new s f b q m a (item-at known.args.program.old.frame.registers 0 0 known.element-program-frame-registers-5.is ∙ w.in_11.is) (in-some is ∙ ap Value w.value-is)
+          (known.end-program ∙ as-before known.args.program.old w.program-frame-base-is w.program-high-is w.program-mask-is w.program-actions-is w.program-blocked-is)
+          (known.end-tables ∙ w.tables-is) (known.end-user ∙ w.user-is) (item-at known.args.program.old.frame.registers 0 5 known.element-program-frame-registers.is) (item-at known.args.program.old.frame.registers 0 4 known.element-program-frame-registers-2.is) w.unmap.ensures.does
+    | inr (inr (inr (inl w))) ↦
+        own-12 known.args.who known.args.program.old known.args.program.new known.args.tables.old known.args.tables.new known.args.owners.old known.args.owners.new known.args.user.old known.args.user.new s f b q m a (item-at known.args.program.old.frame.registers 0 0 known.element-program-frame-registers-5.is ∙ w.in_12.is) (in-some is ∙ ap Value w.value-is)
+          (known.end-program ∙ as-grown known.args.program.old w.program-frame-base-is w.program-high-is w.program-mask-is w.program-actions-is w.program-blocked-is)
+          (known.end-tables ∙ w.tables-is) (known.end-user ∙ w.user-is) (item-at known.args.program.old.frame.registers 0 5 known.element-program-frame-registers.is) w.stretch-high.ensures.does
+    | inr (inr (inr (inr (inl w)))) ↦
+        no-own _ _ _ _ (off known.args.program.old own_exact known.element-program-frame-registers-5.is w.in_13.is refl)
+    | inr (inr (inr (inr (inr (inl w))))) ↦
+        no-own _ _ _ _ (off known.args.program.old own_exact known.element-program-frame-registers-5.is w.in_14.is refl)
+    | inr (inr (inr (inr (inr (inr (inl w)))))) ↦
+        own-28 known.args.who known.args.program.old known.args.program.new known.args.tables.old known.args.tables.new known.args.owners.old known.args.owners.new known.args.user.old known.args.user.new s f b q m a (item-at known.args.program.old.frame.registers 0 0 known.element-program-frame-registers-5.is ∙ w.in_28.is) (in-some is ∙ ap Value w.value-is)
+          (known.end-program ∙ as-before known.args.program.old w.program-frame-base-is w.program-high-is w.program-mask-is w.program-actions-is w.program-blocked-is)
+          (known.end-tables ∙ w.tables-is) (known.end-user ∙ w.user-is) (item-at known.args.program.old.frame.registers 0 5 known.element-program-frame-registers.is) (item-at known.args.program.old.frame.registers 0 4 known.element-program-frame-registers-2.is) (item-at known.args.program.old.frame.registers 0 3 known.element-program-frame-registers-3.is) w.advise.ensures.does
+    | inr (inr (inr (inr (inr (inr (inr (inl w))))))) ↦
+        no-own _ _ _ _ (off-known known.args.program.old own_exact known.element-program-frame-registers-5.is (grind only (w.in_24.is)))
+    | inr (inr (inr (inr (inr (inr (inr (inr (inl w)))))))) ↦
+        no-own _ _ _ _ (off-known known.args.program.old own_exact known.element-program-frame-registers-5.is (grind only (w.in_39.is)))
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inl w))))))))) ↦
+        no-own _ _ _ _ (off known.args.program.old own_exact known.element-program-frame-registers-5.is w.in_63.is refl)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl w)))))))))) ↦
+        no-own _ _ _ _ (off known.args.program.old own_exact known.element-program-frame-registers-5.is w.in_95.is refl)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl w))))))))))) ↦
+        no-own _ _ _ _ (off known.args.program.old own_exact known.element-program-frame-registers-5.is w.in_96.is refl)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl w)))))))))))) ↦
+        no-own _ _ _ _ (off known.args.program.old own_exact known.element-program-frame-registers-5.is w.in_201.is refl)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl w))))))))))))) ↦
+        no-own _ _ _ _ (off known.args.program.old own_exact known.element-program-frame-registers-5.is w.in_228.is refl)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl w)))))))))))))) ↦
+        no-own _ _ _ _ (off known.args.program.old own_exact known.element-program-frame-registers-5.is w.in_229.is refl)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl w))))))))))))))) ↦
+        no-own _ _ _ _ (off known.args.program.old own_exact known.element-program-frame-registers-5.is w.in_98.is refl)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl w)))))))))))))))) ↦
+        no-own _ _ _ _ (off known.args.program.old own_exact known.element-program-frame-registers-5.is w.in_100.is refl)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl w))))))))))))))))) ↦
+        no-own _ _ _ _ (off-known known.args.program.old own_exact known.element-program-frame-registers-5.is (grind only (w.in_97.is)))
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl w)))))))))))))))))) ↦
+        no-own _ _ _ _ (off known.args.program.old own_exact known.element-program-frame-registers-5.is w.in_99.is refl)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl w))))))))))))))))))) ↦
+        no-own _ _ _ _ (off-known known.args.program.old own_exact known.element-program-frame-registers-5.is (grind only (w.in_102.is)))
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl w)))))))))))))))))))) ↦
+        own-158 known.args.who known.args.program.old known.args.program.new known.args.tables.old known.args.tables.new known.args.owners.old known.args.owners.new known.args.user.old known.args.user.new s f b q m a (item-at known.args.program.old.frame.registers 0 0 known.element-program-frame-registers-5.is ∙ w.in_158.is) (λ set_. elim w.if-a-eq4098.branch [
+            inl y ↦ inr (rw (item-at known.args.program.old.frame.registers 0 4 known.element-program-frame-registers-2.is) y.if-b.is, in-some is ∙ ap Value (w.value-is ∙ y.value-is),
+              alike (known.end-program ∙ as-based known.args.program.old (w.program-frame-base-is ∙ y.program-frame-base-is ∙ sym (item-at known.args.program.old.frame.registers 0 4 known.element-program-frame-registers-2.is)) w.program-high-is w.program-mask-is w.program-actions-is w.program-blocked-is)
+                (known.end-tables ∙ w.tables-is ∙ y.tables-is) (known.end-owners ∙ w.owners-is ∙ y.owners-is) (known.end-user ∙ w.user-is ∙ y.user-is) refl refl refl refl refl)
+          | inr n ↦ absurd (n.if-a-eq4098.is (sym (item-at known.args.program.old.frame.registers 0 5 known.element-program-frame-registers.is) ∙ set_)) ])
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr w)))))))))))))))))))) ↦
+        no-own _ _ _ _ (off known.args.program.old own_exact known.element-program-frame-registers-5.is w.in_318.is refl) ]
+
+-- ## Descriptors
+
+abbrev descriptor_exact : List ℕ
+descriptor_exact = [ 0, 17, 1, 18, 3, 8, 32, 33, 292, 19, 20, 217, 22, 293 ]
+
+
+no-descriptor : (pages who : ℕ) (archive : List ℕ) (before after : State) (a : calls-Answer)
+    → has (called before.program) descriptor_exact ≡ false → DescriptorTable pages who archive before after a
+no-descriptor pages who archive before after a h =
+    (λ e. out descriptor_exact h e refl
+    , λ e. out descriptor_exact h e refl
+    , λ e. out descriptor_exact h e refl
+    , λ e. out descriptor_exact h e refl
+    , λ e. out descriptor_exact h e refl
+    , λ e. out descriptor_exact h e refl
+    , λ e. out descriptor_exact h e refl
+    , λ e. out descriptor_exact h e refl
+    , λ e. out descriptor_exact h e refl
+    , λ e. out descriptor_exact h e refl
+    , λ e. out descriptor_exact h e refl
+    , λ e. out descriptor_exact h e refl
+    , λ e. out descriptor_exact h e refl
+    , λ e. out descriptor_exact h e refl)
+
+on-0 : (pages who : ℕ) (archive : List ℕ) (before after : State) (a : calls-Answer) → called before.program ≡ 0
+    → Reads pages who archive before after (low (first before.program)) (second before.program) (third before.program) None a
+    → DescriptorTable pages who archive before after a
+on-0 pages who archive before after a n d =
+    (λ _. d
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl)
+
+on-17 : (pages who : ℕ) (archive : List ℕ) (before after : State) (a : calls-Answer) → called before.program ≡ 17
+    → Reads pages who archive before after (low (first before.program)) (second before.program) (third before.program) (Some (fourth before.program)) a
+    → DescriptorTable pages who archive before after a
+on-17 pages who archive before after a n d =
+    (λ e. two n e refl
+    , λ _. d
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl)
+
+on-1 : (pages who : ℕ) (archive : List ℕ) (before after : State) (a : calls-Answer) → called before.program ≡ 1
+    → Writes pages who archive before after (low (first before.program)) (second before.program) (third before.program) None a
+    → DescriptorTable pages who archive before after a
+on-1 pages who archive before after a n d =
+    (λ e. two n e refl
+    , λ e. two n e refl
+    , λ _. d
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl)
+
+on-18 : (pages who : ℕ) (archive : List ℕ) (before after : State) (a : calls-Answer) → called before.program ≡ 18
+    → Writes pages who archive before after (low (first before.program)) (second before.program) (third before.program) (Some (fourth before.program)) a
+    → DescriptorTable pages who archive before after a
+on-18 pages who archive before after a n d =
+    (λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ _. d
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl)
+
+on-3 : (pages who : ℕ) (archive : List ℕ) (before after : State) (a : calls-Answer) → called before.program ≡ 3
+    → ByFiles before after a (λ r. DoesClose who before.files after.files (low (first before.program)) r)
+    → DescriptorTable pages who archive before after a
+on-3 pages who archive before after a n d =
+    (λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ _. d
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl)
+
+on-8 : (pages who : ℕ) (archive : List ℕ) (before after : State) (a : calls-Answer) → called before.program ≡ 8
+    → ByFiles before after a (λ r. DoesSeek who before.files after.files (low (first before.program)) (second before.program) (third before.program) r)
+    → DescriptorTable pages who archive before after a
+on-8 pages who archive before after a n d =
+    (λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ _. d
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl)
+
+on-32 : (pages who : ℕ) (archive : List ℕ) (before after : State) (a : calls-Answer) → called before.program ≡ 32
+    → ByFiles before after a (λ r. DoesDouble who before.files after.files (low (first before.program)) 0 false r)
+    → DescriptorTable pages who archive before after a
+on-32 pages who archive before after a n d =
+    (λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ _. d
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl)
+
+on-33 : (pages who : ℕ) (archive : List ℕ) (before after : State) (a : calls-Answer) → called before.program ≡ 33
+    → ByFiles before after a (λ r. DoesDoubleTo who before.files after.files (low (first before.program)) (low (second before.program)) false r)
+    → DescriptorTable pages who archive before after a
+on-33 pages who archive before after a n d =
+    (λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ _. d
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl)
+
+on-292 : (pages who : ℕ) (archive : List ℕ) (before after : State) (a : calls-Answer) → called before.program ≡ 292
+    → (((low (first before.program) ≡ low (second before.program)) × (a ≡ Value (error 22)) × (after ≡ before))
+      ⊎ ((low (first before.program) ≢ low (second before.program))
+         × ByFiles before after a (λ r. DoesDoubleTo who before.files after.files (low (first before.program)) (low (second before.program)) (eqb (third before.program / 524288 % 2) 1) r)))
+    → DescriptorTable pages who archive before after a
+on-292 pages who archive before after a n d =
+    (λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ _. d
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl)
+
+on-217 : (pages who : ℕ) (archive : List ℕ) (before after : State) (a : calls-Answer) → called before.program ≡ 217
+    → ((after ≡ record before { tables = after.tables; owners = after.owners; user = after.user; files = after.files })
+      × ((r : ℕ) × (a ≡ Value r)
+         × DoesList pages who before.tables before.user after.tables after.owners after.user before.files after.files (low (first before.program))
+             (second before.program) (third before.program) r))
+    → DescriptorTable pages who archive before after a
+on-217 pages who archive before after a n d =
+    (λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ _. d
+    , λ e. two n e refl
+    , λ e. two n e refl)
+
+on-22 : (pages who : ℕ) (archive : List ℕ) (before after : State) (a : calls-Answer) → called before.program ≡ 22
+    → Pipes pages who before after (first before.program) false a
+    → DescriptorTable pages who archive before after a
+on-22 pages who archive before after a n d =
+    (λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ _. d
+    , λ e. two n e refl)
+
+on-293 : (pages who : ℕ) (archive : List ℕ) (before after : State) (a : calls-Answer) → called before.program ≡ 293
+    → Pipes pages who before after (first before.program) (eqb (second before.program / 524288 % 2) 1) a
+    → DescriptorTable pages who archive before after a
+on-293 pages who archive before after a n d =
+    (λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ _. d)
+
+on-19 : (pages who : ℕ) (archive : List ℕ) (before after : State) (a : calls-Answer) → called before.program ≡ 19
+    → ByPart who before after (second before.program) (third before.program)
+        (λ middle base size. Reads pages who archive middle after (low (first before.program)) base size None a) a
+    → DescriptorTable pages who archive before after a
+on-19 pages who archive before after a n d =
+    (λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ _. d
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl)
+
+on-20 : (pages who : ℕ) (archive : List ℕ) (before after : State) (a : calls-Answer) → called before.program ≡ 20
+    → ByPart who before after (second before.program) (third before.program)
+        (λ middle base size. Writes pages who archive middle after (low (first before.program)) base size None a) a
+    → DescriptorTable pages who archive before after a
+on-20 pages who archive before after a n d =
+    (λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ _. d
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl)
+
+reads : (pages who : ℕ) (archive : List ℕ) (p p' : programs-Program) (t t' o o' u u' s s' : List ℕ) (f f' : files-Files) (b b' : List ℕ)
+    (q q' : List pipes-Pipe) (m m' : terminal-Terminal) (a : calls-Answer) (at_ : Option ℕ) {t₁ o₁ u₁ : List ℕ} {d x y : ℕ} {c : calls-Answer}
+    → a ≡ c → p' ≡ p → t' ≡ t₁ → o' ≡ o₁ → u' ≡ u₁ → s' ≡ s → b' ≡ b → low (first p) ≡ d → second p ≡ x → third p ≡ y
+    → DoesRead pages who t u t₁ o₁ u₁ archive s f f' b q q' m m' d x y at_ c
+    → Reads pages who archive (state p t o u s f b q m) (state p' t' o' u' s' f' b' q' m') (low (first p)) (second p) (third p) at_ a
+reads pages who archive p p' t t' o o' u u' s s' f f' b b' q q' m m' a at_ e ep et eo eu es eb ed ex ey d =
+    (rw (ep, es, eb) refl, rw (e, et, eo, eu, ed, ex, ey) d)
+
+writes : (pages who : ℕ) (archive : List ℕ) (p p' : programs-Program) (t t' o o' u u' s s' : List ℕ) (f f' : files-Files) (b b' : List ℕ)
+    (q q' : List pipes-Pipe) (m m' : terminal-Terminal) (a : calls-Answer) (at_ : Option ℕ) {t₁ o₁ u₁ s₁ b₁ : List ℕ} {d x y : ℕ} {c : calls-Answer}
+    → a ≡ c → p' ≡ p → t' ≡ t₁ → o' ≡ o₁ → u' ≡ u₁ → s' ≡ s₁ → b' ≡ b₁ → m' ≡ m → low (first p) ≡ d → second p ≡ x → third p ≡ y
+    → Same who t u t₁ u₁ → DoesWrite pages who t u o₁ archive s s₁ f f' b b₁ q q' d x y at_ c
+    → Writes pages who archive (state p t o u s f b q m) (state p' t' o' u' s' f' b' q' m') (low (first p)) (second p) (third p) at_ a
+writes pages who archive p p' t t' o o' u u' s s' f f' b b' q q' m m' a at_ e ep et eo eu es eb em ed ex ey same d =
+    (rw (ep, em) refl, rw (et, eu) same, rw (e, eo, es, eb, ed, ex, ey) d)
+
+
+pub calls-on_descriptors-returns-in_0-clause-table {𝓁} : calls-on_descriptors-returns-in_0-clause-table-goal {𝓁}
+calls-on_descriptors-returns-in_0-clause-table known a is =
+    on-0 known.args.pages known.args.who known.args.archive.now
+      (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old known.args.bytes.old known.args.pipes.old known.args.terminal.old)
+      (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new known.args.bytes.new known.args.pipes.new known.args.terminal.new) a (item-at known.args.program.old.frame.registers 0 0 known.element-program-frame-registers-5.is ∙ known.in_0.is)
+      (reads known.args.pages known.args.who known.args.archive.now known.args.program.old known.args.program.new known.args.tables.old known.args.tables.new known.args.owners.old known.args.owners.new known.args.user.old known.args.user.new known.args.store.old known.args.store.new known.args.files.old known.args.files.new known.args.bytes.old known.args.bytes.new known.args.pipes.old known.args.pipes.new known.args.terminal.old known.args.terminal.new a None (in-some is) known.end-program known.end-tables known.end-owners known.end-user known.end-store known.end-bytes (ap low (item-at known.args.program.old.frame.registers 0 5 known.element-program-frame-registers.is) ∙ sym known.a.is) (item-at known.args.program.old.frame.registers 0 4 known.element-program-frame-registers-2.is) (item-at known.args.program.old.frame.registers 0 3 known.element-program-frame-registers-3.is)
+        known.read.ensures.does)
+
+pub calls-on_descriptors-returns-in_17-clause-table {𝓁} : calls-on_descriptors-returns-in_17-clause-table-goal {𝓁}
+calls-on_descriptors-returns-in_17-clause-table known a is =
+    on-17 known.args.pages known.args.who known.args.archive.now
+      (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old known.args.bytes.old known.args.pipes.old known.args.terminal.old)
+      (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new known.args.bytes.new known.args.pipes.new known.args.terminal.new) a (item-at known.args.program.old.frame.registers 0 0 known.element-program-frame-registers-5.is ∙ known.in_17.is)
+      (reads known.args.pages known.args.who known.args.archive.now known.args.program.old known.args.program.new known.args.tables.old known.args.tables.new known.args.owners.old known.args.owners.new known.args.user.old known.args.user.new known.args.store.old known.args.store.new known.args.files.old known.args.files.new known.args.bytes.old known.args.bytes.new known.args.pipes.old known.args.pipes.new known.args.terminal.old known.args.terminal.new a (Some (fourth known.args.program.old)) (in-some is) known.end-program known.end-tables known.end-owners known.end-user known.end-store known.end-bytes (ap low (item-at known.args.program.old.frame.registers 0 5 known.element-program-frame-registers.is) ∙ sym known.a.is) (item-at known.args.program.old.frame.registers 0 4 known.element-program-frame-registers-2.is) (item-at known.args.program.old.frame.registers 0 3 known.element-program-frame-registers-3.is)
+        (rw (item-at known.args.program.old.frame.registers 0 10 known.element-program-frame-registers-4.is) known.read-in_17.ensures.does))
+
+pub calls-on_descriptors-returns-in_1-clause-table {𝓁} : calls-on_descriptors-returns-in_1-clause-table-goal {𝓁}
+calls-on_descriptors-returns-in_1-clause-table known a is =
+    on-1 known.args.pages known.args.who known.args.archive.now
+      (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old known.args.bytes.old known.args.pipes.old known.args.terminal.old)
+      (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new known.args.bytes.new known.args.pipes.new known.args.terminal.new) a (item-at known.args.program.old.frame.registers 0 0 known.element-program-frame-registers-5.is ∙ known.in_1.is)
+      (writes known.args.pages known.args.who known.args.archive.now known.args.program.old known.args.program.new known.args.tables.old known.args.tables.new known.args.owners.old known.args.owners.new known.args.user.old known.args.user.new known.args.store.old known.args.store.new known.args.files.old known.args.files.new known.args.bytes.old known.args.bytes.new known.args.pipes.old known.args.pipes.new known.args.terminal.old known.args.terminal.new a None (in-some is) known.end-program known.end-tables known.end-owners known.end-user known.end-store known.end-bytes known.end-terminal (ap low (item-at known.args.program.old.frame.registers 0 5 known.element-program-frame-registers.is) ∙ sym known.a.is) (item-at known.args.program.old.frame.registers 0 4 known.element-program-frame-registers-2.is) (item-at known.args.program.old.frame.registers 0 3 known.element-program-frame-registers-3.is)
+        known.write.ensures.same known.write.ensures.does)
+
+pub calls-on_descriptors-returns-in_18-clause-table {𝓁} : calls-on_descriptors-returns-in_18-clause-table-goal {𝓁}
+calls-on_descriptors-returns-in_18-clause-table known a is =
+    on-18 known.args.pages known.args.who known.args.archive.now
+      (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old known.args.bytes.old known.args.pipes.old known.args.terminal.old)
+      (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new known.args.bytes.new known.args.pipes.new known.args.terminal.new) a (item-at known.args.program.old.frame.registers 0 0 known.element-program-frame-registers-5.is ∙ known.in_18.is)
+      (writes known.args.pages known.args.who known.args.archive.now known.args.program.old known.args.program.new known.args.tables.old known.args.tables.new known.args.owners.old known.args.owners.new known.args.user.old known.args.user.new known.args.store.old known.args.store.new known.args.files.old known.args.files.new known.args.bytes.old known.args.bytes.new known.args.pipes.old known.args.pipes.new known.args.terminal.old known.args.terminal.new a (Some (fourth known.args.program.old)) (in-some is) known.end-program known.end-tables known.end-owners known.end-user known.end-store known.end-bytes known.end-terminal (ap low (item-at known.args.program.old.frame.registers 0 5 known.element-program-frame-registers.is) ∙ sym known.a.is) (item-at known.args.program.old.frame.registers 0 4 known.element-program-frame-registers-2.is) (item-at known.args.program.old.frame.registers 0 3 known.element-program-frame-registers-3.is)
+        known.write-in_18.ensures.same (rw (item-at known.args.program.old.frame.registers 0 10 known.element-program-frame-registers-4.is) known.write-in_18.ensures.does))
+
+pub calls-on_descriptors-returns-in_0-clause-mine {𝓁} : calls-on_descriptors-returns-in_0-clause-mine-goal {𝓁}
+calls-on_descriptors-returns-in_0-clause-mine known a is =
+    ap (λ n. has n descriptor_calls) (item-at known.args.program.old.frame.registers 0 0 known.element-program-frame-registers-5.is ∙ known.in_0.is)
+
+pub calls-on_descriptors-returns-in_17-clause-mine {𝓁} : calls-on_descriptors-returns-in_17-clause-mine-goal {𝓁}
+calls-on_descriptors-returns-in_17-clause-mine known a is =
+    ap (λ n. has n descriptor_calls) (item-at known.args.program.old.frame.registers 0 0 known.element-program-frame-registers-5.is ∙ known.in_17.is)
+
+pub calls-on_descriptors-returns-in_1-clause-mine {𝓁} : calls-on_descriptors-returns-in_1-clause-mine-goal {𝓁}
+calls-on_descriptors-returns-in_1-clause-mine known a is =
+    ap (λ n. has n descriptor_calls) (item-at known.args.program.old.frame.registers 0 0 known.element-program-frame-registers-5.is ∙ known.in_1.is)
+
+pub calls-on_descriptors-returns-in_18-clause-mine {𝓁} : calls-on_descriptors-returns-in_18-clause-mine-goal {𝓁}
+calls-on_descriptors-returns-in_18-clause-mine known a is =
+    ap (λ n. has n descriptor_calls) (item-at known.args.program.old.frame.registers 0 0 known.element-program-frame-registers-5.is ∙ known.in_18.is)
+
+pub calls-on_descriptors-returns-in-Err-clause-table {𝓁} : calls-on_descriptors-returns-in-Err-clause-table-goal {𝓁}
+calls-on_descriptors-returns-in-Err-clause-table known a is =
+    let failed : (Does : State → ℕ → ℕ → Type 0) → ByPart known.args.who (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old known.args.bytes.old known.args.pipes.old known.args.terminal.old)
+          (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new known.args.bytes.new known.args.pipes.new known.args.terminal.new) (second known.args.program.old) (third known.args.program.old) Does a
+      = λ Does.
+        inl ( rw (known.end-program, known.end-store, known.end-files, known.end-bytes, known.end-pipes, known.end-terminal) refl
+            , rw (known.end-tables, known.end-user) known.portion.ensures.same
+            , elim (known.portion.ensures.which known.in-Err.field-0 known.in-Err.is) [
+                inl w ↦ inl (in-some is ∙ ap Value (known.error.ensures.value ∙ ap error w))
+              | inr w ↦ inr (in-some is ∙ ap Value (known.error.ensures.value ∙ ap error w.0), rw (item-at known.args.program.old.frame.registers 0 3 known.element-program-frame-registers-3.is) w.1) ] ) in
+    elim known.in_19.is [
+      inl e ↦ on-19 known.args.pages known.args.who known.args.archive.now (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old known.args.bytes.old known.args.pipes.old known.args.terminal.old)
+        (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new known.args.bytes.new known.args.pipes.new known.args.terminal.new) a (item-at known.args.program.old.frame.registers 0 0 known.element-program-frame-registers-5.is ∙ e) (failed _)
+    | inr e ↦ on-20 known.args.pages known.args.who known.args.archive.now (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old known.args.bytes.old known.args.pipes.old known.args.terminal.old)
+        (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new known.args.bytes.new known.args.pipes.new known.args.terminal.new) a (item-at known.args.program.old.frame.registers 0 0 known.element-program-frame-registers-5.is ∙ e) (failed _) ]
+
+pub calls-on_descriptors-returns-in_19-clause-table {𝓁} : calls-on_descriptors-returns-in_19-clause-table-goal {𝓁}
+calls-on_descriptors-returns-in_19-clause-table known a is =
+    elim known.in_19.is [
+      inl e ↦ elim known.if-number-eq19.branch [
+        inr y ↦ absurd (y.if-number-eq19.is e)
+      | inl y ↦ on-19 known.args.pages known.args.who known.args.archive.now (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old known.args.bytes.old known.args.pipes.old known.args.terminal.old)
+          (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new known.args.bytes.new known.args.pipes.new known.args.terminal.new) a (item-at known.args.program.old.frame.registers 0 0 known.element-program-frame-registers-5.is ∙ e)
+          (inr ( (state known.args.program.old known.borrow-portion-in_19.new known.borrow-portion-in_19-2.new known.borrow-portion.new known.args.store.old known.args.files.old known.args.bytes.old known.args.pipes.old known.args.terminal.old), known.in-Ok.field-0.0, known.in-Ok.field-0.1, refl, known.portion.ensures.same
+               , rw ((item-at known.args.program.old.frame.registers 0 4 known.element-program-frame-registers-2.is), (item-at known.args.program.old.frame.registers 0 3 known.element-program-frame-registers-3.is)) (known.portion.ensures.first known.in-Ok.field-0.0 known.in-Ok.field-0.1 known.in-Ok.is)
+               , ( rw (known.end-program, known.end-store ∙ y.store-is, known.end-bytes ∙ y.bytes-is) refl
+                 , rw (in-some is ∙ y.value-is, known.end-tables ∙ y.tables-is, known.end-owners ∙ y.owners-is, known.end-user ∙ y.user-is, (ap low (item-at known.args.program.old.frame.registers 0 5 known.element-program-frame-registers.is) ∙ sym known.a.is))
+                     y.read-then-number-eq19.ensures.does ) )) ]
+    | inr e ↦ elim known.if-number-eq19.branch [
+        inl y ↦ absurd (two e y.if-number-eq19.is refl)
+      | inr y ↦ on-20 known.args.pages known.args.who known.args.archive.now (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old known.args.bytes.old known.args.pipes.old known.args.terminal.old)
+          (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new known.args.bytes.new known.args.pipes.new known.args.terminal.new) a (item-at known.args.program.old.frame.registers 0 0 known.element-program-frame-registers-5.is ∙ e)
+          (inr ( (state known.args.program.old known.borrow-portion-in_19.new known.borrow-portion-in_19-2.new known.borrow-portion.new known.args.store.old known.args.files.old known.args.bytes.old known.args.pipes.old known.args.terminal.old), known.in-Ok.field-0.0, known.in-Ok.field-0.1, refl, known.portion.ensures.same
+               , rw ((item-at known.args.program.old.frame.registers 0 4 known.element-program-frame-registers-2.is), (item-at known.args.program.old.frame.registers 0 3 known.element-program-frame-registers-3.is)) (known.portion.ensures.first known.in-Ok.field-0.0 known.in-Ok.field-0.1 known.in-Ok.is)
+               , ( rw (known.end-program, y.end-terminal) refl
+                 , rw (known.end-tables ∙ y.tables-is, known.end-user ∙ y.user-is) y.write-else-number-eq19.ensures.same
+                 , rw (in-some is ∙ y.value-is, known.end-owners ∙ y.owners-is, known.end-store ∙ y.store-is, known.end-bytes ∙ y.bytes-is, (ap low (item-at known.args.program.old.frame.registers 0 5 known.element-program-frame-registers.is) ∙ sym known.a.is))
+                     y.write-else-number-eq19.ensures.does ) )) ] ]
+
+pub calls-on_descriptors-returns-in-Err-2-clause-table {𝓁} : calls-on_descriptors-returns-in-Err-2-clause-table-goal {𝓁}
+calls-on_descriptors-returns-in-Err-2-clause-table known a is =
+    no-descriptor _ _ _ _ _ _ (off-known known.args.program.old descriptor_exact known.element-program-frame-registers-5.is (grind only (known.in_7.is)))
+
+pub calls-on_descriptors-returns-then-n-eq0-clause-table {𝓁} : calls-on_descriptors-returns-then-n-eq0-clause-table-goal {𝓁}
+calls-on_descriptors-returns-then-n-eq0-clause-table known a is =
+    no-descriptor _ _ _ _ _ _ (off-known known.args.program.old descriptor_exact known.element-program-frame-registers-5.is (grind only (known.in_7.is)))
+
+as-waited : (p : programs-Program) {d : ℕ} → d ≡ p.deadline → record p { deadline = d } ≡ p
+as-waited p e = rw e refl
+
+-- The two numbers that pipe gives, each in four bytes.
+two-numbers : (a b : ℕ) → set (set (replicate 8 0) 0 a) 4 b ≡ [ a, 0, 0, 0, b, 0, 0, 0 ]
+unfolding replicate set
+two-numbers a b = refl
+
+not-one : (n : ℕ) → ¬ (n ≡ 1) → eqb n 1 ≡ false
+not-one n h = grind only (h)
+
+-- The two descriptors of a new pipe are in use, and the first comes before the second.
+pipe-ends : (who : ℕ) (f g : files-Files) (bytes : List ℕ) (q q' : List pipes-Pipe) (closing : Bool) (from_ to : ℕ) (r : Result (ℕ × ℕ) ℕ)
+    → DoesPipe who f g bytes q q' closing r → r ≡ Ok (from_, to)
+    → (from_ < to) × ((o : ℕ) × Leading g who from_ o) × ((o : ℕ) × Leading g who to o)
+pipe-ends who f g bytes q q' closing from_ to r (inl bad) e = absurd (cc only (bad.1, e))
+pipe-ends who f g bytes q q' closing from_ to r (inr good) e =
+    let pair : (good.0 ≡ from_) × (good.1 ≡ to) = (cc only (good.3, e), cc only (good.3, e)) in
+    ( omega (good.4, pair.0, pair.1)
+    , subst (λ n. (o : ℕ) × Leading g who n o) pair.0 (good.10.0, good.10.1)
+    , subst (λ n. (o : ℕ) × Leading g who n o) pair.1 (good.11.0, good.11.1) )
+
+-- A descriptor in use does close.
+closes : (who : ℕ) (f g : files-Files) (d r : ℕ) → (o : ℕ) × Leading f who d o → DoesClose who f g d r → DoesClose who f g d 0
+closes who f g d r leads (inl no_) = absurd (no_.1 leads.0 leads.1)
+closes who f g d r leads (inr did) = inr (refl, did.1, did.2, did.3, did.4)
+
+-- Another descriptor is still in use after one closed.
+still-leads : (who : ℕ) (f g : files-Files) (d c r : ℕ) → d < c → (o : ℕ) × Leading f who d o → (o : ℕ) × Leading f who c o
+    → DoesClose who f g d r → (o : ℕ) × Leading g who c o
+still-leads who f g d c r less leads other (inl no_) = absurd (no_.1 leads.0 leads.1)
+still-leads who f g d c r less leads other (inr did) =
+    let same : slot g (who * 32 + c) ≡ slot f (who * 32 + c)
+      = ap (λ l. get_or l (who * 32 + c) no_slot) did.3 ∙ get_or-set-ne f.slots (who * 32 + d) (who * 32 + c) _ no_slot (λ e. absurd (omega (e, less))) in
+    (other.0, (other.1.0, ap (λ s. s.used) same ∙ other.1.1, ap (λ s. s.to) same ∙ other.1.2))
+
+-- Only the table of files changed.
+by-files : (p p' : programs-Program) (t t' o o' u u' s s' : List ℕ) (f f' : files-Files) (b b' : List ℕ) (q q' : List pipes-Pipe)
+    (m m' : terminal-Terminal) (a : calls-Answer) (Does : ℕ → Type 0) (r : ℕ)
+    → a ≡ Value r → p' ≡ p → t' ≡ t → o' ≡ o → u' ≡ u → s' ≡ s → b' ≡ b → q' ≡ q → m' ≡ m → Does r
+    → ByFiles (state p t o u s f b q m) (state p' t' o' u' s' f' b' q' m') a Does
+by-files p p' t t' o o' u u' s s' f f' b b' q q' m m' a Does r is e1 e2 e3 e4 e5 e6 e7 e8 d =
+    (rw (e1, e2, e3, e4, e5, e6, e7, e8) refl, (r, is, d))
+
+
+pub calls-on_descriptors-returns-clause-table {𝓁} : calls-on_descriptors-returns-clause-table-goal {𝓁}
+calls-on_descriptors-returns-clause-table known a is =
+    elim known.match-number.branch [
+      inl w ↦
+        on-3 known.args.pages known.args.who known.args.archive.now
+      (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old known.args.bytes.old known.args.pipes.old known.args.terminal.old)
+      (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new known.args.bytes.new known.args.pipes.new known.args.terminal.new) a (item-at known.args.program.old.frame.registers 0 0 known.element-program-frame-registers-5.is ∙ w.in_3.is)
+        (by-files known.args.program.old known.args.program.new known.args.tables.old known.args.tables.new known.args.owners.old known.args.owners.new known.args.user.old known.args.user.new known.args.store.old known.args.store.new known.args.files.old known.args.files.new known.args.bytes.old known.args.bytes.new known.args.pipes.old known.args.pipes.new known.args.terminal.old known.args.terminal.new a _ _ (in-some is ∙ ap Value w.value-is)
+          (known.end-program ∙ as-waited known.args.program.old w.program-deadline-is) (known.end-tables ∙ w.tables-is) (known.end-owners ∙ w.owners-is)
+          (known.end-user ∙ w.user-is) (known.end-store ∙ w.store-is) known.end-bytes w.end-pipes w.end-terminal
+          (rw ((ap low (item-at known.args.program.old.frame.registers 0 5 known.element-program-frame-registers.is) ∙ sym known.a.is)) w.close.ensures.does))
+    | inr (inl w) ↦
+        on-8 known.args.pages known.args.who known.args.archive.now
+      (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old known.args.bytes.old known.args.pipes.old known.args.terminal.old)
+      (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new known.args.bytes.new known.args.pipes.new known.args.terminal.new) a (item-at known.args.program.old.frame.registers 0 0 known.element-program-frame-registers-5.is ∙ w.in_8.is)
+        (by-files known.args.program.old known.args.program.new known.args.tables.old known.args.tables.new known.args.owners.old known.args.owners.new known.args.user.old known.args.user.new known.args.store.old known.args.store.new known.args.files.old known.args.files.new known.args.bytes.old known.args.bytes.new known.args.pipes.old known.args.pipes.new known.args.terminal.old known.args.terminal.new a _ _ (in-some is ∙ ap Value w.value-is)
+          (known.end-program ∙ as-waited known.args.program.old w.program-deadline-is) (known.end-tables ∙ w.tables-is) (known.end-owners ∙ w.owners-is)
+          (known.end-user ∙ w.user-is) (known.end-store ∙ w.store-is) known.end-bytes w.end-pipes w.end-terminal
+          (rw ((ap low (item-at known.args.program.old.frame.registers 0 5 known.element-program-frame-registers.is) ∙ sym known.a.is), (item-at known.args.program.old.frame.registers 0 4 known.element-program-frame-registers-2.is), (item-at known.args.program.old.frame.registers 0 3 known.element-program-frame-registers-3.is)) w.seek.ensures.does))
+    | inr (inr (inl w)) ↦
+        no-descriptor _ _ _ _ _ _ (off known.args.program.old descriptor_exact known.element-program-frame-registers-5.is w.in_16.is refl)
+    | inr (inr (inr (inl w))) ↦
+        let made : files-Files = w.borrow-pipe-in_22.new in
+        let val : known.match-number.value ≡ w.match-pipe.value = w.value-is in
+        let pipes_ : (closing : Bool) → w.after-if-number-eq293.closing ≡ closing
+              → Pipes known.args.pages known.args.who (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old known.args.bytes.old known.args.pipes.old known.args.terminal.old)
+                  (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new known.args.bytes.new known.args.pipes.new known.args.terminal.new) (first known.args.program.old) closing a
+          = λ closing closing_.
+            ( rw (known.end-program ∙ as-waited known.args.program.old w.program-deadline-is, known.end-store ∙ w.store-is, known.end-bytes, w.end-terminal) refl
+            , ( known.match-number.value, in-some is
+              , ( made, w.pipe.result, subst (λ c. DoesPipe known.args.who known.args.files.old made known.args.bytes.old known.args.pipes.old known.args.pipes.new c w.pipe.result) closing_ w.pipe.ensures.does
+                , elim w.match-pipe.branch [
+                    inl y ↦
+                      inl ( y.in-Err-pipe.field-0, y.in-Err-pipe.is, val ∙ y.value-is ∙ y.error-in-Err.ensures.value, y.end-files
+                          , rw (known.end-tables ∙ w.tables-is ∙ y.tables-is, known.end-user ∙ w.user-is ∙ y.user-is)
+                              (same-refl known.args.tables.old known.args.user.old known.args.who) )
+                  | inr y ↦
+                      let from_ : ℕ = y.in-Ok-pipe.field-0.0 in
+                      let to : ℕ = y.in-Ok-pipe.field-0.1 in
+                      inr ( from_, to, y.in-Ok-pipe.is
+                          , rw (known.end-tables ∙ w.tables-is ∙ y.tables-is, known.end-owners ∙ w.owners-is ∙ y.owners-is, known.end-user ∙ w.user-is ∙ y.user-is
+                               , val ∙ y.value-is, (item-at known.args.program.old.frame.registers 0 5 known.element-program-frame-registers.is))
+                              (subst (λ l. DoesGive known.args.pages known.args.who known.args.tables.old known.args.user.old y.borrow-give.new
+                                   y.borrow-give-in-Ok.new y.borrow-give-in-Ok-2.new known.element-program-frame-registers.value l y.give-e.result)
+                                (two-numbers from_ to) y.give-e.ensures.does)
+                          , elim y.if-e-ne0.branch [
+                              inr z ↦ inl (val ∙ y.value-is ∙ z.if-e-ne0.is, z.end-files)
+                            | inl z ↦
+                                let ends : _ = pipe-ends known.args.who known.args.files.old made known.args.bytes.old known.args.pipes.old known.args.pipes.new w.after-if-number-eq293.closing from_ to w.pipe.result
+                                      w.pipe.ensures.does y.in-Ok-pipe.is in
+                                inr ( elim y.give-e.ensures.does [
+                                        inl bad ↦ val ∙ y.value-is ∙ bad.2
+                                      | inr good ↦ absurd (z.if-e-ne0.is good.3) ]
+                                    , ( z.borrow-close-then-e-ne0.new
+                                      , closes known.args.who made z.borrow-close-then-e-ne0.new from_ _ ends.1 z.close-then-e-ne0.ensures.does
+                                      , closes known.args.who z.borrow-close-then-e-ne0.new known.args.files.new to _
+                                          (still-leads known.args.who made z.borrow-close-then-e-ne0.new from_ to _ ends.0 ends.1 ends.2 z.close-then-e-ne0.ensures.does)
+                                          z.close-then-e-ne0-2.ensures.does ) ) ] ) ] ) ) ) in
+        elim w.in_22.is [
+          inl e ↦
+            on-22 known.args.pages known.args.who known.args.archive.now
+      (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old known.args.bytes.old known.args.pipes.old known.args.terminal.old)
+      (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new known.args.bytes.new known.args.pipes.new known.args.terminal.new) a (item-at known.args.program.old.frame.registers 0 0 known.element-program-frame-registers-5.is ∙ e)
+              (pipes_ false (elim w.after-if-number-eq293.branch [
+                 inl y ↦ absurd (two e y.if-number-eq293.is refl) | inr y ↦ y.closing-is ]))
+        | inr e ↦
+            on-293 known.args.pages known.args.who known.args.archive.now
+      (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old known.args.bytes.old known.args.pipes.old known.args.terminal.old)
+      (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new known.args.bytes.new known.args.pipes.new known.args.terminal.new) a (item-at known.args.program.old.frame.registers 0 0 known.element-program-frame-registers-5.is ∙ e)
+              (pipes_ (eqb (second known.args.program.old / 524288 % 2) 1) (elim w.after-if-number-eq293.branch [
+                 inl y ↦ y.closing-is ∙ sym (ap (λ x. eqb (x / 524288 % 2) 1) (item-at known.args.program.old.frame.registers 0 4 known.element-program-frame-registers-2.is) ∙ ap (λ x. eqb x 1) y.if-b-eq1.is)
+               | inr y ↦ y.closing-is ∙ sym (ap (λ x. eqb (x / 524288 % 2) 1) (item-at known.args.program.old.frame.registers 0 4 known.element-program-frame-registers-2.is) ∙ elim y.not-then-number-eq293.branch [
+                   inl z ↦ absurd (z.if-number-eq293.is e) | inr z ↦ not-one _ z.if-b-eq1.is ]) ])) ]
+    | inr (inr (inr (inr (inl w)))) ↦
+        on-32 known.args.pages known.args.who known.args.archive.now
+      (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old known.args.bytes.old known.args.pipes.old known.args.terminal.old)
+      (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new known.args.bytes.new known.args.pipes.new known.args.terminal.new) a (item-at known.args.program.old.frame.registers 0 0 known.element-program-frame-registers-5.is ∙ w.in_32.is)
+        (by-files known.args.program.old known.args.program.new known.args.tables.old known.args.tables.new known.args.owners.old known.args.owners.new known.args.user.old known.args.user.new known.args.store.old known.args.store.new known.args.files.old known.args.files.new known.args.bytes.old known.args.bytes.new known.args.pipes.old known.args.pipes.new known.args.terminal.old known.args.terminal.new a _ _ (in-some is ∙ ap Value w.value-is)
+          (known.end-program ∙ as-waited known.args.program.old w.program-deadline-is) (known.end-tables ∙ w.tables-is) (known.end-owners ∙ w.owners-is)
+          (known.end-user ∙ w.user-is) (known.end-store ∙ w.store-is) known.end-bytes w.end-pipes w.end-terminal
+          (rw ((ap low (item-at known.args.program.old.frame.registers 0 5 known.element-program-frame-registers.is) ∙ sym known.a.is)) w.double.ensures.does))
+    | inr (inr (inr (inr (inr (inl w))))) ↦
+        on-33 known.args.pages known.args.who known.args.archive.now
+      (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old known.args.bytes.old known.args.pipes.old known.args.terminal.old)
+      (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new known.args.bytes.new known.args.pipes.new known.args.terminal.new) a (item-at known.args.program.old.frame.registers 0 0 known.element-program-frame-registers-5.is ∙ w.in_33.is)
+        (by-files known.args.program.old known.args.program.new known.args.tables.old known.args.tables.new known.args.owners.old known.args.owners.new known.args.user.old known.args.user.new known.args.store.old known.args.store.new known.args.files.old known.args.files.new known.args.bytes.old known.args.bytes.new known.args.pipes.old known.args.pipes.new known.args.terminal.old known.args.terminal.new a _ _ (in-some is ∙ ap Value w.value-is)
+          (known.end-program ∙ as-waited known.args.program.old w.program-deadline-is) (known.end-tables ∙ w.tables-is) (known.end-owners ∙ w.owners-is)
+          (known.end-user ∙ w.user-is) (known.end-store ∙ w.store-is) known.end-bytes w.end-pipes w.end-terminal
+          (rw ((ap low (item-at known.args.program.old.frame.registers 0 5 known.element-program-frame-registers.is) ∙ sym known.a.is), (item-at known.args.program.old.frame.registers 0 4 known.element-program-frame-registers-2.is)) w.double_to.ensures.does))
+    | inr (inr (inr (inr (inr (inr (inl w)))))) ↦
+        on-292 known.args.pages known.args.who known.args.archive.now
+      (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old known.args.bytes.old known.args.pipes.old known.args.terminal.old)
+      (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new known.args.bytes.new known.args.pipes.new known.args.terminal.new) a (item-at known.args.program.old.frame.registers 0 0 known.element-program-frame-registers-5.is ∙ w.in_292.is)
+        (elim w.if-a-b.branch [
+          inl y ↦ inl ((ap low (item-at known.args.program.old.frame.registers 0 5 known.element-program-frame-registers.is) ∙ sym known.a.is) ∙ y.if-a-b.is ∙ sym (ap low (item-at known.args.program.old.frame.registers 0 4 known.element-program-frame-registers-2.is)), in-some is ∙ ap Value (w.value-is ∙ y.value-is ∙ y.error-then-a-b.ensures.value),
+            alike (known.end-program ∙ as-waited known.args.program.old w.program-deadline-is) (known.end-tables ∙ w.tables-is) (known.end-owners ∙ w.owners-is)
+          (known.end-user ∙ w.user-is) (known.end-store ∙ w.store-is) y.end-files known.end-bytes w.end-pipes w.end-terminal)
+        | inr y ↦ inr (λ same. y.if-a-b.is (sym (ap low (item-at known.args.program.old.frame.registers 0 5 known.element-program-frame-registers.is) ∙ sym known.a.is) ∙ same ∙ ap low (item-at known.args.program.old.frame.registers 0 4 known.element-program-frame-registers-2.is)),
+            by-files known.args.program.old known.args.program.new known.args.tables.old known.args.tables.new known.args.owners.old known.args.owners.new known.args.user.old known.args.user.new known.args.store.old known.args.store.new known.args.files.old known.args.files.new known.args.bytes.old known.args.bytes.new known.args.pipes.old known.args.pipes.new known.args.terminal.old known.args.terminal.new a _ _ (in-some is ∙ ap Value (w.value-is ∙ y.value-is))
+              (known.end-program ∙ as-waited known.args.program.old w.program-deadline-is) (known.end-tables ∙ w.tables-is) (known.end-owners ∙ w.owners-is)
+          (known.end-user ∙ w.user-is) (known.end-store ∙ w.store-is) known.end-bytes w.end-pipes w.end-terminal
+              (rw ((ap low (item-at known.args.program.old.frame.registers 0 5 known.element-program-frame-registers.is) ∙ sym known.a.is), (item-at known.args.program.old.frame.registers 0 4 known.element-program-frame-registers-2.is), (item-at known.args.program.old.frame.registers 0 3 known.element-program-frame-registers-3.is)) y.double_to-else-a-b.ensures.does)) ])
+    | inr (inr (inr (inr (inr (inr (inr (inl w))))))) ↦
+        no-descriptor _ _ _ _ _ _ (off known.args.program.old descriptor_exact known.element-program-frame-registers-5.is w.in_72.is refl)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inl w)))))))) ↦
+        no-descriptor _ _ _ _ _ _ (off known.args.program.old descriptor_exact known.element-program-frame-registers-5.is w.in_77.is refl)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inl w))))))))) ↦
+        on-217 known.args.pages known.args.who known.args.archive.now
+      (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old known.args.bytes.old known.args.pipes.old known.args.terminal.old)
+      (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new known.args.bytes.new known.args.pipes.new known.args.terminal.new) a (item-at known.args.program.old.frame.registers 0 0 known.element-program-frame-registers-5.is ∙ w.in_217.is)
+        ( rw (known.end-program ∙ as-waited known.args.program.old w.program-deadline-is, known.end-store ∙ w.store-is, known.end-bytes, w.end-pipes, w.end-terminal) refl
+        , ( _, in-some is ∙ ap Value w.value-is
+          , rw (known.end-tables ∙ w.tables-is, known.end-owners ∙ w.owners-is, known.end-user ∙ w.user-is, (ap low (item-at known.args.program.old.frame.registers 0 5 known.element-program-frame-registers.is) ∙ sym known.a.is), (item-at known.args.program.old.frame.registers 0 4 known.element-program-frame-registers-2.is), (item-at known.args.program.old.frame.registers 0 3 known.element-program-frame-registers-3.is)) w.list.ensures.does ) )
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr w))))))))) ↦
+        no-descriptor _ _ _ _ _ _ (off-known known.args.program.old descriptor_exact known.element-program-frame-registers-5.is (grind only (w.in_7.is))) ]
+
+-- ## Names
+
+abbrev name_exact : List ℕ
+name_exact = [ 83, 258, 84, 87, 263, 2, 85, 257, 82, 264, 316 ]
+
+no-name : (who : ℕ) (archive : List ℕ) (disk : Option (List ℕ × Geometry)) (before after : State) (a : calls-Answer) → has (called before.program) name_exact ≡ false → NameTable who archive disk before after a
+no-name who archive disk before after a h =
+    (λ e. out name_exact h e refl
+    , λ e. out name_exact h e refl
+    , λ e. out name_exact h e refl
+    , λ e. out name_exact h e refl
+    , λ e. out name_exact h e refl
+    , λ e. out name_exact h e refl
+    , λ e. out name_exact h e refl
+    , λ e. out name_exact h e refl
+    , λ e. out name_exact h e refl
+    , λ e. out name_exact h e refl
+    , λ e. out name_exact h e refl)
+
+name-83 : (who : ℕ) (archive : List ℕ) (disk : Option (List ℕ × Geometry)) (before after : State) (a : calls-Answer) → called before.program ≡ 83
+    → ByName who before after a own_folder (first before.program) (λ name r. DoesMakeFolder before.files after.files name r) → NameTable who archive disk before after a
+name-83 who archive disk before after a n d =
+    (λ _. d
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl)
+
+name-258 : (who : ℕ) (archive : List ℕ) (disk : Option (List ℕ × Geometry)) (before after : State) (a : calls-Answer) → called before.program ≡ 258
+    → ByName who before after a (low (first before.program)) (second before.program) (λ name r. DoesMakeFolder before.files after.files name r) → NameTable who archive disk before after a
+name-258 who archive disk before after a n d =
+    (λ e. two n e refl
+    , λ _. d
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl)
+
+name-84 : (who : ℕ) (archive : List ℕ) (disk : Option (List ℕ × Geometry)) (before after : State) (a : calls-Answer) → called before.program ≡ 84
+    → ByName who before after a own_folder (first before.program) (λ name r. DoesRemove before.files after.files name true r) → NameTable who archive disk before after a
+name-84 who archive disk before after a n d =
+    (λ e. two n e refl
+    , λ e. two n e refl
+    , λ _. d
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl)
+
+name-87 : (who : ℕ) (archive : List ℕ) (disk : Option (List ℕ × Geometry)) (before after : State) (a : calls-Answer) → called before.program ≡ 87
+    → ByName who before after a own_folder (first before.program) (λ name r. DoesRemove before.files after.files name false r) → NameTable who archive disk before after a
+name-87 who archive disk before after a n d =
+    (λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ _. d
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl)
+
+name-263 : (who : ℕ) (archive : List ℕ) (disk : Option (List ℕ × Geometry)) (before after : State) (a : calls-Answer) → called before.program ≡ 263
+    → ByName who before after a (low (first before.program)) (second before.program) (λ name r. DoesRemove before.files after.files name (eqb (third before.program / 512 % 2) 1) r) → NameTable who archive disk before after a
+name-263 who archive disk before after a n d =
+    (λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ _. d
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl)
+
+name-2 : (who : ℕ) (archive : List ℕ) (disk : Option (List ℕ × Geometry)) (before after : State) (a : calls-Answer) → called before.program ≡ 2
+    → Opens who archive disk before after a own_folder (first before.program) (second before.program) → NameTable who archive disk before after a
+name-2 who archive disk before after a n d =
+    (λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ _. d
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl)
+
+name-85 : (who : ℕ) (archive : List ℕ) (disk : Option (List ℕ × Geometry)) (before after : State) (a : calls-Answer) → called before.program ≡ 85
+    → Opens who archive disk before after a own_folder (first before.program) 577 → NameTable who archive disk before after a
+name-85 who archive disk before after a n d =
+    (λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ _. d
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl)
+
+name-257 : (who : ℕ) (archive : List ℕ) (disk : Option (List ℕ × Geometry)) (before after : State) (a : calls-Answer) → called before.program ≡ 257
+    → Opens who archive disk before after a (low (first before.program)) (second before.program) (third before.program) → NameTable who archive disk before after a
+name-257 who archive disk before after a n d =
+    (λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ _. d
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl)
+
+name-82 : (who : ℕ) (archive : List ℕ) (disk : Option (List ℕ × Geometry)) (before after : State) (a : calls-Answer) → called before.program ≡ 82
+    → Renames who before after a own_folder (first before.program) own_folder (second before.program) false → NameTable who archive disk before after a
+name-82 who archive disk before after a n d =
+    (λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ _. d
+    , λ e. two n e refl
+    , λ e. two n e refl)
+
+name-264 : (who : ℕ) (archive : List ℕ) (disk : Option (List ℕ × Geometry)) (before after : State) (a : calls-Answer) → called before.program ≡ 264
+    → Renames who before after a (low (first before.program)) (second before.program) (low (third before.program)) (fourth before.program) false → NameTable who archive disk before after a
+name-264 who archive disk before after a n d =
+    (λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ _. d
+    , λ e. two n e refl)
+
+name-316 : (who : ℕ) (archive : List ℕ) (disk : Option (List ℕ × Geometry)) (before after : State) (a : calls-Answer) → called before.program ≡ 316
+    → (((2 ≤ low (fifth before.program)) × (a ≡ Value (error 22)) × (after ≡ before))
+       ⊎ ((low (fifth before.program) < 2)
+          × Renames who before after a (low (first before.program)) (second before.program) (low (third before.program)) (fourth before.program)
+              (eqb (low (fifth before.program)) 1))) → NameTable who archive disk before after a
+name-316 who archive disk before after a n d =
+    (λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ e. two n e refl
+    , λ _. d)
+
+-- What a path means doesn't change while the program's memory stays the same.
+meant-before : {who : ℕ} {t u t' u' : List ℕ} {f : files-Files} {folder : names-Name} {d address : ℕ} {name : names-Name} → Same who t u t' u'
+    → Meant who t' u' f folder d address name → Meant who t u f folder d address name
+meant-before {who} {t} {u} {t'} {u'} {address = address} s m =
+    (m.0, m.1, text-before who t u t' u' address m.0 s m.2, m.3, m.4, m.5)
+
+no-some : {A : Type 0} (o : Option A) → elim o [ Some _ ↦ true | None ↦ false ] ≡ false → o ≡ None
+no-some None _ = refl
+no-some (Some x) e = absurd (grind_qf only (e))
+
+odd-one : (n : ℕ) → eqb (low n) 1 ≡ true → n % 2 ≡ 1
+odd-one n e = let one : n % 4294967296 ≡ 1 = grind (e) in omega (one)
+
+has-or : (n : ℕ) (l : List ℕ) → (has n l ≡ false) ⊎ (has n l ≡ true)
+has-or n l = either (has n l)
+  where
+    either : (b : Bool) → (b ≡ false) ⊎ (b ≡ true)
+    either false = inl refl
+    either true = inr refl
+
+-- renameat2 has only got here with a flag that it knows.
+few-flags : (p : programs-Program) {v : ℕ} → called p ≡ v → called p ≡ 316 → (v ≢ 316) ⊎ (low (fifth p) < 2) → low (fifth p) < 2
+few-flags p e c (inl ne) = absurd (ne (sym e ∙ c))
+few-flags p e c (inr few) = few
+
+-- A name that means nothing: the call fails, and the files are as before.
+all-fail : (who : ℕ) (archive : List ℕ) (disk : Option (List ℕ × Geometry)) (p p' : programs-Program) (t t' o o' u u' s s' : List ℕ) (f f' : files-Files) (b : List ℕ)
+    (q : List pipes-Pipe) (m : terminal-Terminal) (a : calls-Answer) (e r : ℕ)
+    → a ≡ Value r → p' ≡ p → s' ≡ s → f' ≡ f → 0 < e → e < 4096 → r ≡ error e → Same who t u t' u' → (called p ≡ 316 → low (fifth p) < 2)
+    → NameTable who archive disk (state p t o u s f b q m) (state p' t' o' u' s' f' b q m) a
+all-fail who archive disk p p' t t' o o' u u' s s' f f' b q m a e r is ep es ef e> e< re same few =
+    let one : (after ≡ record before { tables = t'; owners = o'; user = u'; files = f' }) = rw (ep, es) refl in
+    let two_ : OnlyFiles who before after = (rw ep refl, same) in
+    let bad : Fails before after r = (ef, es, (e, e>, e<, re)) in
+    let non : r ≢ 0 = λ z. absurd (omega (z, re, e>, e<)) in
+    let by : (d address : ℕ) (Does : names-Name → ℕ → Type 0) → ByName who before after a d address Does
+      = λ d address Does. (one, same, (r, is, inl (non, ef))) in
+    (λ _. by _ _ _, λ _. by _ _ _, λ _. by _ _ _, λ _. by _ _ _, λ _. by _ _ _
+    , λ _. (two_, (r, is, inl bad)), λ _. (two_, (r, is, inl bad)), λ _. (two_, (r, is, inl bad))
+    , λ _. (two_, (r, is, inl bad)), λ _. (two_, (r, is, inl bad))
+    , λ c. inr (few c, (two_, (r, is, inl bad))))
+  where
+    before : State
+    before = state p t o u s f b q m
+    after : State
+    after = state p' t' o' u' s' f' b q m
+
+by-open : (who : ℕ) (archive : List ℕ) (disk : Option (List ℕ × Geometry)) (p p' : programs-Program) (t t' o o' u u' s s' : List ℕ) (f f' : files-Files) (b : List ℕ)
+    (q : List pipes-Pipe) (m : terminal-Terminal) (a : calls-Answer) (d address flags : ℕ) (name : names-Name) (terminal : Bool) (r : ℕ)
+    → a ≡ Value r → p' ≡ p → Same who t u t' u' → m.present ≡ terminal → Meant who t u f p.folder d address name
+    → DoesOpen who archive s f s' f' name flags terminal disk r
+    → Opens who archive disk (state p t o u s f b q m) (state p' t' o' u' s' f' b q m) a d address flags
+by-open who archive disk p p' t t' o o' u u' s s' f f' b q m a d address flags name terminal r is ep same on_ meant does =
+    ((rw ep refl, same), (r, is, inr (name, meant, subst (λ x. DoesOpen who archive s f s' f' name flags x disk r) (sym on_) does)))
+
+by-name : (who : ℕ) (p p' : programs-Program) (t t' o o' u u' s s' : List ℕ) (f f' : files-Files) (b : List ℕ) (q : List pipes-Pipe)
+    (m : terminal-Terminal) (a : calls-Answer) (d address : ℕ) (Does : names-Name → ℕ → Type 0) (name : names-Name) (r : ℕ)
+    → a ≡ Value r → p' ≡ p → s' ≡ s → Same who t u t' u' → Meant who t u f p.folder d address name → Does name r
+    → ByName who (state p t o u s f b q m) (state p' t' o' u' s' f' b q m) a d address Does
+by-name who p p' t t' o o' u u' s s' f f' b q m a d address Does name r is ep es same meant does =
+    (rw (ep, es) refl, same, (r, is, inr (name, meant, does)))
+
+as-housed : (p : programs-Program) {n : names-Name} → n ≡ p.folder → record p { folder = n } ≡ p
+as-housed p e = rw e refl
+
+
+pub calls-on_names-returns-in_5-clause-none {𝓁} : calls-on_names-returns-in_5-clause-none-goal {𝓁}
+calls-on_names-returns-in_5-clause-none known is =
+    absurd (known.simple.ensures.some is)
+
+pub calls-on_names-returns-in_5-clause-table {𝓁} : calls-on_names-returns-in_5-clause-table-goal {𝓁}
+calls-on_names-returns-in_5-clause-table known a b q m is on_ =
+    no-name known.args.who known.args.archive.now (volume_of known.args.volume.old) (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old b q m) (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new b q m) a (off-known known.args.program.old name_exact known.element-program-frame-registers.is (grind only (known.in_5.is)))
+
+pub calls-on_names-returns-then-n-eq0-clause-mine {𝓁} : calls-on_names-returns-then-n-eq0-clause-mine-goal {𝓁}
+calls-on_names-returns-then-n-eq0-clause-mine known a is =
+    (ap (λ n. has n name_calls) (item-at known.args.program.old.frame.registers 0 0 known.element-program-frame-registers.is) ∙ grind only (known.in_89.is))
+
+pub calls-on_names-returns-in_default-clause-none {𝓁} : calls-on_names-returns-in_default-clause-none-goal {𝓁}
+calls-on_names-returns-in_default-clause-none known _ =
+    ( off-known known.args.program.old name_calls known.element-program-frame-registers.is (grind only (known.in_default.is))
+    , known.end-program, known.end-tables, known.end-owners, known.end-user, known.end-store, known.end-files, known.end-volume )
+
+pub calls-on_names-returns-then-from-ne4294967196-clause-table {𝓁} : calls-on_names-returns-then-from-ne4294967196-clause-table-goal {𝓁}
+calls-on_names-returns-then-from-ne4294967196-clause-table known a b q m is on_ =
+    no-name known.args.who known.args.archive.now (volume_of known.args.volume.old) (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old b q m) (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new b q m) a (off known.args.program.old name_exact known.element-program-frame-registers.is known.if-number-eq262.is refl)
+
+pub calls-on_names-returns-then-address-eq0-clause-table {𝓁} : calls-on_names-returns-then-address-eq0-clause-table-goal {𝓁}
+calls-on_names-returns-then-address-eq0-clause-table known a b q m is on_ =
+    no-name known.args.who known.args.archive.now (volume_of known.args.volume.old) (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old b q m) (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new b q m) a (off known.args.program.old name_exact known.element-program-frame-registers.is known.if-number-eq280.is refl)
+
+pub calls-on_names-returns-then-e-ne0-clause-table {𝓁} : calls-on_names-returns-then-e-ne0-clause-table-goal {𝓁}
+calls-on_names-returns-then-e-ne0-clause-table known a b q m is on_ =
+    no-name known.args.who known.args.archive.now (volume_of known.args.volume.old) (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old b q m) (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new b q m) a (off known.args.program.old name_exact known.element-program-frame-registers.is known.in_76.is refl)
+
+pub low-low : (n : ℕ) → low (low n) ≡ low n
+low-low n = grind
+
+
+pub calls-on_names-returns-in-Err-clause-table {𝓁} : calls-on_names-returns-in-Err-clause-table-goal {𝓁}
+calls-on_names-returns-in-Err-clause-table known a b q m is on_ = 
+    elim (has-or known.element-program-frame-registers.value name_exact) [
+      inl off_ ↦ no-name known.args.who known.args.archive.now (volume_of known.args.volume.old) (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old b q m)
+        (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new b q m) a (off-known known.args.program.old name_exact known.element-program-frame-registers.is off_)
+    | inr on ↦
+        let ne : known.element-program-frame-registers.value ≢ 262 = λ e. never on (ap (λ n. has n name_exact) e) in
+        let untouched : (known.not-then-number-eq262.tables ≡ known.args.tables.old) × (known.not-then-number-eq262.user ≡ known.args.user.old)
+          = elim known.not-then-number-eq262.branch [
+              inl w ↦ (w.tables-is, w.user-is)
+            | inr (inl w) ↦ (w.tables-is, w.user-is)
+            | inr (inr (inl w)) ↦ absurd (ne w.if-number-eq262.is)
+            | inr (inr (inr w)) ↦ absurd (ne w.if-number-eq262.is) ] in
+        let small_ : _ = known.name_at.ensures.failed known.in-Err.field-0 known.in-Err.is in
+        all-fail known.args.who known.args.archive.now (volume_of known.args.volume.old) known.args.program.old known.args.program.new known.args.tables.old known.args.tables.new known.args.owners.old known.args.owners.new known.args.user.old known.args.user.new known.args.store.old known.args.store.new known.args.files.old known.args.files.new b q m a
+          known.in-Err.field-0 _ (in-some is) known.end-program known.end-store known.end-files small_.0 small_.1 known.error-in-Err.ensures.value
+          (rw (known.end-tables, known.end-user, sym untouched.0, sym untouched.1) known.name_at.ensures.same)
+          (λ c. few-flags known.args.program.old (item-at known.args.program.old.frame.registers 0 0 known.element-program-frame-registers.is) c
+            (elim known.not-then-number-eq316.branch [
+              inl w ↦ inl w.if-number-eq316.is
+            | inr w ↦ elim known.match-number.branch [
+                inr z ↦ absurd (grind only (z.in_2.is, c, item-at known.args.program.old.frame.registers 0 0 known.element-program-frame-registers.is))
+              | inl z ↦ elim known.if-at.branch [
+                  inr y ↦ absurd (never z.at-is y.if-at.is)
+                | inl y ↦ inr (subst (λ x. low x < 2) (y.value-field-4-is ∙ sym (item-at known.args.program.old.frame.registers 0 8 y.element-r-5.is)) (omega (w.if-d.is))) ] ] ])) ]
+
+pub calls-on_names-returns-then-d-clause-table {𝓁} : calls-on_names-returns-then-d-clause-table-goal {𝓁}
+calls-on_names-returns-then-d-clause-table known a b q m is on_ = 
+    let e : known.element-program-frame-registers.value ≡ 316 = known.if-number-eq316.is in
+    let untouched : (known.not-then-number-eq262.tables ≡ known.args.tables.old) × (known.not-then-number-eq262.user ≡ known.args.user.old)
+          × (known.not-then-number-eq262.owners ≡ known.args.owners.old)
+      = elim known.not-then-number-eq262.branch [
+          inl w ↦ (w.tables-is, w.user-is, w.owners-is)
+        | inr (inl w) ↦ (w.tables-is, w.user-is, w.owners-is)
+        | inr (inr (inl w)) ↦ absurd (two e w.if-number-eq262.is refl)
+        | inr (inr (inr w)) ↦ absurd (two e w.if-number-eq262.is refl) ] in
+    let many : 2 ≤ low (fifth known.args.program.old)
+      = elim known.match-number.branch [
+          inr z ↦ absurd (grind only (z.in_2.is, e))
+        | inl z ↦ elim known.if-at.branch [
+            inr y ↦ absurd (never z.at-is y.if-at.is)
+          | inl y ↦ subst (λ x. 2 ≤ low x) (y.value-field-4-is ∙ sym (item-at known.args.program.old.frame.registers 0 8 y.element-r-5.is)) known.if-d.is ] ] in
+    name-316 known.args.who known.args.archive.now (volume_of known.args.volume.old) (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old b q m)
+      (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new b q m) a (item-at known.args.program.old.frame.registers 0 0 known.element-program-frame-registers.is ∙ e)
+      (inl (many, in-some is ∙ ap Value known.error-then-d.ensures.value
+        , alike known.end-program (known.end-tables ∙ untouched.0) (known.end-owners ∙ untouched.2) (known.end-user ∙ untouched.1) known.end-store
+            known.end-files refl refl refl))
+
+pub calls-on_names-returns-then-b-clause-table {𝓁} : calls-on_names-returns-then-b-clause-table-goal {𝓁}
+calls-on_names-returns-then-b-clause-table known a b q m is on_ =
+    no-name known.args.who known.args.archive.now (volume_of known.args.volume.old) (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old b q m) (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new b q m) a (off-known known.args.program.old name_exact known.element-program-frame-registers.is (grind only (known.in_76.is)))
+
+pub calls-on_names-returns-then-not-same-clause-table {𝓁} : calls-on_names-returns-then-not-same-clause-table-goal {𝓁}
+calls-on_names-returns-then-not-same-clause-table known a b q m is on_ =
+    no-name known.args.who known.args.archive.now (volume_of known.args.volume.old) (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old b q m) (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new b q m) a (off-known known.args.program.old name_exact known.element-program-frame-registers.is (grind only (known.in_89.is)))
+
+pub calls-on_names-returns-then-n-eq0-clause-table {𝓁} : calls-on_names-returns-then-n-eq0-clause-table-goal {𝓁}
+calls-on_names-returns-then-n-eq0-clause-table known a b q m is on_ =
+    no-name known.args.who known.args.archive.now (volume_of known.args.volume.old) (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old b q m) (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new b q m) a (off-known known.args.program.old name_exact known.element-program-frame-registers.is (grind only (known.in_89.is)))
+
+pub calls-on_names-returns-clause-table {𝓁} : calls-on_names-returns-clause-table-goal {𝓁}
+calls-on_names-returns-clause-table known a b q m is on_ =
+    let at_list : List ℕ = [ 257, 258, 262, 263, 264, 267, 268, 269, 280, 316, 439 ] in
+    let places : ((known.match-number.at ≡ false) × (has known.element-program-frame-registers.value at_list ≡ false)
+          × (known.if-at.value-field-0 ≡ own_folder) × (known.if-at.value-field-1 ≡ first known.args.program.old)
+          × (known.if-at.value-field-2 ≡ second known.args.program.old))
+        ⊎ ((known.match-number.at ≡ true) × (has known.element-program-frame-registers.value at_list ≡ true)
+          × (known.if-at.value-field-0 ≡ first known.args.program.old) × (known.if-at.value-field-1 ≡ second known.args.program.old) × (known.if-at.value-field-2 ≡ third known.args.program.old)
+          × (known.if-at.value-field-3 ≡ fourth known.args.program.old) × (known.if-at.value-field-4 ≡ fifth known.args.program.old))
+      = elim known.match-number.branch [
+          inl w ↦ elim known.if-at.branch [
+              inl y ↦ inr (w.at-is, grind only (w.in_257.is), y.value-field-0-is ∙ sym (item-at known.args.program.old.frame.registers 0 5 y.element-r.is),
+                y.value-field-1-is ∙ sym (item-at known.args.program.old.frame.registers 0 4 y.element-r-2.is), y.value-field-2-is ∙ sym (item-at known.args.program.old.frame.registers 0 3 y.element-r-3.is),
+                y.value-field-3-is ∙ sym (item-at known.args.program.old.frame.registers 0 10 y.element-r-4.is), y.value-field-4-is ∙ sym (item-at known.args.program.old.frame.registers 0 8 y.element-r-5.is))
+            | inr y ↦ absurd (never w.at-is y.if-at.is) ]
+        | inr w ↦ elim known.if-at.branch [
+              inl y ↦ absurd (never y.if-at.is w.at-is)
+            | inr y ↦ inl (w.at-is, grind only (w.in_2.is), y.value-field-0-is, y.value-field-1-is ∙ sym (item-at known.args.program.old.frame.registers 0 5 y.element-r.is),
+                y.value-field-2-is ∙ sym (item-at known.args.program.old.frame.registers 0 4 y.element-r-2.is)) ] ] in
+    let untouched : (known.element-program-frame-registers.value ≢ 262) → (known.not-then-number-eq262.tables ≡ known.args.tables.old) × (known.not-then-number-eq262.user ≡ known.args.user.old)
+      = λ ne. elim known.not-then-number-eq262.branch [
+          inl w ↦ (w.tables-is, w.user-is)
+        | inr (inl w) ↦ (w.tables-is, w.user-is)
+        | inr (inr (inl w)) ↦ absurd (ne w.if-number-eq262.is)
+        | inr (inr (inr w)) ↦ absurd (ne w.if-number-eq262.is) ] in
+    let same : (known.element-program-frame-registers.value ≢ 262) → Same known.args.who known.args.tables.old known.args.user.old known.borrow-name_at.new known.borrow-name_at-3.new
+      = λ ne. rw (sym (untouched ne).0, sym (untouched ne).1) known.name_at.ensures.same in
+    let ended : (known.element-program-frame-registers.value ≢ 262) → known.match-number-2.tables ≡ known.borrow-name_at.new → known.match-number-2.user ≡ known.borrow-name_at-3.new
+        → Same known.args.who known.args.tables.old known.args.user.old known.args.tables.new known.args.user.new
+      = λ ne e f. rw (known.end-tables ∙ e, known.end-user ∙ f) (same ne) in
+    let meant : (known.element-program-frame-registers.value ≢ 262) → Meant known.args.who known.args.tables.old known.args.user.old known.args.files.old known.args.program.old.folder (low (low known.if-at.value-field-0)) known.if-at.value-field-1 known.in-Ok.field-0
+      = λ ne. rw (sym (untouched ne).0, sym (untouched ne).1) (known.name_at.ensures.meant known.in-Ok.field-0 known.in-Ok.is) in
+    let meant_own : (known.element-program-frame-registers.value ≢ 262) → has known.element-program-frame-registers.value at_list ≡ false → Meant known.args.who known.args.tables.old known.args.user.old known.args.files.old known.args.program.old.folder own_folder (first known.args.program.old) known.in-Ok.field-0
+      = λ ne no_. elim places [
+          inl y ↦ subst (λ d. Meant known.args.who known.args.tables.old known.args.user.old known.args.files.old known.args.program.old.folder d (first known.args.program.old) known.in-Ok.field-0) (ap (λ d. low (low d)) y.2)
+            (subst (λ x. Meant known.args.who known.args.tables.old known.args.user.old known.args.files.old known.args.program.old.folder (low (low known.if-at.value-field-0)) x known.in-Ok.field-0) y.3 (meant ne))
+        | inr y ↦ absurd (never y.1 no_) ] in
+    let meant_at : (known.element-program-frame-registers.value ≢ 262) → has known.element-program-frame-registers.value at_list ≡ true
+        → Meant known.args.who known.args.tables.old known.args.user.old known.args.files.old known.args.program.old.folder (low (first known.args.program.old)) (second known.args.program.old) known.in-Ok.field-0
+      = λ ne yes_. elim places [
+          inl y ↦ absurd (never yes_ y.1)
+        | inr y ↦ subst (λ d. Meant known.args.who known.args.tables.old known.args.user.old known.args.files.old known.args.program.old.folder d (second known.args.program.old) known.in-Ok.field-0) (ap (λ d. low (low d)) y.2 ∙ low-low (first known.args.program.old))
+            (subst (λ x. Meant known.args.who known.args.tables.old known.args.user.old known.args.files.old known.args.program.old.folder (low (low known.if-at.value-field-0)) x known.in-Ok.field-0) y.3 (meant ne)) ] in
+    let flagged : has known.element-program-frame-registers.value at_list ≡ true → third known.args.program.old ≡ known.if-at.value-field-2
+      = λ yes_. elim places [ inl y ↦ absurd (never yes_ y.1) | inr y ↦ sym y.4 ] in
+    let flagged_own : has known.element-program-frame-registers.value at_list ≡ false → second known.args.program.old ≡ known.if-at.value-field-2
+      = λ no_. elim places [ inl y ↦ sym y.4 | inr y ↦ absurd (never y.1 no_) ] in
+    elim known.match-number-2.branch [
+      inl w ↦
+        elim w.in_2-number.is [ inl e ↦
+          name-2 known.args.who known.args.archive.now (volume_of known.args.volume.old) (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old b q m)
+            (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new b q m) a (item-at known.args.program.old.frame.registers 0 0 known.element-program-frame-registers.is ∙ e)
+            (by-open known.args.who known.args.archive.now (volume_of known.args.volume.old) known.args.program.old known.args.program.new known.args.tables.old known.args.tables.new known.args.owners.old known.args.owners.new known.args.user.old known.args.user.new known.args.store.old known.args.store.new known.args.files.old known.args.files.new b q m a own_folder (first known.args.program.old) (second known.args.program.old) known.in-Ok.field-0 known.args.on_terminal _
+              (in-some is ∙ ap Value w.value-is) (known.end-program ∙ as-housed known.args.program.old w.program-folder-is) (ended (apart-from (e) refl) w.tables-is w.user-is) on_
+              (meant_own (apart-from (e) refl) (ap (λ n. has n at_list) (e)))
+              (rw (known.end-store, w.store-is, flagged_own (ap (λ n. has n at_list) e)) w.«open».ensures.does))
+        | inr e ↦
+          name-257 known.args.who known.args.archive.now (volume_of known.args.volume.old) (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old b q m)
+            (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new b q m) a (item-at known.args.program.old.frame.registers 0 0 known.element-program-frame-registers.is ∙ e)
+            (by-open known.args.who known.args.archive.now (volume_of known.args.volume.old) known.args.program.old known.args.program.new known.args.tables.old known.args.tables.new known.args.owners.old known.args.owners.new known.args.user.old known.args.user.new known.args.store.old known.args.store.new known.args.files.old known.args.files.new b q m a (low (first known.args.program.old)) (second known.args.program.old) (third known.args.program.old) known.in-Ok.field-0 known.args.on_terminal _
+              (in-some is ∙ ap Value w.value-is) (known.end-program ∙ as-housed known.args.program.old w.program-folder-is) (ended (apart-from (e) refl) w.tables-is w.user-is) on_
+              (meant_at (apart-from (e) refl) (ap (λ n. has n at_list) (e)))
+              (rw (known.end-store, w.store-is, flagged (ap (λ n. has n at_list) e)) w.«open».ensures.does)) ]
+    | inr (inl w) ↦
+        name-85 known.args.who known.args.archive.now (volume_of known.args.volume.old) (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old b q m)
+            (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new b q m) a (item-at known.args.program.old.frame.registers 0 0 known.element-program-frame-registers.is ∙ w.in_85.is)
+            (by-open known.args.who known.args.archive.now (volume_of known.args.volume.old) known.args.program.old known.args.program.new known.args.tables.old known.args.tables.new known.args.owners.old known.args.owners.new known.args.user.old known.args.user.new known.args.store.old known.args.store.new known.args.files.old known.args.files.new b q m a own_folder (first known.args.program.old) 577 known.in-Ok.field-0 known.args.on_terminal _
+              (in-some is ∙ ap Value w.value-is) (known.end-program ∙ as-housed known.args.program.old w.program-folder-is) (ended (apart-from (w.in_85.is) refl) w.tables-is w.user-is) on_
+              (meant_own (apart-from (w.in_85.is) refl) (ap (λ n. has n at_list) (w.in_85.is)))
+              (rw (known.end-store, w.store-is) w.open-in_85.ensures.does))
+    | inr (inr (inl w)) ↦
+        no-name known.args.who known.args.archive.now (volume_of known.args.volume.old) (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old b q m) (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new b q m) a (off-known known.args.program.old name_exact known.element-program-frame-registers.is (grind only (w.in_4.is)))
+    | inr (inr (inr (inl w))) ↦
+        no-name known.args.who known.args.archive.now (volume_of known.args.volume.old) (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old b q m) (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new b q m) a (off-known known.args.program.old name_exact known.element-program-frame-registers.is (grind only (w.in_21.is)))
+    | inr (inr (inr (inr (inl w)))) ↦
+        no-name known.args.who known.args.archive.now (volume_of known.args.volume.old) (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old b q m) (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new b q m) a (off-known known.args.program.old name_exact known.element-program-frame-registers.is (grind only (w.in_76.is)))
+    | inr (inr (inr (inr (inr (inl w))))) ↦
+        no-name known.args.who known.args.archive.now (volume_of known.args.volume.old) (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old b q m) (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new b q m) a (off-known known.args.program.old name_exact known.element-program-frame-registers.is (grind only (w.in_80.is)))
+    | inr (inr (inr (inr (inr (inr (inl w)))))) ↦
+        let e : (known.element-program-frame-registers.value ≡ 82) ⊎ (known.element-program-frame-registers.value ≡ 264)
+              ⊎ (known.element-program-frame-registers.value ≡ 316) = w.in_82.is in
+        let end-tables_ : known.args.tables.new ≡ w.borrow-name_at-in_82.new = known.end-tables ∙ w.tables-is in
+        let end-user_ : known.args.user.new ≡ w.borrow-name_at-in_82-3.new = known.end-user ∙ w.user-is in
+        let ne262 : known.element-program-frame-registers.value ≢ 262 = λ z. grind only (z, e) in
+        let still : Same known.args.who known.args.tables.old known.args.user.old known.args.tables.new known.args.user.new
+          = rw (end-tables_, end-user_)
+              (same-trans known.args.who known.args.tables.old known.args.user.old known.borrow-name_at.new known.borrow-name_at-3.new _ _
+                (same ne262) w.name_at-in_82.ensures.same) in
+        let end-store_ : known.args.store.new ≡ w.match-name_at-in_82.store = known.end-store ∙ w.store-is in
+        let moves : (d address e other : ℕ) (new : Bool) → Meant known.args.who known.args.tables.old known.args.user.old known.args.files.old known.args.program.old.folder d address known.in-Ok.field-0
+              → (w.if-at-in_82.value-field-0 % 4294967296 ≡ e) → (w.if-at-in_82.value-field-1 ≡ other)
+              → (new ≡ true → (known.element-program-frame-registers.value ≡ 316) × (known.if-at.value-field-4 % 2 ≡ 1))
+              → Renames known.args.who (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old b q m)
+                  (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new b q m) a d address e other new
+          = λ d address e other new first_ base second_ flag_.
+            ( (rw (known.end-program ∙ as-housed known.args.program.old w.program-folder-is) refl, still)
+            , ( known.match-number-2.value, in-some is
+              , elim w.match-name_at-in_82.branch [
+                  inl y ↦
+                    let small_ : _ = w.name_at-in_82.ensures.failed y.in-Err-name_at.field-0 y.in-Err-name_at.is in
+                    inl ( y.end-files, end-store_ ∙ y.store-is
+                        , ( y.in-Err-name_at.field-0, small_.0, small_.1, w.value-is ∙ y.value-is ∙ y.error-in-Err-3.ensures.value ) )
+                | inr y ↦
+                    let there : Meant known.args.who known.args.tables.old known.args.user.old known.args.files.old known.args.program.old.folder e other y.in-Ok-name_at.field-0
+                      = subst (λ n. Meant known.args.who known.args.tables.old known.args.user.old known.args.files.old known.args.program.old.folder n other y.in-Ok-name_at.field-0) base
+                          (subst (λ n. Meant known.args.who known.args.tables.old known.args.user.old known.args.files.old known.args.program.old.folder (w.if-at-in_82.value-field-0 % 4294967296) n y.in-Ok-name_at.field-0) second_
+                            (meant-before (same ne262) (w.name_at-in_82.ensures.meant y.in-Ok-name_at.field-0 y.in-Ok-name_at.is))) in
+                    let val : known.match-number-2.value ≡ y.after-if-number-eq316-in-Ok.value = w.value-is ∙ y.value-is in
+                    inr (known.in-Ok.field-0, y.in-Ok-name_at.field-0, first_, there
+                    , elim y.after-if-number-eq316-in-Ok.branch [
+                        inl z ↦
+                          let not_ : known.match-number-2.value ≢ 0
+                            = λ zero_. absurd (omega (val, z.value-is, z.error-then-is_some.ensures.value, zero_)) in
+                          (end-store_ ∙ y.store-is ∙ z.store-is, inl (not_, z.end-files))
+                      | inr z ↦
+                          rw (end-store_ ∙ y.store-is ∙ z.store-is, val ∙ z.value-is) z.rename.ensures.does ]
+                    , (λ yes_ zero_. elim y.after-if-number-eq316-in-Ok.branch [
+                        inl z ↦ absurd (omega (val, z.value-is, z.error-then-is_some.ensures.value, zero_))
+                      | inr z ↦ elim z.not-then-number-eq316-in-Ok.branch [
+                          inl x ↦ absurd (x.if-number-eq316-in-Ok.is (flag_ yes_).0)
+                        | inr (inl x) ↦ absurd (x.if-d-eq1.is (flag_ yes_).1)
+                        | inr (inr x) ↦ λ j j< names.
+                            x.find-then-d-eq1.ensures.miss (no-some x.find-then-d-eq1.result (sym x.is_some.ensures.value ∙ x.if-is_some.is)) j j<
+                              (names.0, names.1 ∙ sym x.index-then-d-eq1.ensures.value) ] ])) ] ) ) in
+        let at_or : (has known.element-program-frame-registers.value at_list ≡ true)
+              → (w.if-at-in_82.value-field-0 % 4294967296 ≡ low (third known.args.program.old)) × (w.if-at-in_82.value-field-1 ≡ fourth known.args.program.old)
+                × (known.if-at.value-field-4 ≡ fifth known.args.program.old)
+          = λ yes_. elim places [
+              inl p ↦ absurd (never yes_ p.1)
+            | inr p ↦ elim w.if-at-in_82.branch [
+                inl y ↦ ( ap low y.value-field-0-is ∙ low-low known.if-at.value-field-2 ∙ ap low p.4, y.value-field-1-is ∙ p.5, p.6 )
+              | inr y ↦ absurd (never p.0 y.if-at-in_82.is) ] ] in
+        elim e [
+          inl e ↦
+            let own_ : (w.if-at-in_82.value-field-0 % 4294967296 ≡ own_folder) × (w.if-at-in_82.value-field-1 ≡ second known.args.program.old)
+              = elim places [
+                  inr p ↦ absurd (never p.1 (ap (λ n. has n at_list) e))
+                | inl p ↦ elim w.if-at-in_82.branch [
+                    inl y ↦ absurd (never y.if-at-in_82.is p.0)
+                  | inr y ↦ (ap low y.value-field-0-is, y.value-field-1-is ∙ p.4) ] ] in
+            name-82 known.args.who known.args.archive.now (volume_of known.args.volume.old) (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old b q m)
+              (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new b q m) a (item-at known.args.program.old.frame.registers 0 0 known.element-program-frame-registers.is ∙ e)
+              (moves own_folder (first known.args.program.old) own_folder (second known.args.program.old) false
+                (meant_own ne262 (ap (λ n. has n at_list) e)) own_.0 own_.1 (λ x. never x refl))
+        | inr (inl e) ↦
+            let on : _ = at_or (ap (λ n. has n at_list) e) in
+            name-264 known.args.who known.args.archive.now (volume_of known.args.volume.old) (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old b q m)
+              (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new b q m) a (item-at known.args.program.old.frame.registers 0 0 known.element-program-frame-registers.is ∙ e)
+              (moves (low (first known.args.program.old)) (second known.args.program.old) (low (third known.args.program.old))
+                (fourth known.args.program.old) false (meant_at ne262 (ap (λ n. has n at_list) e)) on.0 on.1 (λ x. never x refl))
+        | inr (inr e) ↦
+            let on : _ = at_or (ap (λ n. has n at_list) e) in
+            let few : low (fifth known.args.program.old) < 2
+              = elim known.not-then-number-eq316.branch [
+                  inl x ↦ absurd (x.if-number-eq316.is e)
+                | inr x ↦ subst (λ n. low n < 2) on.2 (omega (x.if-d.is)) ] in
+            name-316 known.args.who known.args.archive.now (volume_of known.args.volume.old) (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old b q m)
+              (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new b q m) a (item-at known.args.program.old.frame.registers 0 0 known.element-program-frame-registers.is ∙ e)
+              (inr (few, moves (low (first known.args.program.old)) (second known.args.program.old) (low (third known.args.program.old))
+                (fourth known.args.program.old) (eqb (low (fifth known.args.program.old)) 1) (meant_at ne262 (ap (λ n. has n at_list) e)) on.0 on.1
+                (λ x. (e, ap (λ n. n % 2) on.2 ∙ odd-one (fifth known.args.program.old) x)))) ]
+    | inr (inr (inr (inr (inr (inr (inr (inl w))))))) ↦
+        elim w.in_83.is [ inl e ↦
+          name-83 known.args.who known.args.archive.now (volume_of known.args.volume.old) (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old b q m) (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new b q m) a (item-at known.args.program.old.frame.registers 0 0 known.element-program-frame-registers.is ∙ e)
+          (by-name known.args.who known.args.program.old known.args.program.new known.args.tables.old known.args.tables.new known.args.owners.old known.args.owners.new known.args.user.old known.args.user.new known.args.store.old known.args.store.new known.args.files.old known.args.files.new b q m a own_folder (first known.args.program.old) _ known.in-Ok.field-0 _
+            (in-some is ∙ ap Value w.value-is) (known.end-program ∙ as-housed known.args.program.old w.program-folder-is) (known.end-store ∙ w.store-is)
+            (ended (apart-from (e) refl) w.tables-is w.user-is) (meant_own (apart-from (e) refl) (ap (λ n. has n at_list) (e))) w.make_folder.ensures.does)
+        | inr e ↦
+          name-258 known.args.who known.args.archive.now (volume_of known.args.volume.old) (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old b q m) (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new b q m) a (item-at known.args.program.old.frame.registers 0 0 known.element-program-frame-registers.is ∙ e)
+          (by-name known.args.who known.args.program.old known.args.program.new known.args.tables.old known.args.tables.new known.args.owners.old known.args.owners.new known.args.user.old known.args.user.new known.args.store.old known.args.store.new known.args.files.old known.args.files.new b q m a (low (first known.args.program.old)) (second known.args.program.old) _ known.in-Ok.field-0 _
+            (in-some is ∙ ap Value w.value-is) (known.end-program ∙ as-housed known.args.program.old w.program-folder-is) (known.end-store ∙ w.store-is)
+            (ended (apart-from (e) refl) w.tables-is w.user-is) (meant_at (apart-from (e) refl) (ap (λ n. has n at_list) (e))) w.make_folder.ensures.does) ]
+    | inr (inr (inr (inr (inr (inr (inr (inr (inl w)))))))) ↦
+        name-84 known.args.who known.args.archive.now (volume_of known.args.volume.old) (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old b q m) (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new b q m) a (item-at known.args.program.old.frame.registers 0 0 known.element-program-frame-registers.is ∙ w.in_84.is)
+          (by-name known.args.who known.args.program.old known.args.program.new known.args.tables.old known.args.tables.new known.args.owners.old known.args.owners.new known.args.user.old known.args.user.new known.args.store.old known.args.store.new known.args.files.old known.args.files.new b q m a own_folder (first known.args.program.old) _ known.in-Ok.field-0 _
+            (in-some is ∙ ap Value w.value-is) (known.end-program ∙ as-housed known.args.program.old w.program-folder-is) (known.end-store ∙ w.store-is)
+            (ended (apart-from (w.in_84.is) refl) w.tables-is w.user-is) (meant_own (apart-from (w.in_84.is) refl) (ap (λ n. has n at_list) (w.in_84.is))) w.remove.ensures.does)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inl w))))))))) ↦
+        name-87 known.args.who known.args.archive.now (volume_of known.args.volume.old) (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old b q m) (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new b q m) a (item-at known.args.program.old.frame.registers 0 0 known.element-program-frame-registers.is ∙ w.in_87.is)
+          (by-name known.args.who known.args.program.old known.args.program.new known.args.tables.old known.args.tables.new known.args.owners.old known.args.owners.new known.args.user.old known.args.user.new known.args.store.old known.args.store.new known.args.files.old known.args.files.new b q m a own_folder (first known.args.program.old) _ known.in-Ok.field-0 _
+            (in-some is ∙ ap Value w.value-is) (known.end-program ∙ as-housed known.args.program.old w.program-folder-is) (known.end-store ∙ w.store-is)
+            (ended (apart-from (w.in_87.is) refl) w.tables-is w.user-is) (meant_own (apart-from (w.in_87.is) refl) (ap (λ n. has n at_list) (w.in_87.is))) w.remove-in_87.ensures.does)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl w)))))))))) ↦
+        name-263 known.args.who known.args.archive.now (volume_of known.args.volume.old) (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old b q m) (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new b q m) a (item-at known.args.program.old.frame.registers 0 0 known.element-program-frame-registers.is ∙ w.in_263.is)
+          (by-name known.args.who known.args.program.old known.args.program.new known.args.tables.old known.args.tables.new known.args.owners.old known.args.owners.new known.args.user.old known.args.user.new known.args.store.old known.args.store.new known.args.files.old known.args.files.new b q m a (low (first known.args.program.old)) (second known.args.program.old) _ known.in-Ok.field-0 _
+            (in-some is ∙ ap Value w.value-is) (known.end-program ∙ as-housed known.args.program.old w.program-folder-is) (known.end-store ∙ w.store-is)
+            (ended (apart-from (w.in_263.is) refl) w.tables-is w.user-is) (meant_at (apart-from (w.in_263.is) refl) (ap (λ n. has n at_list) (w.in_263.is))) (rw (flagged (ap (λ n. has n at_list) (w.in_263.is))) w.remove-in_263.ensures.does))
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl w))))))))))) ↦
+        no-name known.args.who known.args.archive.now (volume_of known.args.volume.old) (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old b q m) (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new b q m) a (off-known known.args.program.old name_exact known.element-program-frame-registers.is (grind only (w.in_89.is)))
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl w)))))))))))) ↦
+        no-name known.args.who known.args.archive.now (volume_of known.args.volume.old) (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old b q m) (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new b q m) a (off-known known.args.program.old name_exact known.element-program-frame-registers.is (grind only (w.in_90.is)))
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr w)))))))))))) ↦
+        no-name known.args.who known.args.archive.now (volume_of known.args.volume.old) (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old b q m) (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new b q m) a (off-known known.args.program.old name_exact known.element-program-frame-registers.is (grind only (w.in_default-number.is))) ]
+
+-- ## All of them
+
+abbrev pub clear : List ℕ → List ℕ → Bool
+clear [] l = true
+clear (x ∷ k) l = cond (has x l) false (clear k l)
+
+abbrev pub inside : List ℕ → List ℕ → Bool
+inside [] l = true
+inside (x ∷ k) l = cond (has x l) (inside k l) false
+
+-- What is in one list is not in the other.
+pub disjoint : (k l : List ℕ) (n : ℕ) → clear k l ≡ true → has n k ≡ true → has n l ≡ false
+disjoint [] l n c h = absurd (cc only (h))
+disjoint (x ∷ k) l n c h = grind (disjoint k l n)
+
+-- What isn't in the longer list isn't in the shorter one.
+pub shorter : (k l : List ℕ) (n : ℕ) → inside k l ≡ true → has n l ≡ false → has n k ≡ false
+shorter [] l n c h = refl
+shorter (x ∷ k) l n c h = grind (shorter k l n)
+
+
+pub calls-answer-returns-in-Some-clause-table {𝓁} : calls-answer-returns-in-Some-clause-table-goal {𝓁}
+calls-answer-returns-in-Some-clause-table known =
+    let mine : has (called known.args.program.old) own_calls ≡ true = known.plain.ensures.mine known.in-Some.field-0 known.in-Some.is in
+    ( subst (λ x. OwnTable known.args.who (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old known.args.bytes.old known.args.pipes.old known.args.terminal.old) x known.in-Some.field-0)
+        (sym (alike known.end-program known.end-tables known.end-owners known.end-user known.end-store known.end-files known.end-bytes known.end-pipes known.end-terminal))
+        (known.plain.ensures.table known.in-Some.field-0 known.args.store.old known.args.files.old known.args.bytes.old known.args.pipes.old known.args.terminal.old known.in-Some.is)
+    , no-descriptor known.args.pages known.args.who known.args.archive.now
+      (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old known.args.bytes.old known.args.pipes.old known.args.terminal.old)
+      (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new known.args.bytes.new known.args.pipes.new known.args.terminal.new) known.in-Some.field-0 (disjoint own_calls descriptor_exact (called known.args.program.old) refl mine)
+    , no-name known.args.who known.args.archive.now (volume_of known.args.volume.old) (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old known.args.bytes.old known.args.pipes.old known.args.terminal.old)
+        (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new known.args.bytes.new known.args.pipes.new known.args.terminal.new) known.in-Some.field-0 (disjoint own_calls name_exact (called known.args.program.old) refl mine)
+    , λ no_. never mine no_ )
+
+pub calls-answer-returns-in-Some-3-clause-table {𝓁} : calls-answer-returns-in-Some-3-clause-table-goal {𝓁}
+calls-answer-returns-in-Some-3-clause-table known =
+    let none : _ = known.plain.ensures.none known.in-None.is in
+    let none_ : _ = known.on_descriptors.ensures.none known.in-None-on_descriptors.is in
+    let early : (state known.borrow-plain-2.new known.borrow-plain-3.new known.borrow-plain-4.new known.borrow-plain.new known.args.store.old known.args.files.old known.args.bytes.old known.args.pipes.old known.args.terminal.old) ≡ (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old known.args.bytes.old known.args.pipes.old known.args.terminal.old)
+      = alike none.1 none.2 none.3 none.4 refl refl refl refl refl in
+    let late : (state known.borrow-on_descriptors-2.new known.borrow-on_descriptors-3.new known.borrow-on_descriptors-4.new known.borrow-on_descriptors-5.new known.borrow-on_descriptors-6.new known.borrow-on_descriptors-7.new known.borrow-on_descriptors-8.new known.args.pipes.new known.borrow-on_descriptors.new) ≡ (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old known.args.bytes.old known.args.pipes.old known.args.terminal.old) = none_.1 ∙ early in
+    let mine : has (called known.args.program.old) name_calls ≡ true
+      = ap (λ x. has (called x.program) name_calls) (sym late) ∙ known.on_names.ensures.mine known.in-Some-on_names.field-0 known.in-Some-on_names.is in
+    let named_ : NameTable known.args.who known.args.archive.now (volume_of known.args.volume.old) (state known.borrow-on_descriptors-2.new known.borrow-on_descriptors-3.new known.borrow-on_descriptors-4.new known.borrow-on_descriptors-5.new known.borrow-on_descriptors-6.new known.borrow-on_descriptors-7.new known.borrow-on_descriptors-8.new known.args.pipes.new known.borrow-on_descriptors.new) (state known.args.program.new known.borrow-on_names-2.new known.borrow-on_names-3.new known.borrow-on_names-4.new known.borrow-on_names-5.new known.args.files.new known.borrow-on_descriptors-8.new known.args.pipes.new known.borrow-on_descriptors.new) known.in-Some-on_names.field-0
+      = known.on_names.ensures.table known.in-Some-on_names.field-0 known.borrow-on_descriptors-8.new known.args.pipes.new
+          known.borrow-on_descriptors.new known.in-Some-on_names.is refl in
+    ( no-own known.args.who (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old known.args.bytes.old known.args.pipes.old known.args.terminal.old)
+        (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new known.args.bytes.new known.args.pipes.new known.args.terminal.new) known.in-Some-on_names.field-0 (shorter own_exact own_calls (called known.args.program.old) refl none.0)
+    , no-descriptor known.args.pages known.args.who known.args.archive.now
+      (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old known.args.bytes.old known.args.pipes.old known.args.terminal.old)
+      (state known.args.program.new known.args.tables.new known.args.owners.new known.args.user.new known.args.store.new known.args.files.new known.args.bytes.new known.args.pipes.new known.args.terminal.new) known.in-Some-on_names.field-0 (disjoint name_calls descriptor_exact (called known.args.program.old) refl mine)
+    , subst (λ x. NameTable known.args.who known.args.archive.now (volume_of known.args.volume.old) (state known.args.program.old known.args.tables.old known.args.owners.old known.args.user.old known.args.store.old known.args.files.old known.args.bytes.old known.args.pipes.old known.args.terminal.old) x known.in-Some-on_names.field-0)
+        (sym (alike refl known.end-tables known.end-owners known.end-user known.end-store refl known.end-bytes refl known.end-terminal))
+        (subst (λ x. NameTable known.args.who known.args.archive.now (volume_of known.args.volume.old) x (state known.args.program.new known.borrow-on_names-2.new known.borrow-on_names-3.new known.borrow-on_names-4.new known.borrow-on_names-5.new known.args.files.new known.borrow-on_descriptors-8.new known.args.pipes.new known.borrow-on_descriptors.new) known.in-Some-on_names.field-0) late named_)
+    , λ _ _ no_. never mine no_ )
+
+-- ## What a path means
+
+pub name_calls-name_at-returns-clause-meant {𝓁} : name_calls-name_at-returns-clause-meant-goal {𝓁}
+name_calls-name_at-returns-clause-meant known n is =
+    let buffer : List ℕ = known.borrow-text_at.new in
+    let count : ℕ = known.in_ok-n.field-0 in
+    let hit : _ = known.text_at-n.ensures.hit count known.in_ok-n.is in
+    let path : List ℕ = known.index.result.now in
+    let path-is : path ≡ take count buffer = known.index.ensures.value in
+    let some : 0 < count = omega (known.if-n-eq0.is) in
+    let begins : at path 0 ≡ known.element-path.value
+      = ap (λ l. at l 0) path-is ∙ get_or-take count buffer 0 0 some ∙ item-at buffer 0 0 known.element-path.is in
+    let base : names-Name = known.after-if-path-eq47.base in
+    let files : files-Files = known.args.files.now in
+    ( path, spelled base
+    , subst (λ l. Text known.args.who known.args.tables.old known.args.user.old known.args.address l) (sym path-is) hit.1
+    , (λ empty. absurd (omega (some, ap length (sym path-is ∙ empty), length-take_of_le count buffer hit.0)))
+    , elim known.after-if-path-eq47.branch [
+        inl w ↦ elim w.after-if-path-eq47-2.branch [
+            inl y ↦ inl (begins ∙ y.if-path-eq47.is)
+          | inr y ↦ inr (inl (y.if-at-eq4294967196.is, ap spelled w.base-is)) ]
+      | inr w ↦
+          let o : ℕ = w.in-Some.field-0 in
+          let open_ : opening files o ≡ w.element-files-opens.value = item-at files.opens no_open o w.element-files-opens.is in
+          let leads : Leading files known.args.who known.args.at o
+            = elim w.opened.ensures.value [
+                inl no_ ↦ absurd (cc only (no_.0, w.in-Some.is))
+              | inr (k, k-is, _, l) ↦ subst (λ x. Leading files known.args.who known.args.at x) (in-some (sym w.in-Some.is ∙ k-is) ∙ refl) l ] in
+          inr (inr (o
+          , subst (λ d. Leading files known.args.who d o) (grind only (leads.0)) leads
+          , ap (λ x. x.kind) open_ ∙ elim w.matches!match-kind.branch [
+                inl y ↦ y.matches!in-File.is
+              | inr y ↦ never w.if-not-matches.is y.value-is ]
+          , rw open_ (ap (λ x. x.folder) (item-at files.files no_file w.element-files-opens.value.index w.element-files-files.is) ∙ w.if-not-folder.is)
+          , ap spelled w.base-is
+            ∙ rw open_ (ap (λ x. spelled x.name) (sym (item-at files.files no_file w.element-files-opens.value.index w.element-files-files.is))))) ]
+    , elim known.match-resolve.branch [
+        inl w ↦ absurd (grind_qf only (is, w.value-is))
+      | inr w ↦
+          let same : n ≡ w.known.result = in-ok (sym w.value-is ∙ is) in
+          subst (λ x. SameName (spelled x) (resolved (spelled base) path)) (sym same)
+            (subst (SameName (spelled w.known.result)) (known.resolve.ensures.value w.in-Some-resolve.field-0 w.in-Some-resolve.is).1
+              w.known.ensures.same) ] )

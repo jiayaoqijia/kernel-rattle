@@ -2,22 +2,49 @@
 -- SPDX-License-Identifier: GPL-3.0-only
 
 pub mod Bytes
-pub mod Calls
+pub mod Descriptors
 pub mod Disk
 pub mod Files
+pub mod Listing
+pub mod Memory
+pub mod Naming
+pub mod Paths
 pub mod Paging
 pub mod Pipes
 pub mod Program
 pub mod Programs
+pub mod Signals
+pub mod Table
+pub mod Terminal
 
 pub from Rattle.kernel.specs.Bytes use at, number, patch, word
-pub from Rattle.kernel.specs.Files use Created, InArchive, Kept, contents, file, name_of, octal, opened, text
+pub from Rattle.kernel.specs.Paths use SameLetters, Sized, Within, above, enter, has, resolved, small, spelled
+pub from Rattle.kernel.specs.Files use
+    Busy, ClearOf, Cleared, Created, DoesAttach, DoesInherit, DoesLeave, DoesMakeFolder, DoesRemove, DoesResize, FromArchive, Held, IsFolder,
+    Joined, Kept, Names, OnlyFolders, Ready, Reclaimed, Rewritten, Shared, contents, cut, file, header_name, named, octal, opening, slot, text,
+    written
 pub from Rattle.kernel.specs.Paging use
-    Apart, Closed, Confined, Elsewhere, Entry, Full, Laid, Leads, MayWrite, NoneLost, Open, Owned, Put, Reaches, Same, Sane, allows, byte,
-    entry, first_word, frame, leaf, link, promised, rights
-pub from Rattle.kernel.specs.Calls use
-    DoesAdvise, DoesClose, DoesGive, DoesMap, DoesOpen, DoesRead, DoesUnmap, DoesWrite, Ready, Refused, error, moved
-pub from Rattle.kernel.specs.Disk use Holds, Named, OnDisk, Request
+    Apart, Closed, Confined, Copied, DoesProtect, Elsewhere, Entry, Full, Laid, Leads, MayWrite, NoneLost, Open, Owned, Put, Reaches, Same,
+    Sane, allows, byte, entry, first_word, frame, leaf, link, promised, rights
+pub from Rattle.kernel.specs.Memory use
+    DoesAdvise, DoesGive, DoesGuard, DoesMap, DoesStretch, DoesTake, DoesUnmap, Refused, Text, error
+pub from Rattle.kernel.specs.Descriptors use
+    DoesClose, DoesDouble, DoesDoubleTo, DoesLead, DoesPipe, DoesRead, DoesReadFile, DoesReadTerminal, DoesSeek, DoesWrite,
+    DoesWriteFile, LeadsTo, Leading
+pub from Rattle.kernel.specs.Listing use
+    DoesList, behind, directly, entry_kind, entry_number, entry_record, entry_text, given_at, listing, record_size
+pub from Rattle.kernel.specs.Naming use
+    Device, Digits, DoesOpen, DoesRename, Lowest, Moved, OwnDescriptor, Provides, Renamed, Replaced, Unopened, flag, reads, writes
+pub from Rattle.kernel.specs.Disk use DoesBring, Holds, Named, OnDisk, Present, Request, SameName, volume_of
 pub from Rattle.kernel.specs.Pipes use DoesPull, DoesPush, Piped, held, pipe
-pub from Rattle.kernel.specs.Program use InPlace, Loaded, segment
-pub from Rattle.kernel.specs.Programs use Blocked, Next, Sound, no_program, program
+pub from Rattle.kernel.specs.Program use
+    Arranged, DoesGather, DoesSay, FirstPart, InPlace, Listed, ListedAt, Loadable, Loaded, Planned, Spoken, WordAt, WordIn, place, said, segment
+pub from Rattle.kernel.specs.Programs use
+    Anew, Blank, Chosen, DoesExecute, DoesFinish, DoesFork, DoesInterpret, DoesKill, DoesWait, Forgotten, Healthy, Introduced, LineAt, Next,
+    OnlyPending, Others, PathMeans, ReadBy, Runnable, SameLife, Sound, SoundBut, StillLive, Wanted, no_action, no_program, own_name, posted,
+    program, stack_of
+pub from Rattle.kernel.specs.Signals use harmless, member, with
+pub from Rattle.kernel.specs.Table use
+    DescriptorTable, DoesAnswer, DoesExit, DoesServe, Meant, NameTable, OwnTable, RelatedTable, called, descriptor_calls, name_calls,
+    own_calls, state
+pub from Rattle.kernel.specs.Terminal use Steady, typed

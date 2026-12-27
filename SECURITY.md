@@ -16,7 +16,8 @@ These count as security bugs:
 - A contract in `kernel/src/machine.rt` that the assembly or the processor doesn't keep.
 - A contract that is proved but says the wrong thing or too little.
 
-These are known, so they need no report: a program can loop forever, and nothing is done against timing or speculation.
+These are known, so they need no report: all programs have the same user, so one may end another by a signal, change the files
+of another, or use up the memory. A program can loop forever, and nothing is done against timing or speculation.
 
 Bugs in the compiler, the proof checker or the standard library belong to
 [Rattle](https://github.com/anthropics/rattle).

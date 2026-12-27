@@ -1,0 +1,5 @@
+a=(1 2 3); echo ${a[@]} ${#a[@]}; declare -A m; m[x]=1; m[yy]=2; echo ${#m[@]} ${m[yy]}; for ((i = 0; i < 3; i++)); do echo $i; done | tac
+[[ abc =~ b(.) ]] && echo ${BASH_REMATCH[1]}; cat <(echo sub); cat <(echo a) <(echo b); echo ${a[@]/2/two}; s=hello; echo ${s^^} ${s:1:3} ${s//l/L}; printf '%q\n' "a b"
+f() { local x=5; echo $((x * 2)); return 3; }; f; echo $?; trap 'echo bye' EXIT; read -r x y <<< "one two three"; echo $y; mapfile -t l < <(seq 5); echo ${l[4]}
+{ echo a; echo b >&2; } 2>&1 | sort; set -o pipefail; false | true; echo $?; echo {1..5} {a..c}; coproc cat; echo hi >&${COPROC[1]}; read -r z <&${COPROC[0]}; echo $z; exec {COPROC[1]}>&-
+(sleep 0.1; echo late) & wait; echo waited; kill -l 15; umask; echo $((16#ff)) $((2 ** 10)); case abc in a*) echo match;; esac; let q=5+5; echo $q; echo $BASH_VERSION; echo ${PIPESTATUS[@]}; exit 5

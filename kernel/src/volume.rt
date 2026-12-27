@@ -3,11 +3,13 @@
 
 //! The files on the disk, under names that begin with `/disk/`.
 //!
-//! When a program opens one, the whole file is brought into the store, and it is a file like any other from then on.
-//! When all programs have ended, each that changed goes back to the disk, and is read again to be sure.
+//! The table knows their names from the start. When a program uses a file, the whole of it is brought into the store, and
+//! it is a file like any other from then on. When a program asks for it, or when all programs have ended, each file that
+//! changed goes back to the disk, and is read again to be sure. Folders, new names and removals go to the disk at once.
 
 use crate::disk::Disk;
-use crate::files::{create, find, same, Files};
+use crate::files::{create, find, resize, Files, MOST};
+use crate::names::{resolve, root, same, Name};
 use crate::memory::put;
 use fatfs::FileSystem;
 
@@ -15,6 +17,8 @@ ghost { from native.List use drop };
 
 const INPUT_OUTPUT: u64 = 5;
 const TOO_LARGE: u64 = 27;
+const NO_ROOM: u64 = 28;
+const OTHER_DEVICE: u64 = 18;
 
 /// Whether the name is of a file on the disk.
 #[total]
@@ -24,26 +28,143 @@ pub fn on_disk(name: &[u8]) -> bool
     name.len() >= 6 && name[0] == 47 && name[1] == 100 && name[2] == 105 && name[3] == 115 && name[4] == 107 && name[5] == 47
 }
 
+/// The same name, with the capitals that the table has: FAT takes names for the same that differ only in those.
+#[total]
+pub fn known(files: &Files, archive: usize, store: usize, name: &Name) -> Name
+    requires { specs.Kept archive store files.now × specs.Sized name.now }
+    ensures { specs.Sized result × ((specs.Named (specs.spelled name.now) → ⊥) → result ≡ name.now) }
+    ensures same { specs.SameName (specs.spelled result) (specs.spelled name.now) }
+{
+    let mut name = *name;
+    if !on_disk(&name.bytes[..name.length]) {
+        return name;
+    }
+    let mut n = 7;
+    while n <= name.length {
+        if n == name.length || name.bytes[n] == 47 {
+            let mut i = 0;
+            while i < MOST {
+                let file = &files.files[i];
+                if file.used && file.name.length == n && on_disk(&file.name.bytes[..n]) && alike(&file.name.bytes[..n], &name.bytes[..n]) {
+                    put(&mut name.bytes, 0, &file.name.bytes[..n]);
+                    break;
+                }
+                i += 1;
+            }
+        }
+        n += 1;
+    }
+    name
+}
+
+/// Whether two texts are the same but for capitals.
+#[total]
+fn alike(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ true → specs.SameLetters a.now b.now }
+{
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if small(a[i]) != small(b[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// The small letter.
+#[total]
+fn small(c: u8) -> u8
+    ensures { result ≡ specs.small c }
+{
+    if 65 <= c && c <= 90 { c + 32 } else { c }
+}
+
+/// Writes down each file and folder of the volume, as many as the table can take.
+#[total]
+pub fn survey(fs: &FileSystem<Disk>, files: &mut Files, archive: usize, store: usize)
+    requires { specs.Kept archive store files.old }
+    ensures { specs.Kept archive store files.new }
+{
+    let mut top = root();
+    put(&mut top.bytes, 0, b"/disk");
+    top.length = 5;
+    if find(files, archive, store, b"/disk").is_none() && create(files, archive, store, &top, true, 493).is_none() {
+        return;
+    }
+    let mut i = 0;
+    while i < MOST {
+        let folder = files.files[i];
+        let length = folder.name.length;
+        if folder.used && folder.folder && length >= 5 && folder.name.bytes[..5] == b"/disk"[..] && (length == 5 || folder.name.bytes[5] == 47) {
+            files.files[i].made = false;
+            let path = if length == 5 { &folder.name.bytes[..0] } else { &folder.name.bytes[6..length] };
+            if let Ok(dir) = fs.open_dir(&fs.root_dir(), path) {
+                if let Ok(entries) = fs.iter(&dir) {
+                    let mut k = 0;
+                    while k < entries.len() {
+                        note(files, archive, store, &folder.name, &entries[k].name(), entries[k].is_dir());
+                        k += 1;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+}
+
+/// Writes down one file or folder of the volume, unless its name is too long.
+#[total]
+fn note(files: &mut Files, archive: usize, store: usize, folder: &Name, part: &[u8], is_folder: bool)
+    requires { specs.Kept archive store files.old × specs.Sized folder.now }
+    ensures { specs.Kept archive store files.new }
+{
+    if part.len() == 0 || same(part, b".") || same(part, b"..") {
+        return;
+    }
+    if let Some(name) = resolve(folder, part) {
+        if find(files, archive, store, &name.bytes[..name.length]).is_none() {
+            if let Some(i) = create(files, archive, store, &name, is_folder, 493) {
+                files.files[i].made = false;
+                files.files[i].away = !is_folder;
+            }
+        }
+    }
+}
+
 /// Brings the file into the store, if it is on the disk and not there yet. Gives an error's number, or 0.
 #[total]
-pub fn bring(volume: &Option<FileSystem<Disk>>, files: &mut Files, store: &mut [u8], archive: usize, room: usize, name: &[u8]) -> u64
-    requires { specs.Kept archive room files.old × (room * 8 ≤ length store.old) }
-    ensures { specs.Kept archive room files.new }
+pub fn bring(volume: &Option<FileSystem<Disk>>, files: &mut Files, store: &mut [u8], archive: &[u8], name: &Name) -> u64
+    requires { specs.Ready store.old archive.now files.old × specs.Sized name.now }
+    ensures { specs.Ready store.new archive.now files.new }
     ensures small { result < 4096 }
+    ensures does {
+        specs.DoesBring archive.now store.old files.old store.new files.new (specs.spelled name.now) (specs.volume_of volume.now) result
+    }
 {
     let fs = match volume {
         Some(fs) => fs,
         None => return 0,
     };
-    if !on_disk(name) || find(files, archive, room, name).is_some() {
+    let path = &name.bytes[..name.length];
+    if !on_disk(path) {
         return 0;
     }
-    let mut file = match fs.open_file(&fs.root_dir(), &name[6..]) {
+    let there = find(files, archive.len(), store.len(), path);
+    if let Some(i) = there {
+        if !files.files[i].away {
+            return 0;
+        }
+    }
+    let mut file = match fs.open_file(&fs.root_dir(), &path[6..]) {
         Ok(file) => file,
         Err(fatfs::Error::Io) => return INPUT_OUTPUT,
-        Err(_) => return 0,
+        Err(_) => return if there.is_some() { INPUT_OUTPUT } else { 0 },
     };
-    if file.len() > room as u64 {
+    if file.len() > store.len() as u64 {
         return TOO_LARGE;
     }
     let mut bytes = Vec::with_capacity(file.len() as usize);
@@ -55,21 +176,33 @@ pub fn bring(volume: &Option<FileSystem<Disk>>, files: &mut Files, store: &mut [
         if part.len() == 0 {
             break;
         }
-        if room - bytes.len() < part.len() {
+        if store.len() - bytes.len() < part.len() {
             return TOO_LARGE;
         }
         bytes.extend_from_slice(&part);
     }
-    match create(files, archive, room, name) {
-        Err(e) => e,
-        Ok(i) => {
-            let mut file = files.files[i];
-            put(store, file.at, &bytes);
-            file.length = bytes.len();
-            files.files[i] = file;
-            0
-        }
+    // The disk says how long the file is. If its bytes end before, something is wrong with it.
+    if bytes.len() as u64 != file.len() {
+        return INPUT_OUTPUT;
     }
+    let i = match there {
+        Some(i) => i,
+        None => match create(files, archive.len(), store.len(), name, false, 493) {
+            None => return NO_ROOM,
+            Some(i) => {
+                // Until its bytes are there.
+                files.files[i].away = true;
+                i
+            }
+        },
+    };
+    if !resize(files, store, archive, i, bytes.len()) {
+        return NO_ROOM;
+    }
+    files.files[i].away = false;
+    let at = files.files[i].at;
+    put(store, at, &bytes);
+    0
 }
 
 /// Whether the file at `path` has these contents.
@@ -139,33 +272,97 @@ fn give_back(fs: &mut FileSystem<Disk>, path: &[u8], contents: &[u8])
     }
 }
 
+/// Whether file `i` belongs on the disk, and was used.
+#[total]
+fn ours(files: &Files, i: usize) -> bool
+    requires { (length files.now.files ≡ 512) × (i < 512) × specs.Sized (specs.file files.now i).name }
+    ensures { (result ≡ true) ↔ specs.OnDisk files.now i }
+{
+    let file = &files.files[i];
+    file.used && !file.folder && !file.away && on_disk(&file.name.bytes[..file.name.length])
+}
+
 /// Puts every file that belongs on the disk back there. Gives whether all of them are on it now, as reading says.
 #[total]
-pub fn keep(fs: &mut FileSystem<Disk>, files: &Files, store: &[u8], archive: usize, room: usize) -> bool
-    requires { specs.Kept archive room files.now × (room * 8 ≤ length store.now) }
+pub fn keep(fs: &mut FileSystem<Disk>, files: &Files, store: &[u8], archive: &[u8]) -> bool
+    requires { specs.Ready store.now archive.now files.now }
     ensures {
-        result ≡ true → (i : ℕ) → i < files.now.count → specs.OnDisk files.now i
-        → specs.Holds fs.new.0.data fs.new.1 (drop 6 (specs.name_of files.now i)) (specs.contents [] store.now files.now i)
+        result ≡ true → (i : ℕ) → i < 512 → specs.OnDisk files.now i
+        → specs.Holds fs.new.0.data fs.new.1 (drop 6 (specs.named files.now i)) (specs.contents archive.now store.now files.now i)
     }
 {
     let mut i = 0;
-    while i < files.count {
-        let file = files.files[i];
-        if file.stored && on_disk(&file.name[..file.name_length]) {
-            give_back(fs, &file.name[6..file.name_length], &store[file.at..file.at + file.length]);
+    while i < MOST {
+        if ours(files, i) {
+            let file = &files.files[i];
+            let source = if file.stored { store } else { archive };
+            give_back(fs, &file.name.bytes[6..file.name.length], &source[file.at..file.at + file.length]);
         }
         i += 1;
     }
     let _ = fs.flush();
     let mut i = 0;
-    'check: while i < files.count {
-        let file = files.files[i];
-        if file.stored && on_disk(&file.name[..file.name_length]) {
-            if !holds(fs, &file.name[6..file.name_length], &store[file.at..file.at + file.length]) {
+    'check: while i < MOST {
+        if ours(files, i) {
+            let file = &files.files[i];
+            let source = if file.stored { store } else { archive };
+            if !holds(fs, &file.name.bytes[6..file.name.length], &source[file.at..file.at + file.length]) {
                 return false;
             }
         }
         i += 1;
     }
     true
+}
+
+/// What a program does to the names on the disk.
+#[derive(Clone, Copy)]
+pub enum Change {
+    Folder,
+    Remove,
+    Rename,
+}
+
+/// Makes the change on the disk at once, if the name is there. Gives an error's number, or 0.
+#[total]
+pub fn change(volume: &mut Option<FileSystem<Disk>>, files: &Files, store: &[u8], archive: &[u8], what: Change, name: &Name, to: &Name) -> u64
+    requires { specs.Ready store.now archive.now files.now × specs.Sized name.now × specs.Sized to.now }
+    ensures { result < 4096 }
+{
+    let from_disk = on_disk(&name.bytes[..name.length]);
+    let to_disk = matches!(what, Change::Rename) && on_disk(&to.bytes[..to.length]);
+    let fs = match volume {
+        Some(fs) => fs,
+        None => return 0,
+    };
+    if !from_disk && !to_disk {
+        return 0;
+    }
+    let root = fs.root_dir();
+    match what {
+        Change::Folder => match fs.create_dir(&root, &name.bytes[6..name.length]) {
+            Ok(_) => 0,
+            Err(_) => INPUT_OUTPUT,
+        },
+        Change::Remove => match fs.remove(&root, &name.bytes[6..name.length]) {
+            Ok(_) => 0,
+            // A file that a program just made isn't there yet.
+            Err(fatfs::Error::NotFound) => 0,
+            Err(_) => INPUT_OUTPUT,
+        },
+        Change::Rename => {
+            // Between the disk and other files there is only copying.
+            if !from_disk || !to_disk {
+                return OTHER_DEVICE;
+            }
+            if !keep(fs, files, store, archive) {
+                return INPUT_OUTPUT;
+            }
+            let _ = fs.remove(&root, &to.bytes[6..to.length]);
+            match fs.rename(&root, &name.bytes[6..name.length], &root, &to.bytes[6..to.length]) {
+                Ok(_) => 0,
+                Err(_) => INPUT_OUTPUT,
+            }
+        }
+    }
 }

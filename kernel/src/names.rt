@@ -1,0 +1,115 @@
+// Copyright 2026 The kernel-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Names of files. Each is a whole path without `.`, `..` or an empty part. The root's name is empty.
+
+/// The longest name.
+pub const LONGEST: usize = 200;
+
+ghost { from native.List use drop, take };
+
+#[derive(Clone, Copy)]
+pub struct Name {
+    pub bytes: [u8; 200],
+    pub length: usize,
+}
+
+/// The root's.
+#[total]
+pub fn root() -> Name
+    ensures { specs.Sized result × (specs.spelled result ≡ []) }
+{
+    Name { bytes: [0; 200], length: 0 }
+}
+
+/// Whether two texts are the same.
+#[total]
+pub fn same(a: &[u8], b: &[u8]) -> bool
+    ensures { (result ≡ true) ↔ (a.now ≡ b.now) }
+{
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// How long the name of the folder is that has `name`: up to its last slash.
+#[total]
+pub fn parent(name: &[u8]) -> usize
+    ensures { (result ≤ length name.now) × (take result name.now ≡ specs.above name.now) }
+{
+    let mut i = name.len();
+    while i > 0 {
+        i -= 1;
+        if name[i] == 47 {
+            return i;
+        }
+    }
+    0
+}
+
+/// Where the folder ends that `bytes` names after its last part, which begins at `start` with a slash, unless it is empty.
+#[total]
+fn finish(bytes: &[u8], start: usize) -> usize
+    requires { (start ≤ length bytes.now) × (start < length bytes.now → specs.at bytes.now start ≡ 47) }
+    ensures short { result ≤ length bytes.now }
+    ensures { take result bytes.now ≡ specs.enter (take start bytes.now) (drop (start + 1) bytes.now) }
+{
+    let n = bytes.len() - start;
+    if n <= 1 || (n == 2 && bytes[start + 1] == 46) {
+        start
+    } else if n == 3 && bytes[start + 1] == 46 && bytes[start + 2] == 46 {
+        parent(&bytes[..start])
+    } else {
+        bytes.len()
+    }
+}
+
+/// The name of what `path` leads to from the folder `base`. Nothing, if it is too long.
+#[total]
+pub fn resolve(base: &Name, path: &[u8]) -> Option<Name>
+    requires { specs.Sized base.now }
+    ensures { (n : _) → result ≡ Some n → specs.Sized n × (specs.spelled n ≡ specs.resolved (specs.spelled base.now) path.now) }
+{
+    let mut bytes = base.bytes;
+    let mut start = if path.len() != 0 && path[0] == 47 { 0 } else { base.length };
+    let mut n = start;
+    let mut i = 0;
+    while i < path.len() {
+        if path[i] == 47 {
+            start = finish(&bytes[..n], start);
+            n = start;
+        } else {
+            if n == start {
+                if n == LONGEST {
+                    return None;
+                }
+                bytes[n] = 47;
+                n += 1;
+            }
+            if n == LONGEST {
+                return None;
+            }
+            bytes[n] = path[i];
+            n += 1;
+        }
+        i += 1;
+    }
+    let length = finish(&bytes[..n], start);
+    Some(Name { bytes, length })
+}
+
+/// Whether `name` lies in the folder `folder`, or in one within it.
+#[total]
+pub fn within(name: &[u8], folder: &[u8]) -> bool
+    ensures { (result ≡ true) ↔ specs.Within name.now folder.now }
+{
+    name.len() > folder.len() && name[folder.len()] == 47 && same(&name[..folder.len()], folder)
+}

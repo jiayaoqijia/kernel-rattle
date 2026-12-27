@@ -1,0 +1,91 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the system calls about memory do. A name with `after_` is the state after it.
+
+from RattleGenerated.Prelude use
+    Bool, List, cond, eqb, false, length, max, min, true, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from Rattle.kernel.specs.Bytes use at
+from Rattle.kernel.specs.Paging use Closed, DoesProtect, Elsewhere, Full, Put, Reaches, Same, byte, entry, promised, rights
+
+abbrev pub error : ℕ → ℕ
+error e = 18446744073709551616 - e
+
+-- The program may not use the `n` bytes at `address` in this way, unless the machine has no frame left.
+abbrev pub Refused : ℕ → ℕ → List ℕ → List ℕ → ℕ → ℕ → Bool → Type 0
+Refused pages who tables after_owners address n write =
+    (s : ℕ) → Reaches who tables address n write s → Full pages after_owners
+
+abbrev pub DoesGive : ℕ → ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → ℕ → List ℕ → ℕ → Type 0
+DoesGive pages who tables user after_tables after_owners after_user address bytes result =
+    (Same who tables user after_tables after_user × Refused pages who tables after_owners address (length bytes) true
+     × (result ≡ error 14))
+    ⊎ ((s : ℕ) × Reaches who tables address (length bytes) true s × Put who tables user after_tables after_user s bytes
+       × (result ≡ 0))
+
+abbrev pub DoesTake : ℕ → ℕ → List ℕ → List ℕ → List ℕ → ℕ → List ℕ → Bool → Type 0
+DoesTake pages who tables user after_owners address after_out result =
+    ((result ≡ false) × Refused pages who tables after_owners address (length after_out) false)
+    ⊎ ((result ≡ true)
+       × ((s : ℕ) × Reaches who tables address (length after_out) false s
+          × ((i : ℕ) → i < length after_out → at after_out i ≡ byte tables user who (s + i))))
+
+-- The program has this text at `address`, and a zero after it.
+abbrev pub Text : ℕ → List ℕ → List ℕ → ℕ → List ℕ → Type 0
+Text who tables user address t =
+    ((i : ℕ) → i < length t → (at t i ≢ 0) × (byte tables user who (address + i) ≡ at t i))
+    × (byte tables user who (address + length t) ≡ 0) × (address + length t < 1073741824)
+
+abbrev pub writes : ℕ → Bool
+writes protection = eqb (protection / 2 % 2) 1
+
+abbrev pub runs : ℕ → Bool
+runs protection = eqb (protection / 4 % 2) 1
+
+-- New pages, all zeros: in a place where there were none, or, if the flags have 16, at `address` in place of what was there.
+abbrev pub DoesMap : ℕ → List ℕ → List ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+DoesMap who tables after_tables user address size protection flags result =
+    let count : ℕ = (size + 4095) / 4096 in
+    ((after_tables ≡ tables) × ((result ≡ error 22) ⊎ (result ≡ error 12)))
+    ⊎ ((first : ℕ) × (result ≡ first * 4096) × (16 ≤ first) × (first + count ≤ 262144)
+       × (Closed who 260095 tables first count ⊎ ((address ≡ result) × (flags / 16 % 2 ≡ 1)))
+       × ((v : ℕ) → first ≤ v → v < first + count
+          → entry after_tables who v ≡ promised (writes protection) (runs protection))
+       × Elsewhere who tables user after_tables user first count)
+
+-- The pages from `first` on are closed.
+abbrev pub DoesUnmap : ℕ → List ℕ → List ℕ → List ℕ → ℕ → ℕ → ℕ → Type 0
+DoesUnmap who tables after_tables user address size result =
+    let count : ℕ = (size + 4095) / 4096 in
+    ((after_tables ≡ tables) × (result ≡ error 22))
+    ⊎ ((first : ℕ) × (address ≡ first * 4096) × (first + count ≤ 262144) × (result ≡ 0)
+       × ((v : ℕ) → first ≤ v → v < first + count → rights (entry after_tables who v) ≡ 0)
+       × Elsewhere who tables user after_tables user first count)
+
+abbrev pub DoesGuard : ℕ → List ℕ → List ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+DoesGuard who tables after_tables user address size protection result =
+    let count : ℕ = (size + 4095) / 4096 in
+    ((after_tables ≡ tables) × (result ≡ error 22))
+    ⊎ ((first : ℕ) × (address ≡ first * 4096) × (first + count ≤ 262144)
+       × ((done : Bool) × (result ≡ cond done 0 (error 12))
+          × DoesProtect who tables after_tables user first count (writes protection) (runs protection) done))
+
+abbrev pub DoesAdvise : ℕ → List ℕ → List ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+DoesAdvise who tables after_tables user address size advice result =
+    let count : ℕ = (size + 4095) / 4096 in
+    ((after_tables ≡ tables) × ((result ≡ 0) ⊎ (result ≡ error 22)))
+    ⊎ ((first : ℕ) × (advice ≡ 4) × (address ≡ first * 4096) × (first + count ≤ 262144) × (result ≡ 0)
+       × ((v : ℕ) → first ≤ v → v < first + count → rights (entry after_tables who v) ≡ rights (entry tables who v))
+       × ((a : ℕ) → first ≤ a / 4096 → a / 4096 < first + count → byte after_tables user who a ≡ 0)
+       × Elsewhere who tables user after_tables user first count)
+
+-- The program's own data go up to `result` now. The pages between the old end and the new one are new, or closed.
+abbrev pub DoesStretch : ℕ → List ℕ → List ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+DoesStretch who tables after_tables user low high address result =
+    let old : ℕ = (high + 4095) / 4096 in
+    let new : ℕ = (address + 4095) / 4096 in
+    ((after_tables ≡ tables) × (result ≡ high))
+    ⊎ ((result ≡ address) × (low ≤ address)
+       × ((v : ℕ) → old ≤ v → v < new → (entry tables who v ≡ 0) × (entry after_tables who v ≡ promised true false))
+       × ((v : ℕ) → new ≤ v → v < old → rights (entry after_tables who v) ≡ 0)
+       × Elsewhere who tables user after_tables user (min old new) (max old new - min old new))

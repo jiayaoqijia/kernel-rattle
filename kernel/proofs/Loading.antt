@@ -1,0 +1,590 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Loading a program, and what it finds on its stack.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Loading ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Bool, List, Some, [], cond, drop, eqb, inl, inr, length, ltb, refl, take, true, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, set
+from std.Path use ap, subst, sym, ◌∙◌
+from native.List use
+    drop-take, get_or-append, get_or-drop, get_or-replicate, get_or-set-ne, get_or-set_same, get_or-take, length-drop, length-set, length-take,
+    length-take_of_le
+from Rattle.kernel.types use program-Plan, program-Segment, program-Words
+from Rattle.kernel.specs use
+    Apart, Arranged, DoesSay, InPlace, Listed, Loadable, Loaded, Planned, Put, Same, Sane, Spoken, Text, WordAt, WordIn, at, byte, cut, entry,
+    number, patch, place, promised, rights, said, segment, text, word
+from Rattle.kernel.crate.proofs.Memory use patch-inside, patch-length, patch-outside
+from Rattle.kernel.crate.proofs.Tables use
+    apart-trans, byte-absent, byte-same, kept-same, page-in, promised-even, rights-none, same-refl, same-trans
+from Rattle.kernel.crate.needs use
+    program-arrange-returns-clause-apart-goal,
+    program-arrange-returns-clause-arranged-goal,
+    program-list-cast-base-goal,
+    program-list-loop-i-preserved-goal,
+    program-list-overflow_add-base-3-goal,
+    program-load-loop-k-preserved-goal,
+    program-load-returns-in-None-clause-apart-goal,
+    program-say-returns-clause-does-goal,
+    program-say-returns-clause-spoken-goal
+
+-- ## Lists
+
+pub item-is : {A : Type 0} (l : List A) (d : A) (i : ℕ) {v : A} → get_elem? l i ≡ Some v → get_or l i d ≡ v
+item-is l d i {v} is = grind (get_elem?-eq-get_or l d {n = i}, at_bound l i is, is)
+
+range-is : (l : List ℕ) (i n : ℕ) → i + n ≤ length l → drop i (take (i + n) l) ≡ take n (drop i l)
+range-is l i n h = drop-take i (i + n) l ∙ ap (λ k. take k (drop i l)) omega
+
+whole-length : (l : List ℕ) (i n : ℕ) → i + n ≤ length l → length (take n (drop i l)) ≡ n
+whole-length l i n h = length-take_of_le n (drop i l) (omega (length-drop i l, h))
+
+-- ## Texts
+
+-- A text ends at its first zero, or at the end of the list, and past that `at` gives zero too.
+pub text-end : (l : List ℕ) → at l (text l) ≡ 0
+text-end [] = refl
+text-end (c ∷ l) =
+    elim (split c) [
+      inl z ↦ rw (stop c (text l) z) z
+    | inr n ↦ rw (more c (text l) n) (text-end l) ]
+  where
+    split : (c : ℕ) → (c ≡ 0) ⊎ (c ≢ 0)
+    split c = grind
+    stop : (c n : ℕ) → c ≡ 0 → cond (eqb c 0) 0 (suc n) ≡ 0
+    stop c n h = grind_qf (h)
+    more : (c n : ℕ) → c ≢ 0 → cond (eqb c 0) 0 (suc n) ≡ suc n
+    more c n h = grind_qf (h)
+
+pub text-most : (l : List ℕ) → text l ≤ length l
+text-most [] = omega
+text-most (c ∷ l) = grind (text-most l)
+
+pub cut-length : (l : List ℕ) → length (cut l) ≡ text l
+cut-length l = length-take_of_le (text l) l (text-most l)
+
+pub cut-at : (l : List ℕ) (i : ℕ) → i < length (cut l) → at (cut l) i ≡ at l i
+cut-at l i h = get_or-take (text l) l i 0 (omega (h, cut-length l))
+
+pub text-some : (l : List ℕ) (i : ℕ) → i < text l → at l i ≢ 0
+text-some [] i h = absurd (omega h)
+text-some (c ∷ l) zero h = grind_qf (h)
+text-some (c ∷ l) (suc i) h = text-some l i (go c (text l) h)
+  where
+    go : (c n : ℕ) → suc i < cond (eqb c 0) 0 (suc n) → i < n
+    go c n h = grind_qf (h)
+
+-- Lists that agree up to the first zero have the same text.
+pub cut-same : (l m : List ℕ) → ((i : ℕ) → i ≤ text l → at m i ≡ at l i) → cut m ≡ cut l
+cut-same [] [] h = refl
+cut-same [] (d ∷ m) h = let z : d ≡ 0 = h zero omega in rw z refl
+cut-same (c ∷ l) [] h = let z : c ≡ 0 = sym (h zero omega) in rw z refl
+cut-same (c ∷ l) (d ∷ m) h =
+    let same : d ≡ c = h zero omega in
+    elim (split c) [
+      inl z ↦ rw (same, z) refl
+    | inr n ↦
+        rw same
+          (go c l m n
+            (cut-same l m (λ i i≤. h (suc i) (let more_ : text (c ∷ l) ≡ suc (text l) = more c (text l) n in omega (more_, i≤))))) ]
+  where
+    split : (c : ℕ) → (c ≡ 0) ⊎ (c ≢ 0)
+    split c = grind
+    more : (c n : ℕ) → c ≢ 0 → cond (eqb c 0) 0 (suc n) ≡ suc n
+    more c n h = grind_qf (h)
+    go : (c : ℕ) (l m : List ℕ) → c ≢ 0 → cut m ≡ cut l → cut (c ∷ m) ≡ cut (c ∷ l)
+    go c l m n e = rw (more c (text m) n, more c (text l) n) (ap (λ t. c ∷ t) e)
+
+-- Past its end, a list gives zeros.
+pub at-past : (l : List ℕ) (i : ℕ) → length l ≤ i → at l i ≡ 0
+at-past [] i h = refl
+at-past (c ∷ l) zero h = absurd (omega h)
+at-past (c ∷ l) (suc i) h = at-past l i (omega h)
+
+-- ## Loading
+
+put-after : (who : ℕ) (t₁ u₁ t₂ u₂ u₃ b : List ℕ) (s : ℕ) → s + length b ≤ 1073741824
+    → Same who t₁ u₁ t₂ u₂ → Put who t₂ u₂ t₂ u₃ s b → Put who t₁ u₁ t₂ u₃ s b
+put-after who t₁ u₁ t₂ u₂ u₃ b s fits a p =
+    ((λ v v<. p.0 v v< ∙ a.0 v v<), p.1, λ x x< where_. p.2 x x< where_ ∙ a.1 x x<)
+
+-- Promised pages change nothing for the others.
+promise-apart : (tables after user : List ℕ) (who first count : ℕ)
+    → ((w v : ℕ) → w < 16 → v < 262144 → (w ≢ who) ⊎ (v < first) ⊎ (first + count ≤ v) → entry after w v ≡ entry tables w v)
+    → Apart who tables user after user
+promise-apart tables after user who first count h w w< ne = kept-same tables after user w (λ v v<. h w v w< v< (inl ne))
+
+pub program-load-returns-in-None-clause-apart {𝓁} : program-load-returns-in-None-clause-apart-goal {𝓁}
+program-load-returns-in-None-clause-apart known =
+    rw (known.end-tables, known.end-user)
+      (apart-trans known.args.who known.args.tables.old known.args.user.old known.loop-k.tables known.loop-k.user _ _
+        known.loop-k.invariant.1
+        (apart-trans known.args.who known.loop-k.tables known.loop-k.user known.borrow-promise.new known.loop-k.user _ _
+          (promise-apart known.loop-k.tables known.borrow-promise.new known.loop-k.user known.args.who _ _ known.promise.ensures.outside)
+          known.reach.ensures.apart))
+
+pub program-load-loop-k-preserved {𝓁} : program-load-loop-k-preserved-goal {𝓁}
+program-load-loop-k-preserved known =
+    let old : _ = known.loop-k.invariant in
+    let who : ℕ = known.args.who in
+    let s : program-Segment = known.segment-s.result in
+    let image : List ℕ = known.args.image.now in
+    let plan : program-Plan = known.args.plan.now in
+    let here : ℕ = known.loop-k.k in
+    let planned : _ = known.requires.4 in
+    let this : segment image plan.table here ≡ s = sym known.segment-s.ensures.value in
+    elim known.after-if-kind-eq1.branch [
+      inl way ↦
+        let loads : Loadable (segment image plan.table here)
+          = subst (λ g. Loadable g) (sym this) (way.if-kind-eq1.is, way.if-size-ne0.is) in
+        let good : (65536 ≤ plan.shift + s.address) × (plan.shift + s.address + s.size ≤ plan.end) × (s.kept ≤ s.size)
+              × (s.offset + s.kept ≤ length image)
+          = subst (λ g. (65536 ≤ plan.shift + g.address) × (plan.shift + g.address + g.size ≤ plan.end) × (g.kept ≤ g.size)
+                        × (g.offset + g.kept ≤ length image))
+              this (planned.10 here known.loop-k-test.is loads) in
+        let order : (j : ℕ) → j < here → Loadable (segment image plan.table j)
+              → (plan.shift + (segment image plan.table j).address + (segment image plan.table j).size + 4095) / 4096
+                ≤ (plan.shift + s.address) / 4096
+          = λ j j< l.
+              subst (λ g. (plan.shift + (segment image plan.table j).address + (segment image plan.table j).size + 4095) / 4096
+                          ≤ (plan.shift + g.address) / 4096)
+                this (planned.11 j here j< known.loop-k-test.is l loads) in
+        let first : ℕ = way.first.result in
+        let last : ℕ = way.last.result in
+        let first-is : first ≡ (plan.shift + s.address) / 4096 = way.first.is ∙ ap (λ a. a / 4096) way.address.is in
+        let last-is : last ≡ (plan.shift + s.address + s.size + 4095) / 4096
+          = way.last.is ∙ ap (λ a. (a + s.size + 4095) / 4096) way.address.is in
+        let t₀ : List ℕ = known.loop-k.tables in
+        let u₀ : List ℕ = known.loop-k.user in
+        let t₁ : List ℕ = way.borrow-promise.new in
+        let w : Bool = eqb (s.flags / 2 % 2) 1 in
+        let r : Bool = eqb (s.flags % 2) 1 in
+        let size : 0 < s.size = omega (way.if-size-ne0.is) in
+        let ends : plan.shift + s.address + s.size ≤ 1073741824 = omega (good.1, planned.8, known.requires.2) in
+        let last< : last ≤ 262144 = omega (ends, last-is) in
+        let some : first ≤ last = omega (first-is, last-is) in
+        let count : first + (last - first) ≡ last = omega (some) in
+        let in_ : (v : ℕ) → first ≤ v → v < last → entry t₁ who v ≡ promised w r
+          = λ v a b. way.promise.ensures.inside v a (omega (b, count)) in
+        let out : (v : ℕ) → v < 262144 → (v < first) ⊎ (last ≤ v) → entry t₁ who v ≡ entry t₀ who v
+          = λ v v< c. way.promise.ensures.outside who v known.requires.1 v<
+              (inr (elim c [ inl a ↦ inl a | inr b ↦ inr (omega (b, count)) ])) in
+        let zero_ : (a : ℕ) → first ≤ a / 4096 → a / 4096 < last → byte t₁ u₀ who a ≡ 0
+          = λ a x y. byte-absent t₁ u₀ who a (ap (λ e. e % 2) (in_ (a / 4096) x y) ∙ promised-even w r) in
+        let calm : (a : ℕ) → a < 1073741824 → (a / 4096 < first) ⊎ (last ≤ a / 4096) → byte t₁ u₀ who a ≡ byte t₀ u₀ who a
+          = λ a a< c. byte-same t₀ u₀ t₁ u₀ who a (out (a / 4096) (page-in a a<) c) (λ _. refl) in
+        let t : List ℕ = way.if-kept-ne0.tables in
+        let u : List ℕ = way.if-kept-ne0.user in
+        let step : Sane known.args.pages t way.if-kept-ne0.owners u × Apart who t₁ u₀ t u
+              × ((v : ℕ) → v < 262144 → rights (entry t who v) ≡ rights (entry t₁ who v))
+              × ((i : ℕ) → i < s.size → byte t u who (plan.shift + s.address + i) ≡ cond (ltb i s.kept) (at image (s.offset + i)) 0)
+              × ((a : ℕ) → a < 1073741824 → (a / 4096 < first) ⊎ (last ≤ a / 4096) → byte t u who a ≡ byte t₁ u₀ who a)
+          = elim way.if-kept-ne0.branch [
+              inl x ↦
+                let hit : _ = (x.reach.ensures.hit x.in-Some.field-0 x.in-Some.is).0 in
+                let place_ : x.in-Some.field-0 ≡ plan.shift + s.address = omega (hit.0, way.address.is) in
+                let b : List ℕ = x.index-bytes.result.now in
+                let b-is : b ≡ take s.kept (drop s.offset image)
+                  = x.index-bytes.ensures.value ∙ range-is image s.offset s.kept good.3 in
+                let b-long : length b ≡ s.kept = ap length b-is ∙ whole-length image s.offset s.kept good.3 in
+                let put : Put who t₁ u₀ x.borrow-reach.new x.borrow-deliver.new (plan.shift + s.address) b
+                  = subst (λ n. Put who t₁ u₀ x.borrow-reach.new x.borrow-deliver.new n b) place_
+                      (put-after who t₁ u₀ x.borrow-reach.new x.borrow-reach-then-kept-ne0-2.new x.borrow-deliver.new b x.in-Some.field-0
+                        (omega (hit.1, b-long)) x.reach.ensures.same x.deliver.ensures.put) in
+                rw (x.tables-is, x.owners-is, x.user-is)
+                  ( ( x.reach.ensures.sane.0, x.reach.ensures.sane.1, x.deliver.ensures.long ∙ x.reach.ensures.sane.2
+                    , x.reach.ensures.sane.3, x.reach.ensures.sane.4 )
+                  , apart-trans who t₁ u₀ x.borrow-reach.new x.borrow-reach-then-kept-ne0-2.new x.borrow-reach.new x.borrow-deliver.new
+                      x.reach.ensures.apart x.deliver.ensures.apart
+                  , put.0
+                  , (λ i i<.
+                      let cases : (i < s.kept) ⊎ (s.kept ≤ i) = omega in
+                      elim cases [
+                        inl a ↦
+                          put.1 i (omega (a, b-long)) ∙ ap (λ l. at l i) b-is
+                          ∙ get_or-take s.kept (drop s.offset image) i 0 a ∙ get_or-drop s.offset image i 0
+                          ∙ sym (yes_ i s.kept (at image (s.offset + i)) a)
+                      | inr z ↦
+                          put.2 (plan.shift + s.address + i) (omega (i<, ends)) (inr (omega (z, b-long)))
+                          ∙ zero_ (plan.shift + s.address + i) (omega (first-is)) (omega (last-is, i<))
+                          ∙ sym (no_ i s.kept (at image (s.offset + i)) z) ])
+                  , λ a a< c.
+                      put.2 a a<
+                        (elim c [
+                          inl l ↦ inl (omega (l, first-is))
+                        | inr g ↦ inr (omega (g, last-is, b-long, good.2)) ]) )
+            | inr x ↦
+                rw (x.tables-is, x.owners-is, x.user-is)
+                  ( way.promise.ensures.sane, (λ w _ _. same-refl t₁ u₀ w), (λ _ _. refl)
+                  , (λ i i<.
+                      zero_ (plan.shift + s.address + i) (omega (first-is)) (omega (last-is, i<))
+                      ∙ sym (no_ i s.kept (at image (s.offset + i)) (omega (x.if-kept-ne0.is))))
+                  , (λ _ _ _. refl) ) ] in
+        rw (way.tables-is, way.owners-is, way.user-is)
+          ( step.0
+          , apart-trans who known.args.tables.old known.args.user.old t₀ u₀ t u old.1
+              (apart-trans who t₀ u₀ t₁ u₀ t u
+                (promise-apart t₀ t₁ u₀ who first (last - first) way.promise.ensures.outside) step.1)
+          , omega (known.k.is, known.loop-k-test.is)
+          , (λ v v< all.
+              let high : last ≤ v
+                = omega ( last-is
+                        , subst (λ g. (plan.shift + g.address + g.size + 4095) / 4096 ≤ v) this (all here (omega (known.k.is)) loads) ) in
+              rights-none (entry t who v)
+                (step.2 v v< ∙ ap rights (out v v< (inr high) ∙ old.3 v v< (λ j j<. all j (omega (j<, known.k.is))))))
+          , λ j j< loads_.
+              let cases : (j < here) ⊎ (j ≡ here) = omega (j<, known.k.is) in
+              elim cases [
+                inl before ↦
+                  let was : _ = old.4 j before loads_ in
+                  let g : program-Segment = segment image plan.table j in
+                  let under : (plan.shift + g.address + g.size + 4095) / 4096 ≤ first = omega (order j before loads_, first-is) in
+                  ( (λ i i<.
+                      let a< : plan.shift + g.address + i < 1073741824 = omega (i<, under, some, last<) in
+                      let low : (plan.shift + g.address + i) / 4096 < first = omega (i<, under) in
+                      step.4 (plan.shift + g.address + i) a< (inl low) ∙ calm (plan.shift + g.address + i) a< (inl low) ∙ was.0 i i<)
+                  , λ v a b.
+                      let low : v < first = omega (b, under) in
+                      let v< : v < 262144 = omega (low, some, last<) in
+                      step.2 v v< ∙ ap rights (out v v< (inl low)) ∙ was.1 v a b )
+              | inr last_ ↦
+                  subst (λ g. InPlace image t u who plan.shift g)
+                    (sym (ap (segment image plan.table) last_ ∙ this))
+                    ( step.3
+                    , λ v a b.
+                        let v< : v < last = omega (b, last-is) in
+                        step.2 v (omega (v<, last<)) ∙ ap rights (in_ v (omega (a, first-is)) v<) ) ] )
+    | inr way ↦
+        let not_ : Loadable (segment image plan.table here) → ⊥
+          = λ l.
+              let l′ : Loadable s = subst (λ g. Loadable g) this l in
+              elim way.not-then-kind-eq1.branch [
+                inl n ↦ n.if-kind-eq1.is l′.0
+              | inr n ↦ l′.1 n.if-size-ne0.is ] in
+        rw (way.tables-is, way.owners-is, way.user-is)
+          ( old.0, old.1, omega (known.k.is, known.loop-k-test.is)
+          , (λ v v< all. old.3 v v< (λ j j<. all j (omega (j<, known.k.is))))
+          , λ j j< loads_.
+              let cases : (j < here) ⊎ (j ≡ here) = omega (j<, known.k.is) in
+              elim cases [
+                inl before ↦ old.4 j before loads_
+              | inr last_ ↦ absurd (not_ (subst (λ n. Loadable (segment image plan.table n)) last_ loads_)) ] ) ]
+  where
+    yes_ : (i k x : ℕ) → i < k → cond (ltb i k) x 0 ≡ x
+    yes_ i k x h = grind_qf (h)
+    no_ : (i k x : ℕ) → k ≤ i → cond (ltb i k) x 0 ≡ 0
+    no_ i k x h = grind_qf (h)
+
+-- ## Saying a text
+
+-- The words after `t` came at the end, with `n` arguments.
+abbrev pub longer : program-Words → List ℕ → ℕ → program-Words
+longer w t n =
+    record { bytes = set (patch w.bytes w.length t) (w.length + length t) 0; length = w.length + (length t + 1)
+           ; starts = set w.starts w.count w.length; arguments = n; count = w.count + 1 }
+
+-- The new text is there, the others are as before, and all end inside what is used.
+pub longer-says : (w : program-Words) (t : List ℕ) (n : ℕ) → Spoken w → w.count < 2048 → w.length + length t < 65536 → n ≤ w.count + 1
+    → Spoken (longer w t n) × (said (longer w t n) w.count ≡ cut t)
+      × ((k : ℕ) → k < w.count → said (longer w t n) k ≡ said w k)
+longer-says w t n ok few fits n≤ =
+    ( ( length-set (patch w.bytes w.length t) (w.length + length t) 0 ∙ long, length-set w.starts w.count w.length ∙ ok.1, omega (fits)
+      , omega (few), n≤, ends )
+    , new, others )
+  where
+    long : length (patch w.bytes w.length t) ≡ 65536
+    long = patch-length w.bytes w.length t (omega (ok.0, fits)) ∙ ok.0
+    bytes : List ℕ
+    bytes = (longer w t n).bytes
+    low : (a : ℕ) → a < w.length → at (longer w t n).bytes a ≡ at w.bytes a
+    low a a< =
+        get_or-set-ne (patch w.bytes w.length t) (w.length + length t) a 0 0 (λ e. absurd (omega (e, a<)))
+        ∙ patch-outside w.bytes w.length t (omega (ok.0, fits)) a (inl a<)
+    high : (i : ℕ) → i ≤ length t → at (longer w t n).bytes (w.length + i) ≡ at t i
+    high i i≤ =
+        let cases : (i < length t) ⊎ (i ≡ length t) = omega (i≤) in
+        elim cases [
+          inl i< ↦
+            get_or-set-ne (patch w.bytes w.length t) (w.length + length t) (w.length + i) 0 0 (λ e. absurd (omega (e, i<)))
+            ∙ patch-inside w.bytes w.length t (omega (ok.0, fits)) i i<
+        | inr e ↦
+            ap (λ j. at (longer w t n).bytes (w.length + j)) e
+            ∙ get_or-set_same (patch w.bytes w.length t) (w.length + length t) 0 0 (omega (long, fits))
+            ∙ sym (at-past t i (omega (e))) ]
+    start-new : get_or (longer w t n).starts w.count 0 ≡ w.length
+    start-new = get_or-set_same w.starts w.count w.length 0 (omega (ok.1, few))
+    start-old : (k : ℕ) → k < w.count → get_or (longer w t n).starts k 0 ≡ get_or w.starts k 0
+    start-old k k< = get_or-set-ne w.starts w.count k w.length 0 (λ e. absurd (omega (e, k<)))
+    new : said (longer w t n) w.count ≡ cut t
+    new =
+        ap (λ a. cut (drop a (longer w t n).bytes)) start-new
+        ∙ cut-same t (drop w.length (longer w t n).bytes)
+            (λ i i≤. get_or-drop w.length (longer w t n).bytes i 0 ∙ high i (omega (i≤, text-most t)))
+    others : (k : ℕ) → k < w.count → said (longer w t n) k ≡ said w k
+    others k k< =
+        let a : ℕ = get_or w.starts k 0 in
+        ap (λ a. cut (drop a (longer w t n).bytes)) (start-old k k<)
+        ∙ cut-same (drop a w.bytes) (drop a (longer w t n).bytes)
+            (λ i i≤.
+              get_or-drop a (longer w t n).bytes i 0
+              ∙ low (a + i) (omega (i≤, cut-length (drop a w.bytes), ok.5 k k<))
+              ∙ sym (get_or-drop a w.bytes i 0))
+    ends : (k : ℕ) → k < w.count + 1
+        → get_or (longer w t n).starts k 0 + length (said (longer w t n) k) < w.length + (length t + 1)
+    ends k k< =
+        let cases : (k < w.count) ⊎ (k ≡ w.count) = omega (k<) in
+        elim cases [
+          inl b ↦ omega (start-old k b, ap length (others k b), ok.5 k b)
+        | inr e ↦
+            subst (λ k. get_or (longer w t n).starts k 0 + length (said (longer w t n) k) < w.length + (length t + 1)) (sym e)
+              (omega (start-new, ap length new, cut-length t, text-most t)) ]
+
+pub program-say-returns-clause-spoken {𝓁} : program-say-returns-clause-spoken-goal {𝓁}
+program-say-returns-clause-spoken known =
+    let w : program-Words = known.args.words.old in
+    let t : List ℕ = known.args.text.now in
+    let n : ℕ = known.if-argument.words-arguments in
+    let after : known.args.words.new ≡ longer w t n
+      = known.end-words ∙ rw (known.put.ensures.value, known.len-2.ensures.value, known.len-3.ensures.value) refl in
+    let few : w.count < 2048 = omega (known.if-count-eq2048.is, known.requires.3) in
+    let n≤ : n ≤ w.count + 1
+      = elim known.if-argument.branch [
+          inl x ↦ omega (x.words-arguments-is) | inr x ↦ omega (x.words-arguments-is, known.requires.4) ] in
+    subst (λ x. Spoken x) (sym after)
+      (longer-says w t n known.requires few (omega (known.if-length-len.is, known.len.ensures.value)) n≤).0
+
+pub program-say-returns-clause-does {𝓁} : program-say-returns-clause-does-goal {𝓁}
+program-say-returns-clause-does known =
+    let w : program-Words = known.args.words.old in
+    let t : List ℕ = known.args.text.now in
+    let n : ℕ = known.if-argument.words-arguments in
+    let after : known.args.words.new ≡ longer w t n
+      = known.end-words ∙ rw (known.put.ensures.value, known.len-2.ensures.value, known.len-3.ensures.value) refl in
+    let few : w.count < 2048 = omega (known.if-count-eq2048.is, known.requires.3) in
+    let n≤ : n ≤ w.count + 1
+      = elim known.if-argument.branch [
+          inl x ↦ omega (x.words-arguments-is) | inr x ↦ omega (x.words-arguments-is, known.requires.4) ] in
+    let n-is : n ≡ cond known.args.argument (w.count + 1) w.arguments
+      = elim known.if-argument.branch [
+          inl x ↦ x.words-arguments-is ∙ sym (ap (λ b. cond b (w.count + 1) w.arguments) x.if-argument.is)
+        | inr x ↦ x.words-arguments-is ∙ sym (ap (λ b. cond b (w.count + 1) w.arguments) x.if-argument.is) ] in
+    let says : _ = longer-says w t n known.requires few (omega (known.if-length-len.is, known.len.ensures.value)) n≤ in
+    subst (λ x. DoesSay w x t known.args.argument true) (sym after) (inr (refl, refl, n-is, says.1, says.2))
+
+-- ## The words on the stack
+
+zero-word : (i : ℕ) → i < 8 → at (word 0) i ≡ 0
+zero-word zero _ = refl
+zero-word (suc zero) _ = refl
+zero-word (suc (suc zero)) _ = refl
+zero-word (suc (suc (suc zero))) _ = refl
+zero-word (suc (suc (suc (suc zero)))) _ = refl
+zero-word (suc (suc (suc (suc (suc zero))))) _ = refl
+zero-word (suc (suc (suc (suc (suc (suc zero)))))) _ = refl
+zero-word (suc (suc (suc (suc (suc (suc (suc zero))))))) _ = refl
+zero-word (suc (suc (suc (suc (suc (suc (suc (suc i)))))))) h = absurd (omega h)
+
+-- A word that is written is there.
+word-new : (l : List ℕ) (a p b q : ℕ) → a + 8 ≤ length l → a ≡ b → p ≡ q → WordIn (patch l a (word p)) b q
+word-new l a p b q fits e f i i< =
+    ap (λ x. at (patch l a (word p)) (x + i)) (sym e) ∙ patch-inside l a (word p) (omega (fits)) i i< ∙ ap (λ x. at (word x) i) f
+
+-- And one elsewhere stays.
+word-old : (l : List ℕ) (a : ℕ) (s : List ℕ) (b q : ℕ) → a ≤ length l → (b + 8 ≤ a) ⊎ (a + length s ≤ b) → WordIn l b q
+    → WordIn (patch l a s) b q
+word-old l a s b q ok where_ was i i< =
+    patch-outside l a s ok (b + i) (elim where_ [ inl x ↦ inl (omega (x, i<)) | inr x ↦ inr (omega (x)) ]) ∙ was i i<
+
+listed-old : (w : program-Words) (base : ℕ) (l : List ℕ) (a : ℕ) (s : List ℕ) → w.arguments ≤ w.count → a ≤ length l
+    → 24 + w.count * 8 ≤ a → Listed w base l → Listed w base (patch l a s)
+listed-old w base l a s args ok far was =
+    ( word-old l a s 0 w.arguments ok (inl (omega (far))) was.0
+    , (λ k k<. word-old l a s (8 + k * 8) (place w base k) ok (inl (omega (far, k<, args))) (was.1 k k<))
+    , word-old l a s (8 + w.arguments * 8) 0 ok (inl (omega (far, args))) was.2
+    , (λ k k≥ k<. word-old l a s (16 + k * 8) (place w base k) ok (inl (omega (far, k<))) (was.3 k k≥ k<))
+    , word-old l a s (16 + w.count * 8) 0 ok (inl (omega (far))) was.4 )
+
+-- The loop's invariant, at variables.
+abbrev pub Filling : program-Words → ℕ → List ℕ → ℕ → ℕ → Type 0
+Filling w base l i a =
+    (length l ≡ 82432) × (i ≤ w.count) × (i ≤ w.arguments → a ≡ 8 + i * 8) × (w.arguments < i → a ≡ 16 + i * 8)
+    × WordIn l 0 w.arguments × ((k : ℕ) → k < w.arguments → k < i → WordIn l (8 + k * 8) (place w base k))
+    × WordIn l (8 + w.arguments * 8) 0
+    × ((k : ℕ) → w.arguments ≤ k → k < i → WordIn l (16 + k * 8) (place w base k))
+    × ((b : ℕ) → a ≤ b → at l b ≡ 0)
+
+filling-next : (w : program-Words) (base : ℕ) (l : List ℕ) (i was a p : ℕ) → w.count ≤ 2048 → Filling w base l i was → i < w.count
+    → ((i ≡ w.arguments) × (a ≡ was + 8)) ⊎ ((i ≢ w.arguments) × (a ≡ was)) → p ≡ place w base i
+    → Filling w base (patch l a (word p)) (i + 1) (a + 8)
+filling-next w base l i was a p few old i< how p-is =
+    ( patch-length l a (word p) fits ∙ old.0, omega (i<)
+    , (λ h. elim where_ [ inl x ↦ omega (x.1) | inr x ↦ absurd (omega (x.0, h)) ])
+    , (λ h. elim where_ [ inl x ↦ absurd (omega (x.0, h)) | inr x ↦ omega (x.1) ])
+    , word-old l a (word p) 0 w.arguments ok (inl (elim where_ [ inl x ↦ omega (x.1) | inr x ↦ omega (x.1) ])) old.4
+    , (λ k k< k<i.
+        let cases : (k < i) ⊎ (k ≡ i) = omega (k<i) in
+        elim cases [
+          inl b ↦
+            word-old l a (word p) (8 + k * 8) (place w base k) ok
+              (inl (elim where_ [ inl x ↦ omega (x.1, b) | inr x ↦ omega (x.1, b) ])) (old.5 k k< b)
+        | inr e ↦
+            word-new l a p (8 + k * 8) (place w base k) fits
+              (elim where_ [ inl x ↦ omega (x.1, e) | inr x ↦ absurd (omega (x.0, e, k<)) ]) (p-is ∙ ap (place w base) (sym e)) ])
+    , word-old l a (word p) (8 + w.arguments * 8) 0 ok
+        (elim where_ [ inl x ↦ inr (omega (x.0, x.1)) | inr x ↦ inl (omega (x.0, x.1)) ]) old.6
+    , (λ k k≥ k<i.
+        let cases : (k < i) ⊎ (k ≡ i) = omega (k<i) in
+        elim cases [
+          inl b ↦
+            word-old l a (word p) (16 + k * 8) (place w base k) ok
+              (inl (elim where_ [ inl x ↦ absurd (omega (x.0, b, k≥)) | inr x ↦ omega (x.1, b) ])) (old.7 k k≥ b)
+        | inr e ↦
+            word-new l a p (16 + k * 8) (place w base k) fits
+              (elim where_ [ inl x ↦ absurd (omega (x.0, e, k≥)) | inr x ↦ omega (x.1, e) ]) (p-is ∙ ap (place w base) (sym e)) ])
+    , λ b b≥. patch-outside l a (word p) ok b (inr b≥) ∙ old.8 b (elim how [ inl x ↦ omega (x.1, b≥) | inr x ↦ omega (x.1, b≥) ]) )
+  where
+    where_ : ((i < w.arguments) × (a ≡ 8 + i * 8)) ⊎ ((w.arguments ≤ i) × (a ≡ 16 + i * 8))
+    where_ =
+        let cases : (i < w.arguments) ⊎ (i ≡ w.arguments) ⊎ (w.arguments < i) = omega in
+        elim cases [
+          inl b ↦ inl (b, elim how [ inl x ↦ absurd (omega (x.0, b)) | inr x ↦ x.1 ∙ old.2 (omega (b)) ])
+        | inr r ↦ elim r [
+            inl e ↦ inr (omega (e), elim how [ inl x ↦ omega (x.1, old.2 (omega (e))) | inr x ↦ absurd (x.0 e) ])
+          | inr g ↦ inr (omega (g), elim how [ inl x ↦ absurd (omega (x.0, g)) | inr x ↦ x.1 ∙ old.3 g ]) ] ]
+    fits : a + 8 ≤ length l
+    fits = elim where_ [ inl x ↦ omega (x.1, i<, few, old.0) | inr x ↦ omega (x.1, i<, few, old.0) ]
+    ok : a ≤ length l
+    ok = omega (fits)
+
+-- Text `i` begins below the end of what is used.
+starts-low : (w : program-Words) (i : ℕ) {v : ℕ} → Spoken w → i < w.count → get_elem? w.starts i ≡ Some v → v < 65536
+starts-low w i ok i< is = omega (item-is w.starts 0 i is, ok.5 i i<, ok.2)
+
+pub program-list-overflow_add-base-3 {𝓁} : program-list-overflow_add-base-3-goal {𝓁}
+program-list-overflow_add-base-3 known =
+    omega ( starts-low known.args.words.now known.loop-i.i known.requires.0 known.loop-i-test.is known.element-words-starts.is
+          , known.requires.1, known.middle.is, known.requires.0.3 )
+
+pub program-list-cast-base {𝓁} : program-list-cast-base-goal {𝓁}
+program-list-cast-base known =
+    omega ( starts-low known.args.words.now known.loop-i.i known.requires.0 known.loop-i-test.is known.element-words-starts.is
+          , known.requires.1, known.middle.is, known.requires.0.3 )
+
+pub program-list-loop-i-preserved {𝓁} : program-list-loop-i-preserved-goal {𝓁}
+program-list-loop-i-preserved known =
+    let w : program-Words = known.args.words.now in
+    let start_ : get_or w.starts known.loop-i.i 0 ≡ known.element-words-starts.value
+      = item-is w.starts 0 known.loop-i.i known.element-words-starts.is in
+    rw (known.put_word-2.ensures.value, known.at.is, known.i.is)
+      (filling-next w known.args.base known.loop-i.block known.loop-i.i known.loop-i.at known.if-i-arguments.at
+        (known.args.base + known.middle.result + 16 + known.element-words-starts.value) known.requires.0.3 known.loop-i.invariant
+        known.loop-i-test.is
+        (elim known.if-i-arguments.branch [
+          inl x ↦ inl (x.if-i-arguments.is, x.at-is ∙ x.at.is)
+        | inr x ↦ inr (x.if-i-arguments.is, x.at-is) ])
+        (omega (start_, known.middle.is)))
+
+-- ## The stack
+
+-- What lies in the block lies in the program's memory too, so the words lead to the texts there.
+arranged : (w : program-Words) (block t u : List ℕ) (who base size : ℕ) → Spoken w
+    → size ≡ (8 * (w.count + 34) + 16 + w.length + 15) / 16 * 16 → base ≡ 1073741824 - size
+    → ((a : ℕ) → a < size → byte t u who (base + a) ≡ at block a) → Listed w base block
+    → ((i : ℕ) → i < w.length → at block (8 * (w.count + 34) + 16 + i) ≡ at w.bytes i) → Arranged w t u who base
+arranged w block t u who base size ok size-is base-is there listed texts =
+    ( omega (base-is, size-is), omega (base-is, size-is)
+    , seen base 0 w.arguments omega (omega (large)) listed.0
+    , (λ k k<.
+        ( place w base k, seen (base + 8 + k * 8) (8 + k * 8) (place w base k) omega (omega (k<, large, ok.4)) (listed.1 k k<)
+        , text_ k (omega (k<, ok.4)) ))
+    , seen (base + 8 + w.arguments * 8) (8 + w.arguments * 8) 0 omega (omega (large, ok.4)) listed.2
+    , (λ k k≥ k<.
+        ( place w base k, seen (base + 16 + k * 8) (16 + k * 8) (place w base k) omega (omega (k<, large)) (listed.3 k k≥ k<)
+        , text_ k k< ))
+    , seen (base + 16 + w.count * 8) (16 + w.count * 8) 0 omega (omega (large)) listed.4 )
+  where
+    large : 8 * (w.count + 34) + 16 + w.length ≤ size
+    large = omega (size-is)
+    small : size ≤ 82432
+    small = omega (size-is, ok.2, ok.3)
+    seen : (x a p : ℕ) → x ≡ base + a → a + 8 ≤ size → WordIn block a p → WordAt t u who x p
+    seen x a p e fits is i i< =
+        ap (byte t u who) (let q : x + i ≡ base + (a + i) = omega (e) in q) ∙ there (a + i) (omega (fits, i<)) ∙ is i i<
+    letter : (k i : ℕ) → get_or w.starts k 0 + i < w.length
+        → byte t u who (place w base k + i) ≡ at (drop (get_or w.starts k 0) w.bytes) i
+    letter k i h =
+        ap (byte t u who)
+          (let q : place w base k + i ≡ base + (8 * (w.count + 34) + 16 + (get_or w.starts k 0 + i)) = omega in q)
+        ∙ there (8 * (w.count + 34) + 16 + (get_or w.starts k 0 + i)) (omega (h, large))
+        ∙ texts (get_or w.starts k 0 + i) h ∙ sym (get_or-drop (get_or w.starts k 0) w.bytes i 0)
+    text_ : (k : ℕ) → k < w.count → Text who t u (place w base k) (said w k)
+    text_ k k< =
+        let rest : List ℕ = drop (get_or w.starts k 0) w.bytes in
+        ( (λ i i<.
+            let same : at (said w k) i ≡ at rest i = cut-at rest i i< in
+            ( (λ z. text-some rest i (omega (i<, cut-length rest)) (sym same ∙ z))
+            , letter k i (omega (i<, ok.5 k k<)) ∙ sym same ))
+        , letter k (length (said w k)) (ok.5 k k<) ∙ ap (at rest) (cut-length rest) ∙ text-end rest
+        , omega (ok.5 k k<, large, base-is, small) )
+
+pub program-arrange-returns-clause-apart {𝓁} : program-arrange-returns-clause-apart-goal {𝓁}
+program-arrange-returns-clause-apart known =
+    rw (known.end-tables, known.end-user)
+      (apart-trans known.args.who known.args.tables.old known.args.user.old known.borrow-promise.new known.args.user.old _ _
+        (promise-apart known.args.tables.old known.borrow-promise.new known.args.user.old known.args.who 260096 2048 known.promise.ensures.outside)
+        (elim known.match-reach.branch [
+            inl way ↦ rw way.user-is known.reach.ensures.apart
+          | inr way ↦
+              rw way.user-is
+                (apart-trans known.args.who known.borrow-promise.new known.args.user.old known.borrow-reach.new known.borrow-reach-3.new _ _
+                  known.reach.ensures.apart way.deliver.ensures.apart) ]))
+
+pub program-arrange-returns-clause-arranged {𝓁} : program-arrange-returns-clause-arranged-goal {𝓁}
+program-arrange-returns-clause-arranged known s is =
+    elim known.match-reach.branch [
+      inl way ↦ absurd (grind_qf only (is, way.value-is))
+    | inr way ↦
+        let w : program-Words = known.args.words.now in
+        let spoken : Spoken w = known.requires.2 in
+        let here : s ≡ known.base.result = grind_qf only (is, way.value-is) in
+        let middle : ℕ = known.middle.result in
+        let size : ℕ = known.size.result in
+        let l₁ : List ℕ = known.borrow-list.new in
+        let l₂ : List ℕ = known.borrow-put.new in
+        let l₃ : List ℕ = known.borrow-put-2.new in
+        let long₁ : length l₁ ≡ 82432 = known.list.ensures.value.0 in
+        let long₂ : length l₂ ≡ 82432 = known.ranges-returned-block-2.block-length in
+        let long₃ : length l₃ ≡ 82432 = known.ranges-returned-block-3.block-length in
+        let listed₂ : Listed w known.base.result l₂
+          = subst (λ l. Listed w known.base.result l) (sym known.put.ensures.value)
+              (listed-old w known.base.result l₁ middle known.args.random.now spoken.4 (omega (known.middle.is, spoken.3, long₁))
+                (omega (known.middle.is)) known.list.ensures.value.1) in
+        let listed₃ : Listed w known.base.result l₃
+          = subst (λ l. Listed w known.base.result l) (sym known.put-2.ensures.value)
+              (listed-old w known.base.result l₂ (middle + 16) known.index.result.now spoken.4 (omega (known.middle.is, spoken.3, long₂))
+                (omega (known.middle.is)) listed₂) in
+        let some : List ℕ = known.index.result.now in
+        let some-is : some ≡ take w.length w.bytes = known.index.ensures.value in
+        let some-long : length some ≡ w.length = ap length some-is ∙ length-take_of_le w.length w.bytes (omega (spoken.0, spoken.2)) in
+        let texts : (i : ℕ) → i < w.length → at l₃ (8 * (w.count + 34) + 16 + i) ≡ at w.bytes i
+          = λ i i<.
+              ap (λ l. at l (8 * (w.count + 34) + 16 + i)) known.put-2.ensures.value
+              ∙ ap (at (patch l₂ (middle + 16) some)) (let q : 8 * (w.count + 34) + 16 + i ≡ middle + 16 + i = omega (known.middle.is) in q)
+              ∙ patch-inside l₂ (middle + 16) some (omega (known.middle.is, spoken.3, long₂)) i (omega (i<, some-long))
+              ∙ ap (λ l. at l i) some-is ∙ get_or-take w.length w.bytes i 0 i< in
+        let part : List ℕ = way.index-in-Some.result.now in
+        let part-is : part ≡ take size l₃ = way.index-in-Some.ensures.value in
+        let small : size ≤ 82432 = omega (known.size.is, known.middle.is, spoken.2, spoken.3) in
+        let part-long : length part ≡ size = ap length part-is ∙ length-take_of_le size l₃ (omega (small, long₃)) in
+        let to-is : way.in-Some.field-0 ≡ known.base.result = omega ((known.reach.ensures.hit way.in-Some.field-0 way.in-Some.is).0.0) in
+        let there : (a : ℕ) → a < size → byte known.borrow-reach.new way.borrow-deliver.new known.args.who (known.base.result + a) ≡ at l₃ a
+          = λ a a<.
+              ap (λ x. byte known.borrow-reach.new way.borrow-deliver.new known.args.who (x + a)) (sym to-is)
+              ∙ way.deliver.ensures.put.1 a (omega (a<, part-long)) ∙ ap (λ l. at l a) part-is ∙ get_or-take size l₃ a 0 a< in
+        rw (known.end-tables, known.end-user, way.user-is, here)
+          (arranged w l₃ known.borrow-reach.new way.borrow-deliver.new known.args.who known.base.result size spoken
+            (known.size.is ∙ ap (λ m. (m + 16 + w.length + 15) / 16 * 16) known.middle.is) known.base.is there listed₃ texts) ]

@@ -1,0 +1,18 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Sets of signals, as numbers.
+
+from RattleGenerated.Prelude use Bool, bit_or, eqb, leb, ℕ, ◌%◌, ◌&&◌, ◌-◌, ◌/◌, ◌^◌, ◌||◌
+
+abbrev pub member : ℕ → ℕ → Bool
+member s n = eqb (s / 2 ^ (n - 1) % 2) 1
+
+-- The set with signal `n` too.
+abbrev pub with : ℕ → ℕ → ℕ
+with s n = bit_or s (2 ^ (n - 1))
+
+-- Signals that do nothing if the program didn't say what they do: SIGCHLD, SIGCONT, SIGURG and SIGWINCH, and here also those that
+-- would stop it, 19 to 22.
+abbrev pub harmless : ℕ → Bool
+harmless n = eqb n 17 || eqb n 18 || eqb n 23 || eqb n 28 || (leb 19 n && leb n 22)

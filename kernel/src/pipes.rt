@@ -1,9 +1,9 @@
 // Copyright 2026 The kernel-rattle Authors
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Pipes: what a program writes to its standard output goes to the next program's standard input.
+//! Pipes: what programs write to one end, programs read from the other, in the same order.
 //!
-//! Pipe `k` lies between programs `k` and `k + 1`, and has the 65536 bytes from `k * 65536` on.
+//! There are 16. Pipe `k` has the 65536 bytes from `k * 65536` on.
 
 use crate::calls::{error, least};
 use crate::paging::{deliver, fetch, reach};
@@ -20,12 +20,12 @@ pub struct Pipe {
     pub end: usize,
 }
 
-/// read(0, address, count) from pipe `k`. Nothing is an answer: the program has to wait. `writer` says whether the
-/// program that writes to it still runs.
+/// read(_, address, count) from pipe `k`. Nothing is an answer: the program has to wait. `writer` says whether
+/// some program can still write to it.
 #[total]
 pub fn pull(tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize, room: &[u8],
-    pipes: &mut [Pipe; 8], k: usize, writer: bool, address: u64, count: u64) -> Option<u64>
-    requires { specs.Sane pages tables.old owners.old user.old × (who < 8) × (k < 8) × specs.Piped room.now pipes.old }
+    pipes: &mut [Pipe; 16], k: usize, writer: bool, address: u64, count: u64) -> Option<u64>
+    requires { specs.Sane pages tables.old owners.old user.old × (who < 16) × (k < 16) × specs.Piped room.now pipes.old }
     ensures sane { specs.Sane pages tables.new owners.new user.new }
     ensures apart { specs.Apart who tables.old user.old tables.new user.new }
     ensures piped { specs.Piped room.now pipes.new }
@@ -57,12 +57,12 @@ pub fn pull(tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usiz
     }
 }
 
-/// write(1, address, count) to pipe `k`. Nothing is an answer: the program has to wait. `reader` says whether the
-/// program that reads from it still runs.
+/// write(_, address, count) to pipe `k`. Nothing is an answer: the program has to wait. `reader` says whether
+/// some program can still read from it.
 #[total]
 pub fn push(tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize, room: &mut [u8],
-    pipes: &mut [Pipe; 8], k: usize, reader: bool, address: u64, count: u64) -> Option<u64>
-    requires { specs.Sane pages tables.old owners.old user.old × (who < 8) × (k < 8) × specs.Piped room.old pipes.old }
+    pipes: &mut [Pipe; 16], k: usize, reader: bool, address: u64, count: u64) -> Option<u64>
+    requires { specs.Sane pages tables.old owners.old user.old × (who < 16) × (k < 16) × specs.Piped room.old pipes.old }
     ensures sane { specs.Sane pages tables.new owners.new user.new }
     ensures apart { specs.Apart who tables.old user.old tables.new user.new }
     ensures same { specs.Same who tables.old user.old tables.new user.new }

@@ -1,0 +1,142 @@
+// Copyright 2026 The kernel-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Signals: which ones a program waits for, and what they do to it.
+//!
+//! A set of signals
+//! is a number: signal `n` is its bit `n - 1`.
+
+use crate::machine::Frame;
+use crate::memory::{number, put_word};
+
+/// What a program wants a signal to do.
+#[derive(Clone, Copy)]
+pub struct Action {
+    /// 0 for what is usual, 1 for nothing, or the address of a function.
+    pub handler: u64,
+    pub flags: u64,
+    /// Where the function returns to. It has to make the call `rt_sigreturn`.
+    pub restorer: u64,
+    /// Which other signals wait until it returns.
+    pub mask: u64,
+}
+
+pub const USUAL: Action = Action { handler: 0, flags: 0, restorer: 0, mask: 0 };
+
+/// Whether signal `n` is in the set.
+#[total]
+pub fn member(set: u64, n: usize) -> bool
+    requires { (0 < n) × (n ≤ 64) }
+    ensures { result ≡ specs.member set n }
+{
+    set >> (n - 1) & 1 == 1
+}
+
+/// The set with signal `n` too.
+#[total]
+pub fn with(set: u64, n: usize) -> u64
+    requires { (0 < n) × (n ≤ 64) }
+    ensures { result ≡ specs.with set n }
+{
+    set | 1 << (n - 1)
+}
+
+/// The set without signal `n`.
+#[total]
+pub fn without(set: u64, n: usize) -> u64
+    requires { (0 < n) × (n ≤ 64) }
+{
+    set & !(1 << (n - 1))
+}
+
+/// A set that a program may block: never the signals 9 and 19.
+#[total]
+pub fn allowed(set: u64) -> u64 {
+    set & !262400
+}
+
+/// Whether signal `n` does nothing if the program didn't say what it does.
+#[total]
+pub fn harmless(n: usize) -> bool
+    ensures { result ≡ specs.harmless n }
+{
+    n == 17 || n == 18 || n == 23 || n == 28 || (19 <= n && n <= 22)
+}
+
+/// The lowest signal that waits and isn't blocked.
+#[total]
+pub fn first(pending: u64, blocked: u64) -> Option<usize>
+    ensures { (n : ℕ) → result ≡ Some n → (0 < n) × (n ≤ 64) }
+{
+    let now = pending & !blocked;
+    let mut n = 1;
+    while n <= 64 {
+        if member(now, n) {
+            return Some(n);
+        }
+        n += 1;
+    }
+    None
+}
+
+/// How many bytes `scene` makes.
+pub const SCENE: usize = 440;
+
+/// What the function of a signal finds on the stack: where to return, then Linux's `ucontext` with all registers and the
+/// signals that were blocked, then `siginfo`.
+#[total]
+pub fn scene(frame: &Frame, n: usize, action: &Action, blocked: u64) -> [u8; 440]
+    requires { length frame.now.registers ≡ 16 }
+{
+    let mut out = [0; 440];
+    let r = &frame.registers;
+    put_word(&mut out, 0, action.restorer);
+    let mut i = 0;
+    while i < 8 {
+        put_word(&mut out, 48 + i * 8, r[8 + i]);
+        i += 1;
+    }
+    put_word(&mut out, 112, r[5]);
+    put_word(&mut out, 120, r[4]);
+    put_word(&mut out, 128, r[6]);
+    put_word(&mut out, 136, r[1]);
+    put_word(&mut out, 144, r[3]);
+    put_word(&mut out, 152, r[0]);
+    put_word(&mut out, 160, r[2]);
+    put_word(&mut out, 168, r[7]);
+    put_word(&mut out, 176, frame.next);
+    put_word(&mut out, 184, frame.flags);
+    put_word(&mut out, 192, 51);
+    put_word(&mut out, 304, blocked);
+    put_word(&mut out, 312, n as u64);
+    out
+}
+
+/// The registers that the 304 bytes of a `ucontext` have, and the signals that were blocked.
+#[total]
+pub fn restore(frame: &Frame, from: &[u8; 304]) -> (Frame, u64)
+{
+    let mut r = [0; 16];
+    let mut i = 0;
+    while i < 8 {
+        r[8 + i] = number(from, 40 + i * 8, 8);
+        i += 1;
+    }
+    r[5] = number(from, 104, 8);
+    r[4] = number(from, 112, 8);
+    r[6] = number(from, 120, 8);
+    r[1] = number(from, 128, 8);
+    r[3] = number(from, 136, 8);
+    r[0] = number(from, 144, 8);
+    r[2] = number(from, 152, 8);
+    r[7] = number(from, 160, 8);
+    let next = number(from, 168, 8);
+    let flags = number(from, 176, 8);
+    (Frame { registers: r, next, flags, ..*frame }, number(from, 296, 8))
+}
+
+/// What two sets have in common.
+#[total]
+pub fn both(a: u64, b: u64) -> u64 {
+    a & b
+}

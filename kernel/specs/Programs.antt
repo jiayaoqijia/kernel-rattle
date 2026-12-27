@@ -1,36 +1,280 @@
 -- Copyright 2026 The kernel-rattle Authors
 -- SPDX-License-Identifier: GPL-3.0-only
 
--- The programs and their turns.
+-- The programs, their turns, and what they do to each other.
 
-from RattleGenerated.Prelude use List, false, true, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
-from native.List use get_or, replicate
-from Rattle.kernel.types use machine-Frame, pipes-Pipe, programs-Program
-from Rattle.kernel.specs.Pipes use pipe
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, drop, eqb, false, leb, length, take, true, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌, ◌&&◌, ◌||◌
+from native.List use get_or, replicate, set
+from Rattle.kernel.types use
+    calls-Answer, Value, Wait, files-Files, machine-Frame, names-Name, Continues, Ended, Ends, Idle, Live,
+    program-Plan, program-Words, programs-Outcome, programs-Program, Waits, signals-Action
+from Rattle.kernel.specs.Bytes use at
+from Rattle.kernel.specs.Disk use SameName
+from Rattle.kernel.specs.Files use DoesInherit, DoesLeave, Names, contents, cut, file, no_name
+from Rattle.kernel.specs.Memory use Refused, Text, error
+from Rattle.kernel.specs.Paths use Sized, resolved, spelled
+from Rattle.kernel.specs.Paging use Put, Reaches, Same, byte, entry, rights
+from Rattle.kernel.specs.Program use Arranged, ListedAt, Loaded, Planned, said
+from Rattle.kernel.specs.Signals use harmless, with
 
 abbrev pub no_frame : machine-Frame
-no_frame = record { registers = replicate 16 0; next = 0; flags = 0; cause = 0; code = 0; address = 0 }
+no_frame = record { registers = replicate 16 0; next = 0; flags = 0; cause = 0; code = 0; address = 0; base = 0 }
+
+abbrev pub no_action : signals-Action
+no_action = record { handler = 0; flags = 0; restorer = 0; mask = 0 }
 
 abbrev pub no_program : programs-Program
-no_program = record { frame = no_frame; live = false; waits = false; joined = false; status = 0 }
+no_program =
+    record { frame = no_frame; stage = Idle; waits = false; parent = 17; number = 0; status = 0; folder = no_name; image = 0
+           ; low = 0; high = 0; mask = 0; deadline = 0; actions = replicate 65 no_action; pending = 0; blocked = 0
+           ; suspended = false; before = 0; kept = false; scene = 0 }
 
 abbrev pub program : List programs-Program → ℕ → programs-Program
 program programs w = get_or programs w no_program
 
--- Each live program goes on at an address that the processor takes.
-abbrev pub Sound : List programs-Program → Type 0
-Sound programs = (w : ℕ) → w < 8 → (program programs w).live ≡ true → (program programs w).frame.next < 140737488355328
+abbrev pub stack_of : programs-Program → ℕ
+stack_of p = at p.frame.registers 7
+
+-- What is true of a program at any time. It goes on at an address that the processor takes.
+abbrev pub Healthy : programs-Program → Type 0
+Healthy p =
+    (length p.frame.registers ≡ 16) × (length p.actions ≡ 65) × Sized p.folder × (p.image < 512)
+    × (p.low ≤ p.high) × (p.high ≤ 1065349120) × (p.mask < 512)
+    × (p.frame.next < 140737488355328) × (p.frame.base < 140737488355328)
+
+-- It is still the same program for the others.
+abbrev pub SameLife : programs-Program → programs-Program → Type 0
+SameLife p after_p =
+    (after_p.stage ≡ p.stage) × (after_p.parent ≡ p.parent) × (after_p.number ≡ p.number) × (after_p.status ≡ p.status)
+
+-- Every place has a healthy program, and one that isn't live has no memory. `who` can be left out.
+abbrev pub SoundBut : ℕ → List programs-Program → List ℕ → Type 0
+SoundBut who programs tables =
+    (length programs ≡ 16)
+    × ((w : ℕ) → w < 16 → w ≢ who
+       → Healthy (program programs w)
+         × ((program programs w).stage ≢ Live → (v : ℕ) → v < 262144 → entry tables w v ≡ 0))
+
+abbrev pub Sound : List programs-Program → List ℕ → Type 0
+Sound programs tables = SoundBut 16 programs tables
+
+-- Each program is as healthy as it was, and the live ones are the same as before.
+abbrev pub StillLive : List programs-Program → List programs-Program → Type 0
+StillLive programs after_programs =
+    (length after_programs ≡ length programs)
+    × ((w : ℕ) → w < 16
+       → (Healthy (program programs w) → Healthy (program after_programs w))
+         × ((program programs w).stage ≡ Live → (program after_programs w).stage ≡ Live)
+         × ((program after_programs w).stage ≡ Live → (program programs w).stage ≡ Live))
+
+-- Each place but `who` that isn't idle sees the same memory as before.
+abbrev pub Others : ℕ → List programs-Program → List ℕ → List ℕ → List ℕ → List ℕ → Type 0
+Others who programs tables user after_tables after_user =
+    (w : ℕ) → w < 16 → w ≢ who → (program programs w).stage ≢ Idle → Same w tables user after_tables after_user
 
 -- `w` is live, and in the circle none between `who` and it is.
 abbrev pub Next : List programs-Program → ℕ → ℕ → Type 0
 Next programs who w =
-    (w < 8) × ((program programs w).live ≡ true)
-    × ((i : ℕ) × (0 < i) × (i ≤ 8) × (w ≡ (who + i) % 8)
-       × ((j : ℕ) → 0 < j → j < i → (program programs ((who + j) % 8)).live ≡ false))
+    (w < 16) × ((program programs w).stage ≡ Live)
+    × ((i : ℕ) × (0 < i) × (i ≤ 16) × (w ≡ (who + i) % 16)
+       × ((j : ℕ) → 0 < j → j < i → (program programs ((who + j) % 16)).stage ≢ Live))
 
--- Program `w` can have to wait only if it reads from an empty pipe that the live program before it writes to, or
--- writes to a full pipe that the live program after it reads from.
-abbrev pub Blocked : List programs-Program → List pipes-Pipe → ℕ → Type 0
-Blocked programs pipes w =
-    ((0 < w) × ((program programs (w - 1)).live ≡ true) × ((pipe pipes (w - 1)).start ≡ (pipe pipes (w - 1)).end))
-    ⊎ ((w < 7) × ((program programs (w + 1)).live ≡ true) × ((pipe pipes w).end ≡ 65536))
+-- Only which signals came to the programs is different.
+abbrev pub OnlyPending : List programs-Program → List programs-Program → Type 0
+OnlyPending programs after_programs =
+    (length after_programs ≡ length programs)
+    × ((w : ℕ) → w < 16
+       → program after_programs w ≡ record (program programs w) { pending = (program after_programs w).pending })
+
+-- A new program `w` has the same memory as `who`, but for its own number at `note` if that isn't 0. It has the same descriptors
+-- and the same registers, but for `rax` and its stack.
+abbrev pub DoesFork :
+    ℕ → List programs-Program → List programs-Program → List ℕ → List ℕ → List ℕ → List ℕ → files-Files → files-Files → ℕ → ℕ → ℕ
+    → Type 0
+DoesFork who programs after_programs tables user after_tables after_user files after_files stack note result =
+    Others 16 programs tables user after_tables after_user
+    × (((after_programs ≡ programs) × (after_files ≡ files) × ((result ≡ error 11) ⊎ (result ≡ error 12)))
+       ⊎ ((w : ℕ) × (w < 16) × ((program programs w).stage ≡ Idle) × DoesInherit who w files after_files
+          × ((v : ℕ) → v < 262144 → rights (entry after_tables w v) ≡ rights (entry tables who v))
+          × ((a : ℕ) → a < 1073741824 → (note ≡ 0) ⊎ (a < note) ⊎ (note + 4 ≤ a)
+             → byte after_tables after_user w a ≡ byte tables user who a)
+          × (after_programs ≡ set programs w (program after_programs w))
+          × ((program after_programs w).stage ≡ Live) × ((program after_programs w).parent ≡ who)
+          × ((program after_programs w).number ≡ result)
+          × ((program after_programs w).frame
+             ≡ record (program programs who).frame
+                 { registers =
+                     set (set (program programs who).frame.registers 0 0) 7
+                         (cond (eqb stack 0) (stack_of (program programs who)) stack) })))
+
+-- `w` is a program that `who` made, and one that a call to wait for `wanted` means.
+abbrev pub Awaited : List programs-Program → ℕ → ℕ → ℕ → Type 0
+Awaited programs who wanted w =
+    (w < 16) × ((program programs w).parent ≡ who) × ((program programs w).stage ≢ Idle)
+    × ((eqb (wanted % 4294967296) 0 || leb 2147483648 (wanted % 4294967296)
+        || eqb (program programs w).number (wanted % 4294967296)) ≡ true)
+
+-- The program waits only if there is one to wait for, and none of them has ended. If one has, the program finds at `address` how it
+-- ended, in four bytes, unless that is 0, and nothing else in its memory changes.
+abbrev pub DoesWait :
+    ℕ → ℕ → List programs-Program → List programs-Program → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → ℕ → ℕ → ℕ → calls-Answer → Type 0
+DoesWait pages who programs after_programs tables user after_tables after_owners after_user wanted address options result =
+    let Alive : Type 0
+      = ((w : ℕ) × Awaited programs who wanted w)
+        × ((w : ℕ) → Awaited programs who wanted w → (program programs w).stage ≡ Live) in
+    ((after_programs ≡ programs) × Same who tables user after_tables after_user
+     × (((result ≡ Wait) × Alive × (options % 2 ≡ 0))
+        ⊎ ((result ≡ Value (error 10)) × ((w : ℕ) → Awaited programs who wanted w → ⊥))
+        ⊎ ((result ≡ Value 0) × Alive × (options % 2 ≡ 1))
+        ⊎ ((result ≡ Value (error 14)) × (address ≢ 0) × Refused pages who tables after_owners address 4 true
+           × ((w : ℕ) × Awaited programs who wanted w × ((program programs w).stage ≡ Ended)))))
+    ⊎ ((w : ℕ) × Awaited programs who wanted w × ((program programs w).stage ≡ Ended)
+       × (result ≡ Value (program programs w).number)
+       × (after_programs ≡ set programs w (record (program programs w) { stage = Idle }))
+       × (((address ≡ 0) × Same who tables user after_tables after_user)
+          ⊎ ((address ≢ 0)
+             × ((s : ℕ) × Reaches who tables address 4 true s
+                × Put who tables user after_tables after_user s
+                    [ (program programs w).status % 256, (program programs w).status / 256 % 256, 0, 0 ]))))
+
+-- Program `p` after signal `n` came: it waits in `pending` until the program's next turn. A signal that would do nothing doesn't come.
+-- That is so if the program wants nothing to happen, which is 1, or what is usual, which is 0, and that is nothing.
+abbrev pub posted : programs-Program → ℕ → programs-Program
+posted p n =
+    let handler : ℕ = (get_or p.actions n no_action).handler in
+    record p { pending = cond (eqb handler 1 || (eqb handler 0 && harmless n)) p.pending (with p.pending n) }
+
+-- `w` is a live program that a call to kill `wanted` means: the one with this number, or all for 0, as all are in one group. A
+-- number from 2^31 on is negative, and means all but the one that asks.
+abbrev pub Wanted : List programs-Program → ℕ → ℕ → ℕ → Type 0
+Wanted programs who wanted w =
+    (w < 16) × ((program programs w).stage ≡ Live)
+    × (((program programs w).number ≡ wanted % 4294967296) ⊎ (wanted % 4294967296 ≡ 0)
+       ⊎ ((2147483648 ≤ wanted % 4294967296) × (w ≢ who)))
+
+-- The signal comes to each program that is meant, and to no other. Signal 0 only asks whether there is one.
+abbrev pub DoesKill : ℕ → List programs-Program → List programs-Program → ℕ → ℕ → ℕ → Type 0
+DoesKill who programs after_programs wanted n result =
+    ((64 < n) × (result ≡ error 22) × (after_programs ≡ programs))
+    ⊎ ((n ≤ 64)
+       × ((w : ℕ) → w < 16
+          → (Wanted programs who wanted w → program after_programs w ≡ cond (eqb n 0) (program programs w) (posted (program programs w) n))
+            × ((Wanted programs who wanted w → ⊥) → program after_programs w ≡ program programs w))
+       × (((result ≡ 0) × ((w : ℕ) × Wanted programs who wanted w))
+          ⊎ ((result ≡ error 3) × ((w : ℕ) → Wanted programs who wanted w → ⊥))))
+
+-- The program has the answer in `rax` and goes on, or waits. With error 32, a pipe that nobody reads, signal 13 comes too.
+abbrev pub DoesFinish : ℕ → List programs-Program → List programs-Program → calls-Answer → programs-Outcome → Type 0
+DoesFinish who programs after_programs answer result =
+    ((answer ≡ Wait) × (result ≡ Waits) × (after_programs ≡ programs))
+    ⊎ ((value : ℕ) × (answer ≡ Value value) × (result ≡ Continues)
+       × ((w : ℕ) → w < 16 → w ≢ who → program after_programs w ≡ program programs w)
+       × (let p : programs-Program = cond (eqb value (error 32)) (posted (program programs who) 13) (program programs who) in
+          program after_programs who ≡ record p { frame = record p.frame { registers = set p.frame.registers 0 value } }))
+
+-- ## Becoming another program
+
+abbrev pub Blank : ℕ → Type 0
+Blank c = (c ≡ 32) ⊎ (c ≡ 9)
+
+-- The first line of a text is `#!`, blanks, the name of a program from `a` to `b`, blanks, an argument for it from `c` to `d`, which
+-- can be empty, and blanks. It ends before a line feed, or with the text, or after 256 bytes.
+abbrev pub LineAt : List ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+LineAt image a b c d =
+    (at image 0 ≡ 35) × (at image 1 ≡ 33) × (2 ≤ a) × (a < b) × (b ≤ c) × (c ≤ d)
+    × ((i : ℕ) → 2 ≤ i → i < a → Blank (at image i))
+    × ((i : ℕ) → a ≤ i → i < b → Blank (at image i) → ⊥)
+    × ((i : ℕ) → b ≤ i → i < c → Blank (at image i))
+    × (c < d → (b < c) × (Blank (at image c) → ⊥) × (Blank (at image (d - 1)) → ⊥))
+    × ((end : ℕ) × (d ≤ end) × (end ≤ length image) × (end ≤ 256)
+       × ((i : ℕ) → 2 ≤ i → i < end → at image i ≢ 10)
+       × ((end ≡ length image) ⊎ (end ≡ 256) ⊎ (at image end ≡ 10))
+       × ((i : ℕ) → d ≤ i → i < end → Blank (at image i))
+       × (c ≡ d → c ≡ end))
+
+-- The text says that the program `reader` reads it, with this argument, or an empty one.
+abbrev pub ReadBy : List ℕ → List ℕ → List ℕ → Type 0
+ReadBy image reader argument =
+    (a b c d : ℕ) × LineAt image a b c d × (reader ≡ take (b - a) (drop a image)) × (argument ≡ take (d - c) (drop c image))
+
+-- The first `m` words of a program that reads a text: its name, the argument if it isn't empty, and the text's own path.
+abbrev pub Introduced : ℕ → List ℕ → List ℕ → ℕ → List ℕ → List ℕ → program-Words → ℕ → Type 0
+Introduced who tables user path reader argument w m =
+    (said w 0 ≡ cut reader)
+    × (((argument ≡ []) × (m ≡ 2)) ⊎ ((argument ≢ []) × (said w 1 ≡ cut argument) × (m ≡ 3)))
+    × Text who tables user path (said w (m - 1))
+
+-- The path at `path` means the file `name`. On the disk capitals make no difference, so there it can be another spelling.
+abbrev pub PathMeans : ℕ → List ℕ → List ℕ → names-Name → ℕ → List ℕ → Type 0
+PathMeans who tables user folder path name =
+    (t : List ℕ) × (t ≢ []) × Text who tables user path t × SameName name (resolved (spelled folder) t)
+
+-- `/proc/self/exe`
+abbrev pub own_name : List ℕ
+own_name = [ 47, 112, 114, 111, 99, 47, 115, 101, 108, 102, 47, 101, 120, 101 ]
+
+-- File `i` has this name, and somebody has the right to run it. Or it is the program's own.
+abbrev pub Runnable : files-Files → ℕ → List ℕ → ℕ → Type 0
+Runnable files own name i =
+    ((name ≡ own_name) × (i ≡ own))
+    ⊎ ((name ≢ own_name) × Names files i name × ((file files i).folder ≡ false)
+       × (((file files i).mode % 2 ≡ 1) ⊎ ((file files i).mode / 8 % 2 ≡ 1) ⊎ ((file files i).mode / 64 % 2 ≡ 1)))
+
+-- What to run for file `i`: itself, or if it is a text, the program that reads it. That one gets the text's path in place of
+-- the first argument, so one argument is left out then.
+abbrev pub DoesInterpret :
+    ℕ → List ℕ → programs-Program → List ℕ → List ℕ → List ℕ → files-Files → files-Files → ℕ → ℕ → program-Words → ℕ → ℕ → Type 0
+DoesInterpret who archive p tables user store files after_files path i after_w j skip =
+    ((skip ≡ 0) × (j ≡ i) × (after_files ≡ files) × (after_w.count ≡ 0))
+    ⊎ ((skip ≡ 1)
+       × ((reader argument : List ℕ) × ReadBy (contents archive store files i) reader argument
+          × Runnable after_files p.image (resolved (spelled p.folder) reader) j
+          × Introduced who tables user path reader argument after_w after_w.count × (after_w.arguments ≡ after_w.count)))
+
+-- The call execve(path, arguments, environment) of program `p` means file `i` with the words `w`: the path means the file, and the
+-- words are the arguments and then the environment. If the path means a text that another program reads, it is that program.
+-- `store` and `before` are what the files were when the kernel read the text: to find the program can bring its file from the disk.
+abbrev pub Chosen :
+    ℕ → List ℕ → programs-Program → List ℕ → List ℕ → files-Files → ℕ → ℕ → ℕ → program-Words → ℕ → Type 0
+Chosen who archive p tables user files path arguments environment w i =
+    ((name : List ℕ) × PathMeans who tables user p.folder path name
+     × ((Runnable files p.image name i × ListedAt who tables user arguments 0 w 0 w.arguments)
+        ⊎ ((store : List ℕ) × (before : files-Files) × (h m : ℕ) × (reader argument : List ℕ)
+           × Runnable before p.image name h × ReadBy (contents archive store before h) reader argument
+           × Runnable files p.image (resolved (spelled p.folder) reader) i
+           × Introduced who tables user path reader argument w m × ListedAt who tables user arguments 1 w m w.arguments)))
+    × ListedAt who tables user environment 0 w w.arguments w.count
+
+-- What a signal does is as usual again, but one that does nothing still does nothing.
+abbrev pub Forgotten : List signals-Action → List signals-Action → Type 0
+Forgotten actions after_actions =
+    (length after_actions ≡ length actions)
+    × ((n : ℕ) → n < 65
+       → get_or after_actions n no_action
+         ≡ cond (eqb (get_or actions n no_action).handler 1) (get_or actions n no_action) no_action)
+
+-- Program `p` has the file `i` now, whose data end at `end`. But for its registers and what its signals do, the rest is as before:
+-- its number, its folder, and which signals wait.
+abbrev pub Anew : programs-Program → programs-Program → ℕ → ℕ → Type 0
+Anew p after_p i end =
+    Forgotten p.actions after_p.actions
+    × (after_p ≡ record p { frame = after_p.frame; image = i; low = end; high = end; kept = false; actions = after_p.actions })
+
+-- The call execve, whose arguments are in the registers `rdi`, `rsi` and `rdx`. Either the program goes on with an error in `rax`,
+-- and nothing else about it or its memory changed. Or it is the file now: it has the file's bytes and the words in its memory, it
+-- goes on where the file says, and the descriptors are closed that should be. `before` is how the files were just before that.
+-- Or it ends as signal 9 ends it. The kernel does that if too little memory is left, but this doesn't say so.
+abbrev pub DoesExecute :
+    ℕ → List ℕ → programs-Program → programs-Program → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → files-Files → programs-Outcome → Type 0
+DoesExecute who archive p after_p tables user after_tables after_user after_store after_files result =
+    ((result ≡ Continues) × Same who tables user after_tables after_user
+     × ((e : ℕ) × (0 < e) × (e < 4096)
+        × (after_p ≡ record p { frame = record p.frame { registers = set p.frame.registers 0 (error e) } })))
+    ⊎ ((i : ℕ) × (plan : program-Plan) × (w : program-Words) × (before : files-Files)
+       × Chosen who archive p tables user before (at p.frame.registers 5) (at p.frame.registers 4) (at p.frame.registers 3) w i
+       × Planned (contents archive after_store before i) 260095 plan
+       × (((result ≡ Continues) × Loaded (contents archive after_store before i) after_tables after_user who plan
+           × Arranged w after_tables after_user who (stack_of after_p) × (after_p.frame.next ≡ plan.start)
+           × Anew p after_p i plan.end × DoesLeave who false before after_files)
+          ⊎ (result ≡ Ends 9)))

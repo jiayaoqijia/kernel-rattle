@@ -3,9 +3,10 @@
 
 # What several programs do to each other. The first argument names the way:
 #   steady C    keeps the byte C in every register and in 1 MiB of memory for a while, and checks both
-#   dirty       fills 64 MiB with ones, and ends
-#   spy         waits, and then looks for a byte that isn't zero in 64 MiB of new memory
-#   hungry      writes to 1 GiB, page by page
+#   watch C     the same as steady, and says at the end that all was well
+#   dirty       fills 640 MiB with ones, and ends
+#   spy         reads until the program before it has ended, and then looks for a byte that isn't zero in 640 MiB of new memory
+#   hungry      writes to 660 MiB, page by page, and waits
 #   again       the same as spy, but it maps and unmaps its memory many times
 #   chatty C    writes the byte C 20000 times, one call for each
 #   leave       puts its data segment into the segment registers again and again
@@ -22,6 +23,8 @@ _start:
     je s
     cmp al, 'd'
     je dirty
+    cmp al, 'w'
+    je steady
     cmp al, 'h'
     je hungry
     cmp al, 'a'
@@ -100,31 +103,52 @@ steady:
     jne broken
     dec rsi
     jnz 1b
+    mov rsi, qword ptr [rsp + 16]
+    cmp byte ptr [rsi], 'w'
+    jne good
+    mov eax, 1
+    mov edi, 2
+    lea rsi, [rip + well]
+    mov edx, 9
+    syscall
     jmp good
+well: .ascii "all well\n"
 
 dirty:
-    mov esi, 64 << 20
+    mov esi, 640 << 20
     call new
     mov rdi, rax
-    mov eax, -1
-    mov ecx, 64 << 20
-    rep stosb
+    mov rax, -1
+    mov ecx, 80 << 20
+    rep stosq
     jmp good
 
+# end(): reads the standard input until it ends
+end:
+    push rax
+1:  xor eax, eax
+    xor edi, edi
+    mov rsi, rsp
+    mov edx, 1
+    syscall
+    cmp rax, 1
+    je 1b
+    pop rax
+    ret
+
 spy:
-    mov rcx, 400000000                  # The others come first
-1:  dec rcx
-    jnz 1b
-    mov esi, 64 << 20
+    call end
+    mov esi, 640 << 20
     call new
     mov rdi, rax
     xor eax, eax
-    mov ecx, 64 << 20
-    repe scasb
+    mov ecx, 80 << 20
+    repe scasq
     jne broken
     jmp good
 
 again:
+    call end
     mov ebp, 200
 1:  mov esi, 1 << 20
     call new
@@ -149,17 +173,20 @@ again:
     jmp good
 
 hungry:
-    mov esi, 1000 << 20
+    mov esi, 660 << 20
     call new
-    mov ecx, 1000 << 8
+    mov ecx, 660 << 8
 1:  mov byte ptr [rax], 1
     add rax, 4096
     dec ecx
     jnz 1b
+    mov rcx, 400000000
+1:  dec rcx
+    jnz 1b
     jmp good
 
 leave_segments:
-    mov ecx, 1000000000
+    mov ecx, 30000000
     mov eax, ss
 1:  mov gs, eax
     mov fs, eax
@@ -169,7 +196,7 @@ leave_segments:
     jmp good
 
 find_segments:
-    mov ecx, 1000000000
+    mov ecx, 30000000
 1:  mov eax, gs
     mov edx, fs
     or eax, edx

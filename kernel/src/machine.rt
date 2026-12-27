@@ -44,13 +44,15 @@ pub struct Frame {
     pub code: u64,
     /// The address that it couldn't use, for a page fault.
     pub address: u64,
+    /// Where the segment `fs` begins, which has what belongs to a thread.
+    pub base: u64,
 }
 
 unsafe extern "C" {
     /// The memory. A second call stops the machine, so nobody gets the same bytes twice.
     pub safe fn machine_memory() -> Memory
         ensures {
-            (length result.tables.old ≡ 2109440) × (length result.owners.old ≡ 262145) × (length result.pipes.old ≡ 524288)
+            (length result.tables.old ≡ 4218880) × (length result.owners.old ≡ 262145) × (length result.pipes.old ≡ 1048576)
             × (length result.queue.old ≡ 8) × (length result.buffer.old ≡ 65536)
             × (length result.user.old ≤ 1073741824) × (length result.user.old % 4096 ≡ 0)
             × (length result.store.old ≤ 4294967296)
@@ -60,6 +62,25 @@ unsafe extern "C" {
     /// Shows a text on the first serial port, or on the second if it is an error.
     #[total]
     pub safe fn machine_console(text: &[u8], error: bool);
+
+    /// The next byte from the first serial port, or 256 if there is none now.
+    #[total]
+    pub safe fn machine_input() -> u32
+        ensures { result ≤ 256 };
+
+    /// Rests for 10 ms at most.
+    #[total]
+    pub safe fn machine_pause();
+
+    /// Random bits.
+    #[total]
+    pub safe fn machine_random() -> u64;
+
+    /// Copies vector and floating-point registers from place `from` to place `to`. Places 0 to 15 are the programs', 16
+    /// has those that every program starts with, and from 17 on are 16 more to keep some.
+    #[total]
+    pub safe fn machine_floats(to: usize, from: usize)
+        requires { (to < 33) × (to ≢ 16) × (from < 33) };
 
     /// Gives bytes to the host, which appends them to a file.
     #[total]
@@ -94,7 +115,8 @@ unsafe extern "C" {
     /// `tables` and `user` aren't the ones that `machine_memory` gave.
     pub safe fn machine_run(frame: &mut Frame, tables: &[u64], who: usize, user: &mut [u8], fresh: bool)
         requires {
-            (who < 8) × specs.Confined who (length user.old / 4096) tables.now × (frame.old.next < 140737488355328)
+            (who < 16) × specs.Confined who (length user.old / 4096) tables.now × (frame.old.next < 140737488355328)
+            × (frame.old.base < 140737488355328)
         }
         ensures {
             (a : ℕ) → (specs.MayWrite who tables.now (a / 4096) → ⊥) → specs.at user.new a ≡ specs.at user.old a

@@ -1,42 +1,37 @@
 // Copyright 2026 The kernel-rattle Authors
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! A small kernel: it runs up to eight Linux programs in user mode, by turns, and answers their system calls.
+//! A small kernel: it runs up to sixteen Linux programs in user mode, by turns, and answers their system calls.
 
 #![targets("x86_64-linux")]
 
 mod calls;
+mod command;
 mod disk;
+mod file_calls;
 mod files;
 mod machine;
 mod memory;
+mod memory_calls;
+mod name_calls;
+mod names;
 mod paging;
 mod pipes;
 mod program;
 mod programs;
 mod report;
+mod signals;
+mod terminal;
 mod volume;
 
+use command::{setting, word};
 use disk::Disk;
-use machine::{machine_console, machine_disk_size, machine_memory, machine_off};
+use files::{attach, Kind, Open, CLOSED};
+use machine::{machine_console, machine_disk_size, machine_input, machine_memory, machine_off, machine_pause};
 use pipes::Pipe;
+use program::{say, wordless};
+use programs::{live, Program, Stage, Turn};
 use report::refuse;
-
-/// Where the command that begins at `from` ends: at a word `|` or `&`, or with the text.
-#[total]
-fn part(text: &[u8], from: usize) -> usize
-    requires { from ≤ length text.now }
-    ensures { (from ≤ result) × (result ≤ length text.now) }
-{
-    let mut i = from;
-    while i < text.len() {
-        if (text[i] == 124 || text[i] == 38) && (i == 0 || text[i - 1] == 32) && (i + 1 == text.len() || text[i + 1] == 32) {
-            return i;
-        }
-        i += 1;
-    }
-    i
-}
 
 fn main() {
     let memory = machine_memory();
@@ -49,62 +44,192 @@ fn main() {
     let command = memory.command;
 
     let pages = user.len() / 4096;
-    let room = store.len() / 8;
-    if room == 0 || pages == 0 {
+    if pages == 0 {
         refuse(b"too little memory");
     }
-    let mut files = files::scan(archive, room);
+    let mut files = files::scan(archive, store.len());
     paging::prepare(tables, owners, user, pages);
+    let mut pipes = [Pipe { start: 0, end: 0 }; 16];
 
-    // Each command of the text, and whether a `|` comes before it.
-    let mut programs = [programs::idle(); 8];
-    let mut count = 0;
-    let mut joined = false;
+    // First the settings and the environment, up to a word without `=`.
+    let mut settings = command::settings();
+    let mut environment = wordless();
     let mut at = 0;
-    while at < command.len() {
+    'settings: loop {
+        let (text, n, end) = word(command, at);
+        if n == 0 || !setting(&mut settings, &text[..n], &mut environment) {
+            break;
+        }
+        at = end;
+    }
+    let mut terminal = terminal::plain(settings.rows != 0, settings.rows, settings.columns);
+    let day = settings.time;
+
+    let mut from = first_input(&mut files, archive.len(), store.len(), terminal.present);
+
+    // Then each command, up to a word `|` or `&`. A `|` joins two of them.
+    let mut programs = [programs::idle(); 16];
+    let mut count = 0;
+    'commands: while at < command.len() {
+        let mut words = wordless();
+        let joined = read_command(command, &mut at, &mut words);
+        if words.count == 0 && at >= command.len() && count != 0 {
+            break;
+        }
         if count == 8 {
             refuse(b"too many programs");
         }
-        let end = part(command, at);
-        let frame = programs::launch(&command[at..end], tables, owners, user, pages, count, archive, room, &files);
-        programs[count] = programs::Program { frame, live: true, waits: false, joined, status: 0 };
+        command::append(&mut words, &environment);
+        let mut program = programs::idle();
+        program.folder = settings.folder;
+        programs::launch(&words, &mut program, tables, owners, user, pages, count, store, archive, &files);
+        program.stage = Stage::Live;
+        program.parent = 16;
+        program.number = count as u64 + 1;
+        programs[count] = program;
+        // Pipe `count` is free, as the programs made none yet.
+        connect(&mut files, archive.len(), store.len(), count, from, joined, terminal.present);
+        from = if joined {
+            Open { kind: Kind::Pipe, read: true, write: false, append: false, index: count, offset: 0 }
+        } else {
+            Open { read: true, ..files::NOTHING }
+        };
         count += 1;
-        joined = end < command.len() && command[end] == 124;
-        at = if end < command.len() { end + 1 } else { end };
     }
     if count == 0 {
         refuse(b"no program");
     }
-    files::take_input(&mut files, archive.len(), room);
 
     // The disk, if there is one with a FAT volume.
     let mut volume = match Disk::open(machine_disk_size(), memory.queue, memory.buffer) {
         Some(disk) => fatfs::FileSystem::new(disk).ok(),
         None => None,
     };
+    if let Some(fs) = &volume {
+        volume::survey(fs, &mut files, archive.len(), store.len());
+    }
 
-    let mut pipes = [Pipe { start: 0, end: 0 }; 8];
+    let mut last = count as u64;
     let mut who = 0;
     let mut fresh = true;
+    // How many turns in a row changed nothing.
+    let mut still = 0;
     'turns: loop {
-        fresh = programs::step(&mut programs, tables, owners, user, pages, who, store, archive, room, &mut files, bytes, &mut pipes, &volume, fresh);
+        if terminal.present && fresh {
+            type_in(&mut terminal, &mut programs);
+        }
+        let turn = programs::step(&mut programs, &mut last, tables, owners, user, pages, who, store, archive, &mut files, bytes, &mut pipes,
+            &mut terminal, &mut volume, day, fresh);
+        fresh = !matches!(turn, Turn::More);
         if fresh {
+            still = if matches!(turn, Turn::Still) { still + 1 } else { 0 };
+            if still >= 16 {
+                if !terminal.present && !programs::hopeful(&programs) {
+                    refuse(b"each program waits for another");
+                }
+                machine_pause();
+                still = 0;
+            }
             match programs::next(&programs, who) {
                 Some(w) => who = w,
                 None => break,
             }
         }
     }
-    let mut status = programs[count - 1].status % 256;
+    let end = programs[count - 1].status;
+    let mut status = if end % 128 == 0 { end / 256 % 256 } else { 128 + end % 128 };
     let kept = volume.is_some();
     if let Some(fs) = &mut volume {
-        if !volume::keep(fs, &files, store, archive.len(), room) {
+        if !volume::keep(fs, &files, store, archive) {
             machine_console(b"kernel: the disk doesn't have all files\n", true);
             if status == 0 {
                 status = 74;
             }
         }
     }
-    report::files(&files, store, kept);
+    report::files(&files, store, archive, kept);
     machine_off(status as u32)
+}
+
+/// The standard input of the first program: the terminal, or the file `<stdin>`, or nothing.
+fn first_input(files: &mut files::Files, archive: usize, store: usize, terminal: bool) -> Open
+    requires { specs.Kept archive store files.old }
+    ensures kept { specs.Kept archive store files.new }
+    ensures { (result.index < 512) × (result.offset ≡ 0) }
+{
+    let input = files::find(files, archive, store, b"/<stdin>");
+    if terminal {
+        return Open { kind: Kind::Console, read: true, write: true, append: false, index: 0, offset: 0 };
+    }
+    match input {
+        Some(i) => {
+            files.files[i].used = false;
+            return Open { kind: Kind::File, read: true, write: false, append: false, index: i, offset: 0 };
+        }
+        None => return Open { read: true, ..files::NOTHING },
+    }
+}
+
+/// Reads the words of a command, up to a word `|` or `&`. Gives whether it was `|`.
+fn read_command(command: &[u8], at: &mut usize, words: &mut program::Words) -> bool
+    requires { (at.old ≤ length command.now) × specs.Spoken words.old }
+    ensures { (at.new ≤ length command.now) × specs.Spoken words.new }
+{
+    'words: loop {
+        let (text, n, end) = word(command, *at);
+        *at = end;
+        if n == 0 {
+            return false;
+        }
+        if n == 1 && (text[0] == 124 || text[0] == 38) {
+            return text[0] == 124;
+        }
+        if !say(words, &text[..n], true) {
+            refuse(b"too many words");
+        }
+    }
+}
+
+/// Gives program `who` its first three descriptors. A `|` after it, as `joined` says, makes its output go to pipe `who`.
+fn connect(files: &mut files::Files, archive: usize, store: usize, who: usize, from: Open, joined: bool, terminal: bool)
+    requires { specs.Kept archive store files.old × (who < 16) × (from.index < 512) × (from.offset ≡ 0) }
+    ensures { specs.Kept archive store files.new }
+{
+    let output = Open { kind: Kind::Console, read: false, write: true, append: false, index: 0, offset: 0 };
+    let to = if joined { Open { kind: Kind::Pipe, read: false, write: true, append: false, index: who, offset: 0 } } else { output };
+    let first = attach(files, archive, store, who, 0, from, false);
+    let second = attach(files, archive, store, who, 1, to, false);
+    let third = attach(files, archive, store, who, 2, Open { index: 1, ..output }, false);
+    if !(first && second && third) {
+        refuse(b"too many programs");
+    }
+    if terminal && !joined {
+        files.slots[who * 32 + 2] = files.slots[who * 32 + 1];
+    }
+}
+
+/// Takes what somebody typed since the last turn.
+fn type_in(terminal: &mut terminal::Terminal, programs: &mut [Program; 16])
+    requires { specs.Steady terminal.old }
+    ensures steady { specs.Steady terminal.new }
+    ensures { specs.OnlyPending programs.old programs.new }
+{
+    let mut i = 0;
+    while i < 64 {
+        let byte = machine_input();
+        if byte > 255 {
+            return;
+        }
+        let signal = terminal::take_in(terminal, byte as u8);
+        if signal != 0 {
+            let mut w = 0;
+            'all: while w < 16 {
+                if live(&programs[w]) {
+                    programs::post(programs, w, signal);
+                }
+                w += 1;
+            }
+        }
+        i += 1;
+    }
 }

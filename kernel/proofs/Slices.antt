@@ -1,0 +1,91 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod Slices ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use List, Some, [], drop, inl, inr, length, take, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from native.List use get_elem?, get_elem?-eq-get_or, get_or
+from std.Path use ap, sym, ◌∙◌
+from native.List use
+    drop-length, drop-take, ext_get_or, get_or-append, get_or-append_right, get_or-drop, get_or-take, length-append, length-drop, length-take,
+    length-take_of_le
+from Rattle.kernel.specs use at, patch
+from Rattle.kernel.crate.proofs.Memory use patch-after, patch-before, patch-inside, patch-length, patch-outside
+
+-- Parts of a list, and what a change of the list does to them.
+
+pub item-is : {A : Type 0} (l : List A) (d : A) (i : ℕ) {v : A} → get_elem? l i ≡ Some v → get_or l i d ≡ v
+item-is l d i {v} is = grind (get_elem?-eq-get_or l d {n = i}, at_bound l i is, is)
+
+pub range-is : (l : List ℕ) (i n : ℕ) → i + n ≤ length l → drop i (take (i + n) l) ≡ take n (drop i l)
+range-is l i n h = drop-take i (i + n) l ∙ ap (λ k. take k (drop i l)) omega
+
+pub whole-length : (l : List ℕ) (i n : ℕ) → i + n ≤ length l → length (take n (drop i l)) ≡ n
+whole-length l i n h = length-take_of_le n (drop i l) (omega (length-drop i l, h))
+
+pub taken : (l : List ℕ) (i n : ℕ) → i + n ≤ length l → length (drop i (take (i + n) l)) ≡ n
+taken l i n h = length-drop i (take (i + n) l) ∙ omega (length-take_of_le (i + n) l h)
+
+-- What a file holds after `b` is put at `o`, where it had `len` bytes.
+pub written : (store b : List ℕ) (i o len new : ℕ) → o ≤ len → i + len ≤ length store → i + new ≤ length store
+    → ((len < o + length b) × (new ≡ o + length b)) ⊎ ((o + length b ≤ len) × (new ≡ len))
+    → take new (drop i (patch store (i + o) b)) ≡ patch (take len (drop i store)) o b
+written store b i o len new o≤ was will which =
+    ext_get_or 0 (take new (drop i (patch store (i + o) b))) (patch c o b) (left ∙ sym right) each
+  where
+    c : List ℕ
+    c = take len (drop i store)
+    c-long : length c ≡ len
+    c-long = whole-length store i len was
+    grown : o + length b ≤ new
+    grown = elim which [ inl w ↦ omega (w.1) | inr w ↦ omega (w.0, w.1) ]
+    same : length (patch store (i + o) b) ≡ length store
+    same = patch-length store (i + o) b (omega (grown, will))
+    left : length (take new (drop i (patch store (i + o) b))) ≡ new
+    left = whole-length (patch store (i + o) b) i new (omega (same, will))
+    front : length (take o c) ≡ o
+    front = length-take_of_le o c (omega (c-long, o≤))
+    right : length (patch c o b) ≡ new
+    right =
+        length-append (take o c) (b ++ drop (o + length b) c)
+        ∙ elim which [
+            inl w ↦ omega (front, length-append b (drop (o + length b) c), length-drop (o + length b) c, c-long, w.0, w.1)
+          | inr w ↦ omega (front, length-append b (drop (o + length b) c), length-drop (o + length b) c, c-long, w.0, w.1) ]
+    old : (j : ℕ) → j < len → at c j ≡ at store (i + j)
+    old j j< = get_or-take len (drop i store) j 0 j< ∙ get_or-drop i store j 0
+    each : (j : ℕ) → j < length (take new (drop i (patch store (i + o) b)))
+        → at (take new (drop i (patch store (i + o) b))) j ≡ at (patch c o b) j
+    each j j< =
+        let j<new : j < new = omega (left, j<) in
+        let here : at (take new (drop i (patch store (i + o) b))) j ≡ at (patch store (i + o) b) (i + j)
+          = get_or-take new (drop i (patch store (i + o) b)) j 0 j<new ∙ get_or-drop i (patch store (i + o) b) j 0 in
+        let cases : (j < o) ⊎ ((o ≤ j) × (j < o + length b)) ⊎ (o + length b ≤ j) = grind in
+        here ∙ elim cases [
+          inl before ↦
+            patch-before store (i + o) b (omega (o≤, was)) (i + j) (omega (before))
+            ∙ sym (patch-before c o b (omega (c-long, o≤)) j before ∙ old j (omega (before, o≤)))
+        | inr rest ↦ elim rest [
+            inl in_ ↦
+              ap (at (patch store (i + o) b)) (omega (in_.0))
+              ∙ patch-inside store (i + o) b (omega (o≤, was)) (j - o) (omega (in_.0, in_.1))
+              ∙ sym (ap (at (patch c o b)) (omega (in_.0)) ∙ patch-inside c o b (omega (c-long, o≤)) (j - o) (omega (in_.0, in_.1)))
+          | inr after ↦
+              patch-after store (i + o) b (omega (o≤, was)) (i + j) (omega (after))
+              ∙ sym (patch-after c o b (omega (c-long, o≤)) j after
+                     ∙ old j (elim which [ inl w ↦ absurd (omega (w.1, after, j<new)) | inr w ↦ omega (w.1, j<new) ])) ] ]
+
+-- Bytes elsewhere in the store change nothing of a file.
+pub untouched : (store b : List ℕ) (i n at_ : ℕ) → at_ ≤ length store → i + n ≤ length store → at_ + length b ≤ length store
+    → (i + n ≤ at_) ⊎ (at_ + length b ≤ i)
+    → take n (drop i (patch store at_ b)) ≡ take n (drop i store)
+untouched store b i n at_ h fits room which =
+    ext_get_or 0 (take n (drop i (patch store at_ b))) (take n (drop i store))
+      (whole-length (patch store at_ b) i n (omega (patch-length store at_ b room, fits)) ∙ sym (whole-length store i n fits))
+      λ j j<.
+        let j<n : j < n = omega (j<, whole-length (patch store at_ b) i n (omega (patch-length store at_ b room, fits))) in
+        get_or-take n (drop i (patch store at_ b)) j 0 j<n ∙ get_or-drop i (patch store at_ b) j 0
+        ∙ patch-outside store at_ b h (i + j)
+            (elim which [ inl l ↦ inl (omega (l, j<n)) | inr g ↦ inr (omega (g)) ])
+        ∙ sym (get_or-take n (drop i store) j 0 j<n ∙ get_or-drop i store j 0)

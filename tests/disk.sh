@@ -15,7 +15,7 @@ options="uid=$(id -u),gid=$(id -g),utf8=1,shortname=mixed"
 wrong() { echo "$*"; bad=$((bad + 1)); }
 on() { n=$((n + 1)); DISK=disk.img "$here/../exec.sh" "$@" 2> err < /dev/null; }
 check() { # Linux's view of the volume
-    fsck.fat -n disk.img > fsck || { wrong "$1: fsck.fat: $(head -5 fsck)"; }
+    fsck.fat -n disk.img > fsck < /dev/null || { wrong "$1: fsck.fat: $(head -5 fsck)"; }
     sudo mount -o "loop,ro,$options" disk.img linux || exit 1
     diff -r want linux || wrong "$1: other files"
     sudo umount linux
@@ -42,14 +42,24 @@ for ((round = 1; round <= rounds; round++)); do
         head -c 10 /dev/urandom > local; on copy local /disk/two || wrong "$name: shorter: $? $(cat err)"; cp local want/two
         # What can't work leaves the volume as it was
         on copy /disk/nothing -; [ $? = 2 ] || wrong "$name: a file that isn't there"
-        on copy two /disk/nowhere/two; [ $? = 74 ] || wrong "$name: a folder that isn't there"
+        on copy two /disk/nowhere/two; [ $? = 102 ] || wrong "$name: a folder that isn't there"
         check "$name"
+        # The shell and its tools do the same to the volume as they do to a folder of Linux
+        cat > script <<'X'
+cd $D; mkdir new new/inner; cp short.txt new/inner/copy; mv one new/One_with_a_name; mv folder "new/moved folder"; rm two; echo more >> short.txt
+mv new/inner new/other; mkdir gone; rmdir gone; mkdir -p a/b/c; echo x > a/b/c/x; rm -r a; echo y > a; find . -type f | sort; find . -type d | sort
+rmdir new 2> /dev/null; echo $?; mv short.txt "new/moved folder/A_file_with_a_long_name.bin"; sync; echo late > late; wc -c < late; cat "new/other/copy" | md5sum
+X
+        D=$box/want "$(command -v busybox)" sh script > linux.out; n=$((n + 1))
+        DISK=disk.img "$here/../shell.sh" -c "D=/disk; $(cat script)" > kernel.out 2> err < /dev/null || wrong "$name: the shell: $? $(cat err)"
+        diff linux.out kernel.out || wrong "$name: the shell says something else"
+        check "$name, after the shell"
     done
 done
 # A full volume
 rm -rf disk.img want; mkdir want; mkfs.fat -C -F 12 disk.img 1440 > /dev/null; head -c 3000000 /dev/urandom > local
 on copy local /disk/large; [ $? = 74 ] || wrong "a file larger than the volume"
-fsck.fat -n disk.img > fsck || wrong "a full volume: $(head -5 fsck)"
+fsck.fat -n disk.img > fsck < /dev/null || wrong "a full volume: $(head -5 fsck)"
 # A file that doesn't fit leaves the old one as it was
 cp /etc/services small; on copy small /disk/one || wrong "a small file"; on copy local /disk/one; [ $? = 74 ] || wrong "a file that grows too large"
 on copy /disk/one - | cmp - small || wrong "the old file is lost"

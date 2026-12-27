@@ -1,0 +1,7 @@
+printf '%s\n' pear apple fig apple > l; sort l | uniq -c | sort -rn | head -1; sort -u l; cut -c1-2 l; grep -c apple l; grep -v apple l; nl l; rev l; fold -w 3 l
+awk '{print length($0), toupper($0)}' l; awk 'BEGIN{for(i=0;i<5;i++) printf "%d ", i*i; print ""}'; sed -e 's/p/P/g' -e 2d l; tee m < l | wc -w; diff l m && echo equal
+echo fig2 >> m; diff l m; md5sum l; sha256sum l; sha512sum l; sha1sum l; cksum l; base64 l; base64 l | base64 -d | cmp - l; od -An -tx1 l | head -1; hexdump -C l | tail -2
+tar -cf t.tar l m; tar -tf t.tar; mkdir out; tar -xf t.tar -C out; ls out; cmp l out/l; rm t.tar; gzip -k l; ls l*; zcat l.gz | cmp - l; bzip2 -c l | bunzip2 | cmp - l; xz -dc < /dev/null 2> /dev/null; echo l | cpio -o -H newc 2> /dev/null | cpio -t 2> /dev/null
+seq 1 10 | shuf | sort -n | paste -s -d, ; expr 6 \* 7; factor 360; dirname /a/b/c; basename /a/b/c.txt .txt; realpath . | sed 's/.*\///'; printf '%05d|%-5s|%x\n' 42 ab 255; seq 2 2 8
+find . -name 'l*' | sort; find . -type d | sort; du -a out > /dev/null; echo $?; split -l 2 l part; ls part*; cat partaa partab | cmp - l; vi --help > /dev/null 2>&1; echo $?; comm l l | head -1; join l l | wc -l
+dd if=/dev/zero bs=1024 count=100 2> /dev/null | wc -c; dc -e '2 3 + p' 2> /dev/null; which sh > /dev/null; echo $?; ed -s l 2> /dev/null <<< 'p'; unix2dos l; od -c l | head -1; strings l | wc -l; tr -d '\r' < l | md5sum; patch --help > /dev/null 2>&1; echo $?

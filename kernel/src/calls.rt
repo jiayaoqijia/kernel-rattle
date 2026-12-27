@@ -6,26 +6,54 @@
 //! An error is a number below 4096, and the program gets it negated.
 
 use crate::disk::Disk;
-use crate::files::{create, find, Files, Open};
-use crate::machine::{machine_clock, machine_console, Frame};
-use crate::memory::put_word;
-use crate::program::LIMIT;
-use crate::volume::bring;
+use crate::file_calls::{close, control, device, double, double_to, list, pipe, poll, portion, read, seek, write};
+use crate::files::{Files, Kind};
+use crate::machine::machine_clock;
+use crate::memory::{number, put, put_word};
+use crate::memory_calls::{advise, chance, give, guard, map, stretch, take, unmap, word_at};
+use crate::name_calls::{allow, enter, look, make_folder, may, name_at, open, remove, rename, status};
+use crate::names::{same, Name};
+use crate::pipes::Pipe;
+use crate::programs::Program;
+use crate::signals::{allowed, Action};
+use crate::terminal::Terminal;
+use crate::volume::keep;
 use fatfs::FileSystem;
-use crate::paging::{deliver, discard, fetch, find as find_pages, promise, reach, BASE};
 
-ghost { from native.List use set };
+pub const PERMITTED: u64 = 1;
+pub const NO_FILE: u64 = 2;
+pub const NO_PROCESS: u64 = 3;
+pub const INTERRUPTED: u64 = 4;
+pub const INPUT_OUTPUT: u64 = 5;
+pub const TOO_BIG: u64 = 7;
+pub const NOT_A_PROGRAM: u64 = 8;
+pub const BAD_DESCRIPTOR: u64 = 9;
+pub const NO_CHILD: u64 = 10;
+pub const AGAIN: u64 = 11;
+pub const NO_MEMORY: u64 = 12;
+pub const PERMISSION: u64 = 13;
+pub const BAD_ADDRESS: u64 = 14;
+pub const BUSY: u64 = 16;
+pub const THERE: u64 = 17;
+pub const CROSSED: u64 = 18;
+pub const NOT_FOLDER: u64 = 20;
+pub const IS_FOLDER: u64 = 21;
+pub const INVALID: u64 = 22;
+pub const TOO_MANY_OPEN: u64 = 24;
+pub const NO_ROOM: u64 = 28;
+pub const NO_SEEK: u64 = 29;
+pub const RANGE: u64 = 34;
+pub const TOO_LONG: u64 = 36;
+pub const NO_CALL: u64 = 38;
+pub const NOT_EMPTY: u64 = 39;
 
-const NO_FILE: u64 = 2;
-const BAD_DESCRIPTOR: u64 = 9;
-const NO_MEMORY: u64 = 12;
-const BAD_ADDRESS: u64 = 14;
-const INVALID: u64 = 22;
-const TOO_MANY_OPEN: u64 = 24;
-const NO_ROOM: u64 = 28;
-const READ_ONLY: u64 = 30;
-const TOO_LONG: u64 = 36;
-const NO_CALL: u64 = 38;
+/// What a call gives.
+#[derive(Clone, Copy)]
+pub enum Answer {
+    Value(u64),
+    /// Nothing yet. The program has to wait.
+    Wait,
+}
 
 /// How the program sees an error.
 #[total]
@@ -43,487 +71,591 @@ pub fn least(a: u64, b: usize) -> usize
     if a < b as u64 { a as usize } else { b }
 }
 
-/// read(d, address, count)
+/// Seconds and nanoseconds at `address`, as nanoseconds.
 #[total]
-fn read(tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize, store: &[u8], archive: &[u8],
-    room: usize, files: &mut Files, d: u64, address: u64, count: u64) -> u64
-    requires ready { specs.Ready store.now archive.now room files.old }
-    requires sane { specs.Sane pages tables.old owners.old user.old × (who < 8) }
+fn time_at(tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize, address: u64) -> Result<u64, u64>
+    requires { specs.Sane pages tables.old owners.old user.old × (who < 16) }
     ensures sane { specs.Sane pages tables.new owners.new user.new }
     ensures apart { specs.Apart who tables.old user.old tables.new user.new }
-    ensures kept { specs.Kept (length archive.now) room files.new }
-    ensures does {
-        specs.DoesRead pages who tables.old user.old tables.new owners.new user.new archive.now store.now files.old files.new
-            d address count result
-    }
-{
-    if d >= 32 {
-        return error(BAD_DESCRIPTOR);
-    }
-    let slot = who * 32 + d as usize;
-    let open = files.slots[slot];
-    // Without a file for the standard input, there is nothing in it.
-    if d == 0 && !open.used {
-        return 0;
-    }
-    if !open.used || !open.read {
-        return error(BAD_DESCRIPTOR);
-    }
-    let file = files.files[open.file];
-    let n = least(count, file.length - open.offset);
-    if n == 0 {
-        return 0;
-    }
-    match reach(tables, owners, user, pages, who, address, n, true) {
-        None => error(BAD_ADDRESS),
-        Some(s) => {
-            let from = file.at + open.offset;
-            let bytes = if file.stored { &store[from..from + n] } else { &archive[from..from + n] };
-            deliver(tables, owners, user, pages, who, s, bytes);
-            files.slots[slot].offset = open.offset + n;
-            n as u64
-        }
-    }
-}
-
-/// Shows the `n` bytes from `s` on.
-#[total]
-fn show(tables: &[u64], user: &[u8], pages: usize, who: usize, s: usize, n: usize, error: bool)
-    requires {
-        specs.Laid pages tables.now × (pages ≤ 262144) × (length user.now ≡ pages * 4096) × (who < 8)
-        × (s + n ≤ 1073741824) × specs.Open who tables.now s n
-    }
-{
-    let mut i = 0;
-    while i < n {
-        let mut part = [0; 4096];
-        let m = if n - i < 4096 { n - i } else { 4096 };
-        fetch(tables, user, pages, who, s + i, &mut part[..m]);
-        machine_console(&part[..m], error);
-        i += m;
-    }
-}
-
-/// write(d, address, count)
-#[total]
-fn write(tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize, store: &mut [u8], archive: &[u8],
-    room: usize, files: &mut Files, d: u64, address: u64, count: u64) -> u64
-    requires ready { specs.Ready store.old archive.now room files.old }
-    requires sane { specs.Sane pages tables.old owners.old user.old × (who < 8) }
-    ensures sane { specs.Sane pages tables.new owners.new user.new }
-    ensures apart { specs.Apart who tables.old user.old tables.new user.new }
-    ensures same { specs.Same who tables.old user.old tables.new user.new }
-    ensures kept { specs.Kept (length archive.now) room files.new }
-    ensures does {
-        specs.DoesWrite pages who tables.old user.old owners.new archive.now store.old store.new files.old files.new
-            room d address count result
-    }
-{
-    if d == 1 || d == 2 {
-        let n = least(count, 1073741824);
-        if n == 0 {
-            return 0;
-        }
-        return match reach(tables, owners, user, pages, who, address, n, false) {
-            None => error(BAD_ADDRESS),
-            Some(s) => {
-                show(tables, user, pages, who, s, n, d == 2);
-                n as u64
-            }
-        };
-    }
-    if d >= 32 {
-        return error(BAD_DESCRIPTOR);
-    }
-    let slot = who * 32 + d as usize;
-    let open = files.slots[slot];
-    if !open.used || !open.write {
-        return error(BAD_DESCRIPTOR);
-    }
-    let mut file = files.files[open.file];
-    if count == 0 {
-        return 0;
-    }
-    let n = least(count, room - open.offset);
-    if n == 0 {
-        return error(NO_ROOM);
-    }
-    match reach(tables, owners, user, pages, who, address, n, false) {
-        None => error(BAD_ADDRESS),
-        Some(s) => {
-            let to = file.at + open.offset;
-            fetch(tables, user, pages, who, s, &mut store[to..to + n]);
-            let end = open.offset + n;
-            if file.length < end {
-                file.length = end;
-            }
-            files.files[open.file] = file;
-            files.slots[slot].offset = end;
-            n as u64
-        }
-    }
-}
-
-/// The text at `address`, up to its zero, in `name`. Gives its length.
-#[total]
-fn text_at(tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize, address: u64,
-    name: &mut [u8; 100]) -> Result<usize, u64>
-    requires { specs.Sane pages tables.old owners.old user.old × (who < 8) × (address < 140737488355328) }
-    ensures sane { specs.Sane pages tables.new owners.new user.new }
-    ensures apart { specs.Apart who tables.old user.old tables.new user.new }
-    ensures same { specs.Same who tables.old user.old tables.new user.new }
-    ensures hit {
-        (n : ℕ) → result ≡ Ok n
-        → (n ≤ 100)
-          × ((s : ℕ) × (address ≡ 549755813888 + s)
-             × ((i : ℕ) → i < n → specs.at name.new i ≡ specs.byte tables.old user.old who (s + i))
-             × (specs.byte tables.old user.old who (s + n) ≡ 0))
-    }
+    ensures small { (t : ℕ) → result ≡ Ok t → t < 4611686018427387904 }
     ensures failed { (e : ℕ) → result ≡ Err e → (0 < e) × (e < 4096) }
 {
-    let mut i = 0;
-    loop {
-        match reach(tables, owners, user, pages, who, address + i as u64, 1, false) {
-            None => return Err(BAD_ADDRESS),
-            Some(s) => {
-                let mut one = [0; 1];
-                fetch(tables, user, pages, who, s, &mut one);
-                let c = one[0];
-                if c == 0 {
-                    return Ok(i);
-                }
-                if i == 100 {
-                    return Err(TOO_LONG);
-                }
-                name[i] = c;
-            }
-        }
-        i += 1;
+    let mut out = [0; 16];
+    if !take(tables, owners, user, pages, who, address, &mut out) {
+        return Err(BAD_ADDRESS);
     }
+    let seconds = number(&out, 0, 8);
+    let rest = number(&out, 8, 8);
+    if 1000000000 <= rest || 9223372036854775808 <= seconds {
+        return Err(INVALID);
+    }
+    Ok(if 4000000000 <= seconds { 4000000000000000000 } else { seconds * 1000000000 + rest })
 }
 
-/// The program's lowest descriptor from 3 on that isn't in use.
+/// The time by now, or the end of time.
 #[total]
-fn free_slot(files: &Files, who: usize) -> Option<usize>
-    requires { (length files.now.slots ≡ 256) × (who < 8) }
-    ensures { (d : ℕ) → result ≡ Some d → (3 ≤ d) × (d < 32) × ((specs.opened files.now (who * 32 + d)).used ≡ false) }
-{
-    let mut d = 3;
-    while d < 32 {
-        if !files.slots[who * 32 + d].used {
-            return Some(d);
-        }
-        d += 1;
-    }
-    None
+fn later(now: u64, wait: u64) -> u64 {
+    if 18446744073709551615 - now < wait { 18446744073709551615 } else { now + wait }
 }
 
-/// Opens the file `name`. The flags are Linux's: 1 and 2 write, 0x40 makes it, 0x200 empties it.
+/// Waits until `program.deadline`, which a call sets when it is made.
 #[total]
-fn open_name(files: &mut Files, who: usize, archive: usize, room: usize, name: &[u8], flags: u64) -> u64
-    requires kept { specs.Kept archive room files.old }
-    requires mine { who < 8 }
-    ensures kept { specs.Kept archive room files.new }
-    ensures does { specs.DoesOpen who files.old files.new name.now flags result }
-{
-    if name.len() == 0 {
-        return error(NO_FILE);
-    }
-    let d = match free_slot(files, who) {
-        None => return error(TOO_MANY_OPEN),
-        Some(d) => d,
-    };
-    let write = flags % 4 != 0;
-    let read = flags % 4 != 1;
-    if flags % 4 == 3 || flags / 1024 % 2 == 1 || flags / 65536 % 2 == 1 {
-        return error(INVALID);
-    }
-    let empty = flags / 512 % 2 == 1 && write;
-    let i = match find(files, archive, room, name) {
-        Some(i) if !empty => {
-            if write && !files.files[i].stored {
-                return error(READ_ONLY);
-            }
-            i
-        }
-        found => {
-            if found.is_none() && flags / 64 % 2 == 0 {
-                return error(NO_FILE);
-            }
-            match create(files, archive, room, name) {
-                Err(e) => return error(e),
-                Ok(i) => i,
-            }
-        }
-    };
-    files.slots[who * 32 + d] = Open { used: true, read, write, file: i, offset: 0 };
-    d as u64
+fn rest(program: &Program, value: u64) -> Answer {
+    if program.deadline <= machine_clock() { Answer::Value(value) } else { Answer::Wait }
 }
 
-/// close(d)
+/// The calls about memory, the program itself and time. Nothing, if it is another call.
 #[total]
-fn close(files: &mut Files, who: usize, archive: usize, room: usize, d: u64) -> u64
-    requires kept { specs.Kept archive room files.old }
-    requires mine { who < 8 }
-    ensures kept { specs.Kept archive room files.new }
-    ensures does { specs.DoesClose who files.old files.new d result }
-{
-    if d < 3 {
-        return 0;
-    }
-    if d >= 32 {
-        return error(BAD_DESCRIPTOR);
-    }
-    let slot = who * 32 + d as usize;
-    if !files.slots[slot].used {
-        return error(BAD_DESCRIPTOR);
-    }
-    files.slots[slot].used = false;
-    0
-}
-
-/// mmap(_, size, protection, flags, ..), for new memory only.
-#[total]
-fn map(tables: &mut [u64], owners: &[u64], user: &[u8], pages: usize, who: usize, size: u64, protection: u64, flags: u64) -> u64
-    requires { specs.Sane pages tables.old owners.now user.now × (who < 8) }
-    ensures sane { specs.Sane pages tables.new owners.now user.now }
-    ensures apart { specs.Apart who tables.old user.now tables.new user.now }
-    ensures does { specs.DoesMap who tables.old tables.new user.now size protection result }
-{
-    // Private and anonymous, at an address that the kernel chooses, and for some use.
-    if size == 0 || flags % 4 != 2 || flags / 16 % 4 != 2 || protection % 8 == 0 {
-        return error(INVALID);
-    }
-    if 1073741824 < size {
-        return error(NO_MEMORY);
-    }
-    let count = (size as usize + 4095) / 4096;
-    // Like Linux, large ones begin at a multiple of 2 MiB.
-    let step = if count < 512 { 1 } else { 512 };
-    match find_pages(tables, who, LIMIT, count, step) {
-        None => error(NO_MEMORY),
-        Some(first) => {
-            promise(tables, owners, user, pages, who, first, count, protection / 2 % 2 == 1, protection / 4 % 2 == 1);
-            BASE + first as u64 * 4096
-        }
-    }
-}
-
-/// The pages of the window that `size` bytes at `address` take: the first one, and how many.
-#[total]
-fn range(address: u64, size: u64) -> Option<(usize, usize)>
-    ensures {
-        (first count : ℕ) → result ≡ Some (first, count)
-        → (address ≡ 549755813888 + first * 4096) × (count ≡ (size + 4095) / 4096) × (first + count ≤ 262144)
-    }
-{
-    if address % 4096 != 0 || address < BASE || 1073741824 < size {
-        return None;
-    }
-    let first = (address - BASE) / 4096;
-    let count = (size + 4095) / 4096;
-    if 262144 - count < first { None } else { Some((first as usize, count as usize)) }
-}
-
-/// munmap(address, size)
-#[total]
-fn unmap(tables: &mut [u64], owners: &mut [u64], user: &[u8], pages: usize, who: usize, address: u64, size: u64) -> u64
-    requires { specs.Sane pages tables.old owners.old user.now × (who < 8) }
-    ensures sane { specs.Sane pages tables.new owners.new user.now }
-    ensures apart { specs.Apart who tables.old user.now tables.new user.now }
-    ensures does { specs.DoesUnmap who tables.old tables.new user.now address size result }
-{
-    if size == 0 {
-        return error(INVALID);
-    }
-    match range(address, size) {
-        None => error(INVALID),
-        Some((first, count)) => {
-            discard(tables, owners, user, pages, who, first, count, false);
-            0
-        }
-    }
-}
-
-/// madvise(address, size, advice): 4 is that the bytes can go, so they are zeros from now on.
-/// 14 and 15 are about huge pages, which there are none of.
-#[total]
-fn advise(tables: &mut [u64], owners: &mut [u64], user: &[u8], pages: usize, who: usize, address: u64, size: u64, advice: u64) -> u64
-    requires { specs.Sane pages tables.old owners.old user.now × (who < 8) }
-    ensures sane { specs.Sane pages tables.new owners.new user.now }
-    ensures apart { specs.Apart who tables.old user.now tables.new user.now }
-    ensures does { specs.DoesAdvise who tables.old tables.new user.now address size advice result }
-{
-    if advice == 14 || advice == 15 {
-        return 0;
-    }
-    if advice != 4 {
-        return error(INVALID);
-    }
-    match range(address, size) {
-        None => error(INVALID),
-        Some((first, count)) => {
-            discard(tables, owners, user, pages, who, first, count, true);
-            0
-        }
-    }
-}
-
-/// Puts an answer of some call at `address`.
-#[total]
-fn give(tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize, address: u64, bytes: &[u8]) -> u64
-    requires { specs.Sane pages tables.old owners.old user.old × (who < 8) × (0 < length bytes.now) }
+fn plain(program: &mut Program, tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize, day: u64) -> Option<Answer>
+    requires { specs.Sane pages tables.old owners.old user.old × (who < 16) × specs.Healthy program.old }
     ensures sane { specs.Sane pages tables.new owners.new user.new }
     ensures apart { specs.Apart who tables.old user.old tables.new user.new }
-    ensures does {
-        specs.DoesGive pages who tables.old user.old tables.new owners.new user.new address bytes.now result
+    ensures healthy { specs.Healthy program.new × specs.SameLife program.old program.new }
+    ensures mine { (a : types.calls-Answer) → result ≡ Some a → specs.has (specs.called program.old) specs.own_calls ≡ true }
+    ensures none {
+        result ≡ None
+        → (specs.has (specs.called program.old) specs.own_calls ≡ false) × (program.new ≡ program.old) × (tables.new ≡ tables.old)
+          × (owners.new ≡ owners.old) × (user.new ≡ user.old)
+    }
+    ensures table {
+        (a : types.calls-Answer) (store : List ℕ) (files : types.files-Files) (bytes : List ℕ) (pipes : List types.pipes-Pipe)
+        (terminal : types.terminal-Terminal)
+        → result ≡ Some a
+        → specs.OwnTable who (specs.state program.old tables.old owners.old user.old store files bytes pipes terminal)
+            (specs.state program.new tables.new owners.new user.new store files bytes pipes terminal) a
     }
 {
-    match reach(tables, owners, user, pages, who, address, bytes.len(), true) {
-        None => error(BAD_ADDRESS),
-        Some(s) => {
-            deliver(tables, owners, user, pages, who, s, bytes);
-            0
-        }
-    }
-}
-
-/// rt_sigprocmask(how, set, old, size): no signal comes, so there is nothing to block.
-#[total]
-fn mask(tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize, how: u64, set: u64, old: u64,
-    size: u64) -> u64
-    requires { specs.Sane pages tables.old owners.old user.old × (who < 8) }
-    ensures sane { specs.Sane pages tables.new owners.new user.new }
-    ensures apart { specs.Apart who tables.old user.old tables.new user.new }
-{
-    if size != 8 {
-        return error(INVALID);
-    }
-    if set != 0 {
-        if reach(tables, owners, user, pages, who, set, 8, false).is_none() {
-            return error(BAD_ADDRESS);
-        }
-        if 2 < how {
-            return error(INVALID);
-        }
-    }
-    if old == 0 { 0 } else { give(tables, owners, user, pages, who, old, &[0; 8]) }
-}
-
-/// What fstat tells: the mode, the size and the size of a block.
-#[total]
-fn status(files: &Files, who: usize, archive: usize, room: usize, d: u64) -> Option<[u8; 144]>
-    requires kept { specs.Kept archive room files.now }
-    requires mine { who < 8 }
-{
-    let mut out = [0; 144];
-    if d < 3 {
-        put_word(&mut out, 24, 8630);
-    } else if 32 <= d {
-        return None;
-    } else {
-        let open = files.slots[who * 32 + d as usize];
-        if !open.used {
-            return None;
-        }
-        put_word(&mut out, 24, 33188);
-        put_word(&mut out, 48, files.files[open.file].length as u64);
-    }
-    put_word(&mut out, 56, 4096);
-    Some(out)
-}
-
-/// Answers the call in `frame`, which program `who` made. Gives the status if the program ends.
-#[total]
-pub fn answer(frame: &mut Frame, tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize,
-    store: &mut [u8], archive: &[u8], room: usize, files: &mut Files, volume: &Option<FileSystem<Disk>>) -> Option<u64>
-    requires ready { specs.Ready store.old archive.now room files.old }
-    requires sane { specs.Sane pages tables.old owners.old user.old × (who < 8) }
-    ensures ready { specs.Ready store.new archive.now room files.new }
-    ensures sane { specs.Sane pages tables.new owners.new user.new }
-    ensures apart { specs.Apart who tables.old user.old tables.new user.new }
-    ensures ended { (e : ℕ) → result ≡ Some e → e < 256 }
-    ensures only { (r : ℕ) × (frame.new ≡ record frame.old { registers = set frame.old.registers 0 r }) }
-{
-    let number = frame.registers[0];
-    let a = frame.registers[5];
-    let b = frame.registers[4];
-    let c = frame.registers[3];
-    let d = frame.registers[10];
-    let mut end = None;
-    let result = match number {
-        0 => read(tables, owners, user, pages, who, store, archive, room, files, a, b, c),
-        1 => write(tables, owners, user, pages, who, store, archive, room, files, a, b, c),
-        3 => close(files, who, archive.len(), room, a),
-        5 => match status(files, who, archive.len(), room, a) {
-            None => error(BAD_DESCRIPTOR),
-            Some(out) => give(tables, owners, user, pages, who, b, &out),
-        },
-        9 => map(tables, owners, user, pages, who, b, c, d),
+    let a = program.frame.registers[5];
+    let b = program.frame.registers[4];
+    let c = program.frame.registers[3];
+    let d = program.frame.registers[10];
+    Some(Answer::Value(match program.frame.registers[0] {
+        9 => map(tables, owners, user, pages, who, a, b, c, d),
+        10 => guard(tables, owners, user, pages, who, a, b, c),
         11 => unmap(tables, owners, user, pages, who, a, b),
-        // rt_sigaction: nothing sends a signal, so no handler ever runs.
+        12 => {
+            program.high = stretch(tables, owners, user, pages, who, program.low, program.high, a);
+            program.high as u64
+        }
+        // rt_sigaction
         13 => {
-            if a == 0 || 64 < a || d != 8 {
-                error(INVALID)
-            } else if c == 0 {
+            if a == 0 || 64 < a || d != 8 || (b != 0 && (a == 9 || a == 19)) {
+                return Some(Answer::Value(error(INVALID)));
+            }
+            let old = program.actions[a as usize];
+            if b != 0 {
+                let mut new = [0; 32];
+                if !take(tables, owners, user, pages, who, b, &mut new) {
+                    return Some(Answer::Value(error(BAD_ADDRESS)));
+                }
+                program.actions[a as usize] = Action {
+                    handler: number(&new, 0, 8),
+                    flags: number(&new, 8, 8),
+                    restorer: number(&new, 16, 8),
+                    mask: number(&new, 24, 8),
+                };
+            }
+            if c == 0 {
                 0
             } else {
-                give(tables, owners, user, pages, who, c, &[0; 32])
+                let mut out = [0; 32];
+                put_word(&mut out, 0, old.handler);
+                put_word(&mut out, 8, old.flags);
+                put_word(&mut out, 16, old.restorer);
+                put_word(&mut out, 24, old.mask);
+                give(tables, owners, user, pages, who, c, &out)
             }
         }
-        14 => mask(tables, owners, user, pages, who, a, b, c, d),
-        28 => advise(tables, owners, user, pages, who, a, b, c),
-        // exit, exit_group
-        60 | 231 => {
-            end = Some(a % 256);
-            0
+        // rt_sigprocmask
+        14 => {
+            if d != 8 {
+                return Some(Answer::Value(error(INVALID)));
+            }
+            let old = program.blocked;
+            if b != 0 {
+                let set = match word_at(tables, owners, user, pages, who, b) {
+                    None => return Some(Answer::Value(error(BAD_ADDRESS))),
+                    Some(set) => set,
+                };
+                program.blocked = allowed(match a {
+                    0 => old | set,
+                    1 => old & !set,
+                    2 => set,
+                    _ => return Some(Answer::Value(error(INVALID))),
+                });
+            }
+            if c == 0 {
+                0
+            } else {
+                let mut out = [0; 8];
+                put_word(&mut out, 0, old);
+                give(tables, owners, user, pages, who, c, &out)
+            }
         }
-        // getrlimit
-        97 => {
+        28 => advise(tables, owners, user, pages, who, a, b, c),
+        // sched_yield, setuid and its like, setpgid, setrlimit, prctl, set_robust_list: nothing to do
+        24 | 105 | 106 | 109 | 113 | 114 | 116 | 117 | 119 | 157 | 160 | 273 => 0,
+        // nanosleep, clock_nanosleep
+        35 | 230 => {
+            if !program.waits {
+                let (from, still) = if program.frame.registers[0] == 35 { (a, false) } else { (c, b % 2 == 1) };
+                let wait = match time_at(tables, owners, user, pages, who, from) {
+                    Err(e) => return Some(Answer::Value(error(e))),
+                    Ok(wait) => wait,
+                };
+                // Until a time, or for a time.
+                program.deadline = if still { if a == 0 { if wait < day { 0 } else { wait - day } } else { wait } } else { later(machine_clock(), wait) };
+            }
+            return Some(rest(program, 0));
+        }
+        39 | 186 | 218 | 111 | 112 | 121 | 124 => program.number,
+        // uname
+        63 => {
+            let mut out = [0; 390];
+            put(&mut out, 0, b"Linux");
+            put(&mut out, 65, b"rattle");
+            put(&mut out, 130, b"6.18.0-rattle");
+            put(&mut out, 195, b"#1 kernel-rattle");
+            put(&mut out, 260, b"x86_64");
+            give(tables, owners, user, pages, who, a, &out)
+        }
+        // umask
+        95 => {
+            let old = program.mask;
+            program.mask = (a % 512) as usize;
+            old as u64
+        }
+        // gettimeofday, time, clock_gettime
+        96 => {
+            let now = later(day, machine_clock());
+            let mut out = [0; 16];
+            put_word(&mut out, 0, now / 1000000000);
+            put_word(&mut out, 8, now % 1000000000 / 1000);
+            if a == 0 { 0 } else { give(tables, owners, user, pages, who, a, &out) }
+        }
+        201 => {
+            let now = later(day, machine_clock()) / 1000000000;
+            let mut out = [0; 8];
+            put_word(&mut out, 0, now);
+            if a == 0 {
+                now
+            } else {
+                let e = give(tables, owners, user, pages, who, a, &out);
+                if e == 0 { now } else { e }
+            }
+        }
+        228 => {
+            if 7 < a {
+                return Some(Answer::Value(error(INVALID)));
+            }
+            let now = if a == 0 || a == 5 { later(day, machine_clock()) } else { machine_clock() };
+            let mut out = [0; 16];
+            put_word(&mut out, 0, now / 1000000000);
+            put_word(&mut out, 8, now % 1000000000);
+            give(tables, owners, user, pages, who, b, &out)
+        }
+        229 => {
+            let mut out = [0; 16];
+            put_word(&mut out, 8, 1);
+            if b == 0 { 0 } else { give(tables, owners, user, pages, who, b, &out) }
+        }
+        // getrusage, times
+        98 => give(tables, owners, user, pages, who, b, &[0; 144]),
+        100 => {
+            let e = if a == 0 { 0 } else { give(tables, owners, user, pages, who, a, &[0; 32]) };
+            if e == 0 { machine_clock() / 10000000 } else { e }
+        }
+        // getrlimit, prlimit64
+        97 | 302 => {
+            let (what, to) = if program.frame.registers[0] == 97 { (a, b) } else { (b, d) };
             let mut out = [255; 16];
-            if a == 3 {
+            if what == 3 {
                 put_word(&mut out, 0, 8388608);
             }
-            give(tables, owners, user, pages, who, b, &out)
+            if what == 7 {
+                put_word(&mut out, 0, 32);
+                put_word(&mut out, 8, 32);
+            }
+            if to == 0 { 0 } else { give(tables, owners, user, pages, who, to, &out) }
         }
         // sysinfo
         99 => {
             let mut out = [0; 112];
+            put_word(&mut out, 0, machine_clock() / 1000000000);
             put_word(&mut out, 32, pages as u64 * 4096);
             put_word(&mut out, 40, pages as u64 * 4096);
-            put_word(&mut out, 80, 8);
+            put_word(&mut out, 80, 16);
             put_word(&mut out, 104, 1);
             give(tables, owners, user, pages, who, a, &out)
         }
-        // clock_gettime, for the clocks that count from the start
-        228 => {
-            if a == 1 || a == 4 || a == 6 || a == 7 {
-                let now = machine_clock();
-                let mut out = [0; 16];
-                put_word(&mut out, 0, now / 1000000000);
-                put_word(&mut out, 8, now % 1000000000);
+        // The user is always 0, with no other groups.
+        102 | 104 | 107 | 108 | 115 => 0,
+        // arch_prctl: where the segment `fs` begins
+        158 => {
+            if a == 4098 {
+                if 140737488355328 <= b {
+                    return Some(Answer::Value(error(PERMITTED)));
+                }
+                program.frame.base = b;
+                0
+            } else if a == 4099 {
+                let mut out = [0; 8];
+                put_word(&mut out, 0, program.frame.base);
                 give(tables, owners, user, pages, who, b, &out)
             } else {
                 error(INVALID)
             }
         }
-        // openat, whose first argument matters only for a directory
-        257 => {
-            let mut name = [0; 100];
-            if 140737488355328 <= b {
-                error(BAD_ADDRESS)
+        318 => chance(tables, owners, user, pages, who, a, b),
+        _ => return None,
+    }))
+}
+
+/// The calls on descriptors. Nothing, if it is another call.
+#[total]
+fn on_descriptors(program: &mut Program, tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize,
+    store: &mut [u8], archive: &[u8], files: &mut Files, bytes: &mut [u8], pipes: &mut [Pipe; 16], terminal: &mut Terminal) -> Option<Answer>
+    requires ready { specs.Ready store.old archive.now files.old }
+    requires sane { specs.Sane pages tables.old owners.old user.old × (who < 16) × specs.Healthy program.old }
+    requires piped { specs.Piped bytes.old pipes.old × specs.Steady terminal.old }
+    ensures ready { specs.Ready store.new archive.now files.new }
+    ensures sane { specs.Sane pages tables.new owners.new user.new }
+    ensures apart { specs.Apart who tables.old user.old tables.new user.new }
+    ensures piped { specs.Piped bytes.new pipes.new × specs.Steady terminal.new }
+    ensures healthy { specs.Healthy program.new × specs.SameLife program.old program.new }
+    ensures mine { (a : types.calls-Answer) → result ≡ Some a → specs.has (specs.called program.old) specs.descriptor_calls ≡ true }
+    ensures none {
+        result ≡ None
+        → (specs.has (specs.called program.old) specs.descriptor_calls ≡ false)
+          × (specs.state program.new tables.new owners.new user.new store.new files.new bytes.new pipes.new terminal.new
+             ≡ specs.state program.old tables.old owners.old user.old store.old files.old bytes.old pipes.old terminal.old)
+    }
+    ensures table {
+        (a : types.calls-Answer)
+        → result ≡ Some a
+        → specs.DescriptorTable pages who archive.now
+            (specs.state program.old tables.old owners.old user.old store.old files.old bytes.old pipes.old terminal.old)
+            (specs.state program.new tables.new owners.new user.new store.new files.new bytes.new pipes.new terminal.new) a
+    }
+{
+    let a = program.frame.registers[5] % 4294967296;
+    let b = program.frame.registers[4];
+    let c = program.frame.registers[3];
+    let d = program.frame.registers[10];
+    let number = program.frame.registers[0];
+    Some(Answer::Value(match number {
+        0 => return Some(read(tables, owners, user, pages, who, store, archive, files, bytes, pipes, terminal, a, b, c, None)),
+        17 => return Some(read(tables, owners, user, pages, who, store, archive, files, bytes, pipes, terminal, a, b, c, Some(d))),
+        1 => return Some(write(tables, owners, user, pages, who, store, archive, files, bytes, pipes, a, b, c, None)),
+        18 => return Some(write(tables, owners, user, pages, who, store, archive, files, bytes, pipes, a, b, c, Some(d))),
+        19 | 20 => {
+            let (address, size) = match portion(tables, owners, user, pages, who, b, c) {
+                Err(e) => return Some(Answer::Value(error(e))),
+                Ok(part) => part,
+            };
+            return Some(if number == 19 {
+                read(tables, owners, user, pages, who, store, archive, files, bytes, pipes, terminal, a, address, size, None)
             } else {
-                match text_at(tables, owners, user, pages, who, b, &mut name) {
-                    Err(e) => error(e),
-                    Ok(n) => {
-                        let e = bring(volume, files, store, archive.len(), room, &name[..n]);
-                        if e != 0 { error(e) } else { open_name(files, who, archive.len(), room, &name[..n], c) }
+                write(tables, owners, user, pages, who, store, archive, files, bytes, pipes, a, address, size, None)
+            });
+        }
+        3 => close(files, archive.len(), store.len(), who, a),
+        8 => seek(files, archive.len(), store.len(), who, a, b, c),
+        16 => device(tables, owners, user, pages, who, files, archive.len(), store.len(), terminal, a, b, c),
+        // pipe, pipe2
+        22 | 293 => {
+            let closing = number == 293 && b / 524288 % 2 == 1;
+            match pipe(files, archive.len(), store.len(), bytes, pipes, who, closing) {
+                Err(e) => error(e),
+                Ok((from, to)) => {
+                    let mut out = [0; 8];
+                    out[0] = from as u8;
+                    out[4] = to as u8;
+                    let e = give(tables, owners, user, pages, who, program.frame.registers[5], &out);
+                    if e != 0 {
+                        close(files, archive.len(), store.len(), who, from as u64);
+                        close(files, archive.len(), store.len(), who, to as u64);
+                    }
+                    e
+                }
+            }
+        }
+        32 => double(files, archive.len(), store.len(), who, a, 0, false),
+        33 => double_to(files, archive.len(), store.len(), who, a, b % 4294967296, false),
+        292 => {
+            if a == b % 4294967296 {
+                error(INVALID)
+            } else {
+                double_to(files, archive.len(), store.len(), who, a, b % 4294967296, c / 524288 % 2 == 1)
+            }
+        }
+        72 => control(files, archive.len(), store.len(), who, a, b, c),
+        // ftruncate
+        77 => match crate::file_calls::opened(files, archive.len(), store.len(), who, a) {
+            None => error(BAD_DESCRIPTOR),
+            Some(o) => {
+                let open = files.opens[o];
+                if !open.write || !matches!(open.kind, Kind::File) || 4294967296 <= b {
+                    error(INVALID)
+                } else if crate::files::resize(files, store, archive, open.index, b as usize) {
+                    0
+                } else {
+                    error(NO_ROOM)
+                }
+            }
+        },
+        217 => list(tables, owners, user, pages, who, files, archive.len(), store.len(), a, b, c),
+        // poll, and ppoll, whose set of signals stays as it is
+        7 | 271 => {
+            if !program.waits {
+                program.deadline = if number == 7 {
+                    if 2147483648 <= c % 4294967296 { 18446744073709551615 } else { later(machine_clock(), c % 4294967296 * 1000000) }
+                } else if c == 0 {
+                    18446744073709551615
+                } else {
+                    match time_at(tables, owners, user, pages, who, c) {
+                        Err(e) => return Some(Answer::Value(error(e))),
+                        Ok(wait) => later(machine_clock(), wait),
+                    }
+                };
+            }
+            match poll(tables, owners, user, pages, who, files, archive.len(), store.len(), pipes, terminal, program.frame.registers[5], b) {
+                Err(e) => error(e),
+                Ok(n) => {
+                    if n == 0 {
+                        return Some(rest(program, 0));
+                    }
+                    n
+                }
+            }
+        }
+        _ => return None,
+    }))
+}
+
+/// The calls on names. Nothing, if it is another call.
+#[total]
+fn on_names(program: &mut Program, tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize,
+    store: &mut [u8], archive: &[u8], files: &mut Files, volume: &mut Option<FileSystem<Disk>>, on_terminal: bool) -> Option<Answer>
+    requires ready { specs.Ready store.old archive.now files.old }
+    requires sane { specs.Sane pages tables.old owners.old user.old × (who < 16) × specs.Healthy program.old }
+    ensures ready { specs.Ready store.new archive.now files.new }
+    ensures sane { specs.Sane pages tables.new owners.new user.new }
+    ensures apart { specs.Apart who tables.old user.old tables.new user.new }
+    ensures healthy { specs.Healthy program.new × specs.SameLife program.old program.new }
+    ensures mine { (a : types.calls-Answer) → result ≡ Some a → specs.has (specs.called program.old) specs.name_calls ≡ true }
+    ensures none {
+        result ≡ None
+        → (specs.has (specs.called program.old) specs.name_calls ≡ false) × (program.new ≡ program.old) × (tables.new ≡ tables.old)
+          × (owners.new ≡ owners.old) × (user.new ≡ user.old) × (store.new ≡ store.old) × (files.new ≡ files.old)
+          × (volume.new ≡ volume.old)
+    }
+    ensures table {
+        (a : types.calls-Answer) (bytes : List ℕ) (pipes : List types.pipes-Pipe) (terminal : types.terminal-Terminal)
+        → result ≡ Some a → terminal.present ≡ on_terminal
+        → specs.NameTable who archive.now (specs.volume_of volume.old) (specs.state program.old tables.old owners.old user.old store.old files.old bytes pipes terminal)
+            (specs.state program.new tables.new owners.new user.new store.new files.new bytes pipes terminal) a
+    }
+{
+    let number = program.frame.registers[0];
+    // Those that end with `at` begin with a folder's descriptor. The others mean the program's own folder.
+    let at = match number {
+        257 | 258 | 262 | 263 | 264 | 267 | 268 | 269 | 280 | 316 | 439 => true,
+        2 | 4 | 6 | 21 | 76 | 80 | 82 | 83 | 84 | 85 | 87 | 89 | 90 | 92 | 94 | 132 | 235 => false,
+        5 | 74 | 75 | 79 | 81 | 91 | 93 | 162 => return simple(program, tables, owners, user, pages, who, store, archive, files, volume),
+        _ => return None,
+    };
+    let r = program.frame.registers;
+    let (from, address, b, c, d) = if at { (r[5], r[4], r[3], r[10], r[8]) } else { (4294967196, r[5], r[4], r[3], r[10]) };
+    // An empty name can stand for the descriptor itself.
+    if number == 262 && c / 4096 % 2 == 1 && word_at(tables, owners, user, pages, who, address).unwrap_or(1) % 256 == 0 && from % 4294967296 != 4294967196 {
+        return Some(Answer::Value(match status(files, archive.len(), store.len(), who, from % 4294967296) {
+            None => error(BAD_DESCRIPTOR),
+            Some(out) => give(tables, owners, user, pages, who, b, &out),
+        }));
+    }
+    // renameat2 knows no flag but the one that nothing may have the new name.
+    if number == 316 && 2 <= d % 4294967296 {
+        return Some(Answer::Value(error(INVALID)));
+    }
+    // utimensat without a name is about a descriptor too.
+    if number == 280 && address == 0 {
+        return Some(Answer::Value(0));
+    }
+    let name = match name_at(tables, owners, user, pages, who, files, archive.len(), store.len(), &program.folder, from % 4294967296, address) {
+        Err(e) => return Some(Answer::Value(error(e))),
+        Ok(name) => name,
+    };
+    let less = 511 - program.mask;
+    Some(Answer::Value(match number {
+        2 | 257 => open(files, store, archive, volume, who, &name, b, crate::signals::both(c, less as u64) as usize, on_terminal),
+        85 => open(files, store, archive, volume, who, &name, 577, crate::signals::both(b, less as u64) as usize, on_terminal),
+        4 | 6 | 262 => match look(files, store, archive, volume, who, &name, on_terminal) {
+            Err(e) => error(e),
+            Ok(out) => give(tables, owners, user, pages, who, b, &out),
+        },
+        21 | 269 | 439 => may(files, archive.len(), store.len(), &name, b, on_terminal),
+        // truncate
+        76 => {
+            if 4294967296 <= b {
+                return Some(Answer::Value(error(INVALID)));
+            }
+            let e = crate::volume::bring(volume, files, store, archive, &name);
+            if e != 0 {
+                return Some(Answer::Value(error(e)));
+            }
+            match crate::files::find(files, archive.len(), store.len(), &name.bytes[..name.length]) {
+                None => error(NO_FILE),
+                Some(i) => {
+                    if files.files[i].folder {
+                        error(IS_FOLDER)
+                    } else if crate::files::resize(files, store, archive, i, b as usize) {
+                        0
+                    } else {
+                        error(NO_ROOM)
                     }
                 }
             }
         }
-        _ => error(NO_CALL),
-    };
-    frame.registers[0] = result;
-    end
+        80 => {
+            let e = enter(files, archive.len(), store.len(), &name);
+            if e == 0 {
+                program.folder = name;
+            }
+            e
+        }
+        82 | 264 | 316 => {
+            let (base, second) = if at { (b % 4294967296, c) } else { (4294967196, b) };
+            match name_at(tables, owners, user, pages, who, files, archive.len(), store.len(), &program.folder, base, second) {
+                Err(e) => error(e),
+                Ok(to) => {
+                    if number == 316 && d % 2 == 1 && crate::files::find(files, archive.len(), store.len(), &to.bytes[..to.length]).is_some() {
+                        error(THERE)
+                    } else {
+                        rename(files, store, archive, volume, &name, &to)
+                    }
+                }
+            }
+        }
+        83 | 258 => make_folder(files, store, archive, volume, &name, crate::signals::both(b, less as u64) as usize),
+        84 => remove(files, store, archive, volume, &name, true),
+        87 => remove(files, store, archive, volume, &name, false),
+        263 => remove(files, store, archive, volume, &name, b / 512 % 2 == 1),
+        // readlink: the only link is the program's own file.
+        89 | 267 => {
+            if !same(&name.bytes[..name.length], b"/proc/self/exe") {
+                let e = may(files, archive.len(), store.len(), &name, 0, on_terminal);
+                return Some(Answer::Value(if e == 0 { error(INVALID) } else { e }));
+            }
+            let own = files.files[program.image].name;
+            let n = least(c, own.length);
+            if n == 0 {
+                return Some(Answer::Value(error(INVALID)));
+            }
+            let e = give(tables, owners, user, pages, who, b, &own.bytes[..n]);
+            if e == 0 { n as u64 } else { e }
+        }
+        90 | 268 => allow(files, archive.len(), store.len(), &name, (b % 512) as usize),
+        // chown, utime and their like change nothing here.
+        _ => may(files, archive.len(), store.len(), &name, 0, on_terminal),
+    }))
+}
+
+/// Those that go with the ones on names but have none.
+#[total]
+fn simple(program: &mut Program, tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize,
+    store: &mut [u8], archive: &[u8], files: &mut Files, volume: &mut Option<FileSystem<Disk>>) -> Option<Answer>
+    requires ready { specs.Ready store.old archive.now files.old }
+    requires sane { specs.Sane pages tables.old owners.old user.old × (who < 16) × specs.Healthy program.old }
+    ensures ready { specs.Ready store.new archive.now files.new }
+    ensures sane { specs.Sane pages tables.new owners.new user.new }
+    ensures apart { specs.Apart who tables.old user.old tables.new user.new }
+    ensures healthy { specs.Healthy program.new × specs.SameLife program.old program.new }
+    ensures some { result ≢ None }
+{
+    let a = program.frame.registers[5];
+    let b = program.frame.registers[4];
+    Some(Answer::Value(match program.frame.registers[0] {
+        5 => match status(files, archive.len(), store.len(), who, a % 4294967296) {
+            None => error(BAD_DESCRIPTOR),
+            Some(out) => give(tables, owners, user, pages, who, b, &out),
+        },
+        // getcwd
+        79 => {
+            let length = program.folder.length;
+            let mut out = [0; 201];
+            put(&mut out, 0, &program.folder.bytes[..length]);
+            if length == 0 {
+                out[0] = 47;
+            }
+            let n = if length == 0 { 2 } else { length + 1 };
+            if b < n as u64 {
+                error(RANGE)
+            } else {
+                let e = give(tables, owners, user, pages, who, a, &out[..n]);
+                if e == 0 { n as u64 } else { e }
+            }
+        }
+        // fchdir, fchmod
+        81 | 91 => match crate::file_calls::opened(files, archive.len(), store.len(), who, a % 4294967296) {
+            None => error(BAD_DESCRIPTOR),
+            Some(o) => {
+                let open = files.opens[o];
+                let i = open.index;
+                if program.frame.registers[0] == 91 {
+                    if matches!(open.kind, Kind::File) {
+                        files.files[i].mode = (b % 512) as usize;
+                        files.files[i].made = true;
+                    }
+                    0
+                } else if matches!(open.kind, Kind::File) && files.files[i].folder {
+                    program.folder = files.files[i].name;
+                    0
+                } else {
+                    error(NOT_FOLDER)
+                }
+            }
+        },
+        93 => 0,
+        // fsync, fdatasync, sync
+        _ => match volume {
+            None => 0,
+            Some(fs) => if keep(fs, files, store, archive) { 0 } else { error(INPUT_OUTPUT) },
+        },
+    }))
+}
+
+/// Answers the call in the program's registers. Those that make, end or change programs are answered before.
+#[total]
+pub fn answer(program: &mut Program, tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize,
+    store: &mut [u8], archive: &[u8], files: &mut Files, bytes: &mut [u8], pipes: &mut [Pipe; 16], terminal: &mut Terminal,
+    volume: &mut Option<FileSystem<Disk>>, day: u64) -> Answer
+    requires ready { specs.Ready store.old archive.now files.old }
+    requires sane { specs.Sane pages tables.old owners.old user.old × (who < 16) × specs.Healthy program.old }
+    requires piped { specs.Piped bytes.old pipes.old × specs.Steady terminal.old }
+    ensures ready { specs.Ready store.new archive.now files.new }
+    ensures sane { specs.Sane pages tables.new owners.new user.new }
+    ensures apart { specs.Apart who tables.old user.old tables.new user.new }
+    ensures piped { specs.Piped bytes.new pipes.new × specs.Steady terminal.new }
+    ensures healthy { specs.Healthy program.new × specs.SameLife program.old program.new }
+    ensures table {
+        specs.DoesAnswer pages who archive.now (specs.volume_of volume.old)
+          (specs.state program.old tables.old owners.old user.old store.old files.old bytes.old pipes.old terminal.old)
+          (specs.state program.new tables.new owners.new user.new store.new files.new bytes.new pipes.new terminal.new) result
+    }
+    ensures disk {
+        specs.has (specs.called program.old) specs.own_calls ≡ false → specs.has (specs.called program.old) specs.descriptor_calls ≡ false
+        → specs.has (specs.called program.old) specs.name_calls ≡ false → volume.new ≡ volume.old
+    }
+{
+    if let Some(answer) = plain(program, tables, owners, user, pages, who, day) {
+        return answer;
+    }
+    if let Some(answer) = on_descriptors(program, tables, owners, user, pages, who, store, archive, files, bytes, pipes, terminal) {
+        return answer;
+    }
+    if let Some(answer) = on_names(program, tables, owners, user, pages, who, store, archive, files, volume, terminal.present) {
+        return answer;
+    }
+    Answer::Value(error(NO_CALL))
 }

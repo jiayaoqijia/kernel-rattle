@@ -1,0 +1,157 @@
+// Copyright 2026 The kernel-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The terminal on the first serial port: what comes in, line by line or byte by byte, as the program sets it.
+
+use crate::machine::machine_console;
+use crate::memory::put;
+
+ghost { from native.List use drop, take };
+
+/// How many bytes wait for a program at most.
+const SIZE: usize = 4096;
+
+#[derive(Drop)]
+pub struct Terminal {
+    /// Whether there is one. Without it the standard input is a file, or nothing.
+    pub present: bool,
+    /// Linux's `termios`: four words of flags, a byte, and the 19 characters with a meaning.
+    pub settings: [u8; 36],
+    pub rows: usize,
+    pub columns: usize,
+    /// What was typed and not read yet. A program can read the first `ready` bytes. The rest is a line that can still change.
+    pub bytes: [u8; 4096],
+    pub length: usize,
+    pub ready: usize,
+    /// Whether somebody typed the end of the input.
+    pub ended: bool,
+}
+
+/// A terminal as Linux sets it up.
+#[total]
+pub fn plain(present: bool, rows: usize, columns: usize) -> Terminal
+    ensures { specs.Steady result × (specs.typed result ≡ []) }
+{
+    let settings = [
+        0, 5, 0, 0, 5, 0, 0, 0, 191, 0, 0, 0, 59, 138, 0, 0, 0,
+        3, 28, 127, 21, 4, 0, 1, 0, 17, 19, 26, 0, 18, 15, 23, 22, 0, 0, 0,
+    ];
+    Terminal { present, settings, rows, columns, bytes: [0; 4096], length: 0, ready: 0, ended: false }
+}
+
+/// Whether lines are read whole, and can be changed until then.
+#[total]
+pub fn whole_lines(terminal: &Terminal) -> bool {
+    terminal.settings[12] / 2 % 2 == 1
+}
+
+/// Shows what was typed, if the settings say so.
+#[total]
+fn echo(terminal: &Terminal, text: &[u8]) {
+    if terminal.settings[12] / 8 % 2 == 1 {
+        machine_console(text, false);
+    }
+}
+
+/// Takes a byte that somebody typed. Gives the number of a signal for all programs, or 0.
+#[total]
+pub fn take_in(terminal: &mut Terminal, typed: u8) -> usize
+    requires { specs.Steady terminal.old }
+    ensures steady { specs.Steady terminal.new }
+    ensures { (result ≡ 0) ⊎ (result ≡ 2) ⊎ (result ≡ 3) }
+    // What can be read already stays as it is, unless a signal clears the line.
+    ensures kept { result ≡ 0 → (rest : _) × (specs.typed terminal.new ≡ take terminal.old.ready (specs.typed terminal.old) ++ rest) }
+{
+    if terminal.settings[12] % 2 == 1 && (typed == 3 || typed == 28) {
+        terminal.length = 0;
+        terminal.ready = 0;
+        if typed == 3 {
+            echo(terminal, b"^C\n");
+            return 2;
+        }
+        echo(terminal, b"^\\\n");
+        return 3;
+    }
+    let byte = if typed == 13 && terminal.settings[1] % 2 == 1 { 10 } else { typed };
+    if !whole_lines(terminal) {
+        if terminal.length < SIZE {
+            terminal.bytes[terminal.length] = byte;
+            terminal.length += 1;
+            echo(terminal, &[byte]);
+        }
+        terminal.ready = terminal.length;
+        return 0;
+    }
+    if byte == 127 || byte == 8 {
+        if terminal.ready < terminal.length {
+            terminal.length -= 1;
+            echo(terminal, b"\x08 \x08");
+        }
+    } else if byte == 21 {
+        while terminal.ready < terminal.length {
+            terminal.length -= 1;
+            echo(terminal, b"\x08 \x08");
+        }
+    } else if byte == 4 {
+        if terminal.ready == terminal.length {
+            terminal.ended = true;
+        }
+        terminal.ready = terminal.length;
+    } else if terminal.length < SIZE - 1 || (byte == 10 && terminal.length < SIZE) {
+        terminal.bytes[terminal.length] = byte;
+        terminal.length += 1;
+        echo(terminal, &[byte]);
+        if byte == 10 {
+            terminal.ready = terminal.length;
+        }
+    }
+    0
+}
+
+/// How many of the first `count` bytes a read gets: up to the end of a line, if lines are read whole.
+#[total]
+pub fn part(terminal: &Terminal, count: usize) -> usize
+    requires { specs.Steady terminal.now }
+    ensures { (result ≤ count) × (result ≤ terminal.now.ready) × (0 < count → 0 < terminal.now.ready → 0 < result) }
+{
+    let most = if count < terminal.ready { count } else { terminal.ready };
+    if !whole_lines(terminal) {
+        return most;
+    }
+    let mut i = 0;
+    while i < most {
+        i += 1;
+        if terminal.bytes[i - 1] == 10 {
+            return i;
+        }
+    }
+    most
+}
+
+/// Takes the first `n` bytes away, as a program has read them.
+#[total]
+pub fn drop_first(terminal: &mut Terminal, n: usize)
+    requires { specs.Steady terminal.old × (n ≤ terminal.old.ready) }
+    ensures steady { specs.Steady terminal.new }
+    ensures rest { specs.typed terminal.new ≡ drop n (specs.typed terminal.old) }
+    ensures others { (terminal.new.ready ≡ terminal.old.ready - n) × (terminal.new.ended ≡ terminal.old.ended) }
+{
+    let before = terminal.bytes;
+    let length = terminal.length;
+    put(&mut terminal.bytes, 0, &before[n..length]);
+    terminal.length = length - n;
+    terminal.ready -= n;
+}
+
+/// New settings. What was typed can be read at once if lines aren't read whole any more.
+#[total]
+pub fn set(terminal: &mut Terminal, settings: &[u8; 36])
+    requires { specs.Steady terminal.old }
+    ensures steady { specs.Steady terminal.new }
+    ensures { specs.typed terminal.new ≡ specs.typed terminal.old }
+{
+    terminal.settings = *settings;
+    if !whole_lines(terminal) {
+        terminal.ready = terminal.length;
+    }
+}

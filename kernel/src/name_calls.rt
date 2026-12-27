@@ -1,0 +1,501 @@
+// Copyright 2026 The kernel-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The system calls on names of files and folders.
+
+use crate::calls::{
+    error, BAD_DESCRIPTOR, BUSY, CROSSED, IS_FOLDER, NOT_EMPTY, NOT_FOLDER, NO_FILE, NO_ROOM, PERMISSION, THERE, TOO_LONG, TOO_MANY_OPEN,
+};
+use crate::disk::Disk;
+use crate::file_calls::{double, opened};
+use crate::files::{attach, create, filled, find, fresh_open, fresh_slot, housed, reclaim, resize, File, Files, Kind, Open, Slot, MOST};
+use crate::memory::{put, put_word};
+use crate::memory_calls::text_at;
+use crate::names::{parent, resolve, same, within, Name, LONGEST};
+use crate::volume::{bring, change, known, on_disk, Change};
+use fatfs::FileSystem;
+
+/// The whole name of the path at `address`. It begins at the folder of descriptor `at`, or for -100 at the program's own.
+#[total]
+pub fn name_at(tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize, files: &Files, archive: usize,
+    store: usize, folder: &Name, at: u64, address: u64) -> Result<Name, u64>
+    requires { specs.Sane pages tables.old owners.old user.old × (who < 16) × specs.Kept archive store files.now × specs.Sized folder.now }
+    ensures sane { specs.Sane pages tables.new owners.new user.new }
+    ensures apart { specs.Apart who tables.old user.old tables.new user.new }
+    ensures same { specs.Same who tables.old user.old tables.new user.new }
+    ensures sized { (n : _) → result ≡ Ok n → specs.Sized n }
+    ensures failed { (e : ℕ) → result ≡ Err e → (0 < e) × (e < 4096) }
+    ensures meant {
+        (n : types.names-Name) → result ≡ Ok n → specs.Meant who tables.old user.old files.now folder.now (at % 4294967296) address n
+    }
+{
+    let mut path = [0; 1024];
+    let n = text_at(tables, owners, user, pages, who, address, &mut path)?;
+    if n == 0 {
+        return Err(NO_FILE);
+    }
+    let base = if path[0] == 47 || at % 4294967296 == 4294967196 {
+        *folder
+    } else {
+        match opened(files, archive, store, who, at) {
+            None => return Err(BAD_DESCRIPTOR),
+            Some(o) => {
+                let open = files.opens[o];
+                if !matches!(open.kind, Kind::File) || !files.files[open.index].folder {
+                    return Err(NOT_FOLDER);
+                }
+                files.files[open.index].name
+            }
+        }
+    };
+    match resolve(&base, &path[..n]) {
+        None => Err(TOO_LONG),
+        Some(name) => Ok(known(files, archive, store, &name)),
+    }
+}
+
+/// What a name under `/dev/` stands for: not a file of the table.
+#[total]
+fn special(name: &Name, terminal: bool) -> Option<Kind>
+    requires { specs.Sized name.now }
+    ensures { result ≢ Some types.Pipe × result ≢ Some types.File }
+    ensures hit { (kind : _) → result ≡ Some kind → specs.Device (specs.spelled name.now) terminal kind }
+    ensures miss { result ≡ None → (kind : _) → specs.Device (specs.spelled name.now) terminal kind → ⊥ }
+{
+    let name = &name.bytes[..name.length];
+    if same(name, b"/dev/null") {
+        Some(Kind::Null)
+    } else if same(name, b"/dev/zero") {
+        Some(Kind::Zero)
+    } else if terminal && (same(name, b"/dev/tty") || same(name, b"/dev/console")) {
+        Some(Kind::Console)
+    } else {
+        None
+    }
+}
+
+/// The program's own descriptor that a name stands for, as in `/dev/fd/3`.
+#[total]
+fn own(name: &Name) -> Option<u64>
+    requires { specs.Sized name.now }
+    ensures { (d : ℕ) → result ≡ Some d → d < 100 }
+    ensures hit { (d : ℕ) → result ≡ Some d → specs.OwnDescriptor (specs.spelled name.now) d }
+    ensures miss { result ≡ None → (d : ℕ) → specs.OwnDescriptor (specs.spelled name.now) d → ⊥ }
+{
+    let name = &name.bytes[..name.length];
+    if same(name, b"/dev/stdin") {
+        return Some(0);
+    }
+    if same(name, b"/dev/stdout") {
+        return Some(1);
+    }
+    if same(name, b"/dev/stderr") {
+        return Some(2);
+    }
+    if name.len() > 8 && same(&name[..8], b"/dev/fd/") {
+        return digits(&name[8..]);
+    }
+    if name.len() > 14 && same(&name[..14], b"/proc/self/fd/") {
+        return digits(&name[14..]);
+    }
+    None
+}
+
+/// The number that the text writes with one digit or two.
+#[total]
+fn digits(text: &[u8]) -> Option<u64>
+    ensures hit { (d : ℕ) → result ≡ Some d → (d < 100) × specs.Digits text.now d }
+    ensures miss { result ≡ None → (d : ℕ) → specs.Digits text.now d → ⊥ }
+{
+    if text.len() == 1 && 48 <= text[0] && text[0] <= 57 {
+        return Some((text[0] - 48) as u64);
+    }
+    if text.len() == 2 && 48 <= text[0] && text[0] <= 57 && 48 <= text[1] && text[1] <= 57 {
+        return Some((text[0] - 48) as u64 * 10 + (text[1] - 48) as u64);
+    }
+    None
+}
+
+/// Why there is no file of this name: something on the way to it is no folder, or isn't there.
+#[total]
+fn missing(files: &Files, archive: usize, store: usize, name: &Name) -> u64
+    requires { specs.Kept archive store files.now × specs.Sized name.now }
+    ensures { (result ≡ 2) ⊎ (result ≡ 20) }
+{
+    let n = parent(&name.bytes[..name.length]);
+    match find(files, archive, store, &name.bytes[..n]) {
+        Some(i) if !files.files[i].folder => NOT_FOLDER,
+        _ => NO_FILE,
+    }
+}
+
+/// The file that open is to open: the one of this name, emptied if the flags say so, or a new one. If there is an error, nothing
+/// changes.
+#[total]
+fn provide(files: &mut Files, store: &mut [u8], archive: &[u8], name: &Name, flags: u64, mode: usize) -> Result<usize, u64>
+    requires { specs.Ready store.old archive.now files.old × specs.Sized name.now }
+    ensures ready { specs.Ready store.new archive.now files.new }
+    ensures does { (i : ℕ) → result ≡ Ok i → specs.Provides archive.now store.old files.old store.new files.new name.now flags i }
+    ensures failed {
+        (e : ℕ) → result ≡ Err e
+        → (0 < e) × (e < 4096) × specs.Unopened files.old (specs.spelled name.now) flags e × (files.new ≡ files.old) × (store.new ≡ store.old)
+    }
+{
+    let write = flags % 4 != 0;
+    let text = &name.bytes[..name.length];
+    match find(files, archive.len(), store.len(), text) {
+        Some(i) => {
+            if flags / 64 % 4 == 3 {
+                return Err(THERE);
+            }
+            if files.files[i].folder {
+                if write {
+                    return Err(IS_FOLDER);
+                }
+            } else {
+                if flags / 65536 % 2 == 1 {
+                    return Err(NOT_FOLDER);
+                }
+                if flags / 512 % 2 == 1 && write && !resize(files, store, archive, i, 0) {
+                    return Err(NO_ROOM);
+                }
+            }
+            Ok(i)
+        }
+        None => {
+            if flags / 64 % 2 == 0 || !housed(files, archive.len(), store.len(), name) {
+                return Err(missing(files, archive.len(), store.len(), name));
+            }
+            match create(files, archive.len(), store.len(), name, false, mode % 512) {
+                None => Err(NO_ROOM),
+                Some(i) => Ok(i),
+            }
+        }
+    }
+}
+
+/// open(name, flags, mode). The flags are Linux's: 1 and 2 write, 0x40 makes it, 0x80 only if it isn't there, 0x200 empties
+/// it, 0x400 writes at its end, 0x10000 wants a folder, 0x80000 closes it when the program becomes another.
+#[total]
+pub fn open(files: &mut Files, store: &mut [u8], archive: &[u8], volume: &Option<FileSystem<Disk>>, who: usize, name: &Name, flags: u64,
+    mode: usize, terminal: bool) -> u64
+    requires ready { specs.Ready store.old archive.now files.old }
+    requires mine { (who < 16) × specs.Sized name.now }
+    ensures ready { specs.Ready store.new archive.now files.new }
+    ensures does { specs.DoesOpen who archive.now store.old files.old store.new files.new name.now flags terminal (specs.volume_of volume.now) result }
+{
+    let d = match fresh_slot(files, who, 0) {
+        None => return error(TOO_MANY_OPEN),
+        Some(d) => d,
+    };
+    let write = flags % 4 != 0;
+    let read = flags % 4 != 1;
+    let append = flags / 1024 % 2 == 1;
+    let closing = flags / 524288 % 2 == 1;
+    if let Some(d) = own(name) {
+        return double(files, archive.len(), store.len(), who, d, 0, closing);
+    }
+    if let Some(kind) = special(name, terminal) {
+        let open = Open { kind, read, write, append: false, index: 0, offset: 0 };
+        return if attach(files, archive.len(), store.len(), who, d, open, closing) { d as u64 } else { error(23) };
+    }
+    let text = &name.bytes[..name.length];
+    if on_disk(text) {
+        let e = bring(volume, files, store, archive, name);
+        if e != 0 {
+            return error(e);
+        }
+    }
+    // Before a file is made or emptied, so that nothing changes if too much is open.
+    let o = match fresh_open(files, archive.len(), store.len()) {
+        None => return error(23),
+        Some(o) => o,
+    };
+    let i = match provide(files, store, archive, name, flags, mode) {
+        Err(e) => return error(e),
+        Ok(i) => i,
+    };
+    files.opens[o] = Open { kind: Kind::File, read, write, append, index: i, offset: 0 };
+    files.slots[who * 32 + d] = Slot { used: true, closing, to: o };
+    d as u64
+}
+
+/// The 144 bytes that stat gives.
+#[total]
+fn record(number: usize, mode: usize, length: usize) -> [u8; 144] {
+    let mut out = [0; 144];
+    put_word(&mut out, 8, number as u64);
+    put_word(&mut out, 16, 1);
+    put_word(&mut out, 24, mode as u64);
+    put_word(&mut out, 48, length as u64);
+    put_word(&mut out, 56, 4096);
+    put_word(&mut out, 64, length.div_ceil(512) as u64);
+    out
+}
+
+/// What stat tells of entry `i`.
+#[total]
+fn about(files: &Files, i: usize) -> [u8; 144]
+    requires { (length files.now.files ≡ 512) × (i < 512) }
+{
+    let file: File = files.files[i];
+    record(i + 1, (if file.folder { 16384 } else { 32768 }) + file.mode % 512, file.length)
+}
+
+/// fstat(d)
+#[total]
+pub fn status(files: &Files, archive: usize, store: usize, who: usize, d: u64) -> Option<[u8; 144]>
+    requires { specs.Kept archive store files.now × (who < 16) }
+{
+    let open = files.opens[opened(files, archive, store, who, d)?];
+    Some(match open.kind {
+        Kind::File => about(files, open.index),
+        Kind::Pipe => record(1000 + open.index % 16, 4480, 0),
+        Kind::Console => record(2000 + open.index % 2, 8592, 0),
+        _ => record(3000, 8630, 0),
+    })
+}
+
+/// stat(name). An error is one of Linux's numbers.
+#[total]
+pub fn look(files: &mut Files, store: &mut [u8], archive: &[u8], volume: &Option<FileSystem<Disk>>, who: usize, name: &Name, terminal: bool) -> Result<[u8; 144], u64>
+    requires { specs.Ready store.old archive.now files.old × (who < 16) × specs.Sized name.now }
+    ensures ready { specs.Ready store.new archive.now files.new }
+    ensures failed { (e : ℕ) → result ≡ Err e → (0 < e) × (e < 4096) }
+{
+    if let Some(d) = own(name) {
+        return status(files, archive.len(), store.len(), who, d).ok_or(NO_FILE);
+    }
+    if let Some(kind) = special(name, terminal) {
+        return Ok(match kind {
+            Kind::Console => record(2000, 8592, 0),
+            _ => record(3000, 8630, 0),
+        });
+    }
+    let e = bring(volume, files, store, archive, name);
+    if e != 0 {
+        return Err(e);
+    }
+    match find(files, archive.len(), store.len(), &name.bytes[..name.length]) {
+        None => Err(missing(files, archive.len(), store.len(), name)),
+        Some(i) => Ok(about(files, i)),
+    }
+}
+
+/// access(name, mode): only the right to run something can be missing. Gives an answer to the program.
+#[total]
+pub fn may(files: &Files, archive: usize, store: usize, name: &Name, mode: u64, terminal: bool) -> u64
+    requires { specs.Kept archive store files.now × specs.Sized name.now }
+{
+    if special(name, terminal).is_some() || own(name).is_some() {
+        return if mode % 2 == 1 { error(PERMISSION) } else { 0 };
+    }
+    match find(files, archive, store, &name.bytes[..name.length]) {
+        None => error(missing(files, archive, store, name)),
+        Some(i) => {
+            let file = files.files[i];
+            if mode % 2 == 1 && !file.folder && !runs(file.mode) { error(PERMISSION) } else { 0 }
+        }
+    }
+}
+
+/// Whether somebody has the right to run a file with these rights.
+#[total]
+pub fn runs(mode: usize) -> bool {
+    mode % 2 == 1 || mode / 8 % 2 == 1 || mode / 64 % 2 == 1
+}
+
+/// mkdir(name, mode)
+#[total]
+pub fn make_folder(files: &mut Files, store: &[u8], archive: &[u8], volume: &mut Option<FileSystem<Disk>>, name: &Name, mode: usize) -> u64
+    requires { specs.Ready store.now archive.now files.old × specs.Sized name.now }
+    ensures ready { specs.Ready store.now archive.now files.new }
+    ensures does { specs.DoesMakeFolder files.old files.new name.now result }
+{
+    if find(files, archive.len(), store.len(), &name.bytes[..name.length]).is_some() {
+        return error(THERE);
+    }
+    if !housed(files, archive.len(), store.len(), name) {
+        return error(missing(files, archive.len(), store.len(), name));
+    }
+    let e = change(volume, files, store, archive, Change::Folder, name, name);
+    if e != 0 {
+        return error(e);
+    }
+    match create(files, archive.len(), store.len(), name, true, mode % 512) {
+        None => error(NO_ROOM),
+        Some(_) => 0,
+    }
+}
+
+/// unlink(name), or rmdir(name)
+#[total]
+pub fn remove(files: &mut Files, store: &[u8], archive: &[u8], volume: &mut Option<FileSystem<Disk>>, name: &Name, folder: bool) -> u64
+    requires { specs.Ready store.now archive.now files.old × specs.Sized name.now }
+    ensures ready { specs.Ready store.now archive.now files.new }
+    ensures does { specs.DoesRemove files.old files.new name.now folder result }
+{
+    let text = &name.bytes[..name.length];
+    let i = match find(files, archive.len(), store.len(), text) {
+        None => return error(missing(files, archive.len(), store.len(), name)),
+        Some(i) => i,
+    };
+    if folder {
+        if !files.files[i].folder {
+            return error(NOT_FOLDER);
+        }
+        // The root, and the disk's.
+        if name.length == 0 || same(text, b"/disk") {
+            return error(BUSY);
+        }
+        if filled(files, archive.len(), store.len(), text) {
+            return error(NOT_EMPTY);
+        }
+    } else if files.files[i].folder {
+        return error(IS_FOLDER);
+    }
+    let e = change(volume, files, store, archive, Change::Remove, name, name);
+    if e != 0 {
+        return error(e);
+    }
+    files.files[i].used = false;
+    reclaim(files, archive.len(), store.len());
+    0
+}
+
+/// rename(name, to). A folder takes along all that lies in it.
+#[total]
+pub fn rename(files: &mut Files, store: &mut [u8], archive: &[u8], volume: &mut Option<FileSystem<Disk>>, name: &Name, to: &Name) -> u64
+    requires { specs.Ready store.old archive.now files.old × specs.Sized name.now × specs.Sized to.now }
+    ensures ready { specs.Ready store.new archive.now files.new }
+    ensures does { specs.DoesRename store.old files.old store.new files.new name.now to.now result }
+{
+    let old = &name.bytes[..name.length];
+    let new = &to.bytes[..to.length];
+    let i = match find(files, archive.len(), store.len(), old) {
+        None => return error(missing(files, archive.len(), store.len(), name)),
+        Some(i) => i,
+    };
+    let folder = files.files[i].folder;
+    if name.length == 0 || to.length == 0 || same(old, b"/disk") || same(new, b"/disk") {
+        return error(BUSY);
+    }
+    if same(old, new) {
+        return 0;
+    }
+    if within(new, old) {
+        return error(crate::calls::INVALID);
+    }
+    if !housed(files, archive.len(), store.len(), to) {
+        return error(missing(files, archive.len(), store.len(), to));
+    }
+    if on_disk(old) != on_disk(new) && volume.is_some() {
+        return error(CROSSED);
+    }
+    let there = find(files, archive.len(), store.len(), new);
+    if let Some(j) = there {
+        if files.files[j].folder && !folder {
+            return error(IS_FOLDER);
+        }
+        if !files.files[j].folder && folder {
+            return error(NOT_FOLDER);
+        }
+        if filled(files, archive.len(), store.len(), new) {
+            return error(NOT_EMPTY);
+        }
+    }
+    if folder && longest(files, archive.len(), store.len(), old) - name.length + to.length > LONGEST {
+        return error(TOO_LONG);
+    }
+    let e = change(volume, files, store, archive, Change::Rename, name, to);
+    if e != 0 {
+        return error(e);
+    }
+    if let Some(j) = there {
+        files.files[j].used = false;
+    }
+    move_names(files, archive.len(), store.len(), name, to, i, folder);
+    reclaim(files, archive.len(), store.len());
+    0
+}
+
+/// Gives entry `i` the name `to` in place of `name`, and if it is a folder, puts all that lies in it under the new name.
+#[total]
+fn move_names(files: &mut Files, archive: usize, store: usize, name: &Name, to: &Name, i: usize, folder: bool)
+    requires { specs.Kept archive store files.old × specs.Sized name.now × specs.Sized to.now }
+    requires fits {
+        folder ≡ true → (k : ℕ) → k < 512 → (specs.file files.old k).used ≡ true
+        → specs.Within (specs.named files.old k) (specs.spelled name.now)
+        → (specs.file files.old k).name.length + to.now.length ≤ name.now.length + 200
+    }
+    ensures kept { specs.Kept archive store files.new }
+    ensures same { (files.new.opens ≡ files.old.opens) × (files.new.slots ≡ files.old.slots) }
+    ensures does { (k : ℕ) → k < 512 → specs.Moved name.now to.now i folder k (specs.file files.old k) (specs.file files.new k) }
+{
+    let mut k = 0;
+    while k < MOST {
+        let mut file = files.files[k];
+        if k == i {
+            file.name = *to;
+            file.made = true;
+            files.files[k] = file;
+        } else if folder && file.used && within(&file.name.bytes[..file.name.length], &name.bytes[..name.length]) {
+            let mut bytes = to.bytes;
+            put(&mut bytes, to.length, &file.name.bytes[name.length..file.name.length]);
+            file.name = Name { bytes, length: to.length + (file.name.length - name.length) };
+            file.made = true;
+            files.files[k] = file;
+        }
+        k += 1;
+    }
+}
+
+/// How long the longest name is of all that lies in the folder, or its own.
+#[total]
+fn longest(files: &Files, archive: usize, store: usize, folder: &[u8]) -> usize
+    requires { specs.Kept archive store files.now × (length folder.now ≤ 200) }
+    ensures { (length folder.now ≤ result) × (result ≤ 200) }
+    ensures all {
+        (i : ℕ) → i < 512 → (specs.file files.now i).used ≡ true → specs.Within (specs.named files.now i) folder.now
+        → (specs.file files.now i).name.length ≤ result
+    }
+{
+    let mut most = folder.len();
+    let mut i = 0;
+    while i < MOST {
+        let file = &files.files[i];
+        if file.used && within(&file.name.bytes[..file.name.length], folder) && most < file.name.length {
+            most = file.name.length;
+        }
+        i += 1;
+    }
+    most
+}
+
+/// chmod(name, mode)
+#[total]
+pub fn allow(files: &mut Files, archive: usize, store: usize, name: &Name, mode: usize) -> u64
+    requires { specs.Kept archive store files.old × specs.Sized name.now }
+    ensures { specs.Kept archive store files.new }
+{
+    match find(files, archive, store, &name.bytes[..name.length]) {
+        None => error(missing(files, archive, store, name)),
+        Some(i) => {
+            files.files[i].mode = mode % 512;
+            files.files[i].made = true;
+            0
+        }
+    }
+}
+
+/// chdir(name): gives whether there is such a folder, as an answer to the program.
+#[total]
+pub fn enter(files: &Files, archive: usize, store: usize, name: &Name) -> u64
+    requires { specs.Kept archive store files.now × specs.Sized name.now }
+    ensures { result ≡ 0 → specs.IsFolder files.now (specs.spelled name.now) }
+{
+    match find(files, archive, store, &name.bytes[..name.length]) {
+        None => error(missing(files, archive, store, name)),
+        Some(i) => if files.files[i].folder { 0 } else { error(NOT_FOLDER) },
+    }
+}

@@ -12,5 +12,7 @@ library.
 commit in `MODULE.bazel`. It is under the GPL, version 3 only, and
 follows the Rust crate [`fatfs`](https://github.com/rafalh/rust-fatfs) (MIT) in places, which its own `THIRD_PARTY.md` lists.
 
+The tests and `shell.sh` run `busybox` and `bash` as Linux distributions build them. Neither is part of this repository.
+
 [RattleOS](https://github.com/johnmai-dev/RattleOS) (MIT) showed that a Rattle program can be joined to an image without
 libc. No code comes from it. It is a much larger system, with a desktop and a network, and without a verdict.

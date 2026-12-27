@@ -11,12 +11,17 @@ rattle=$(cd "${RATTLE:-../rattle/rattle}" && pwd) || exit 1
 bazel build //kernel || exit 1
 bad=0
 
-# The kernel's stack begins at 48 MiB, so everything else has to end below.
+# The kernel's stack begins at 1 GiB and 48 MiB, so everything else has to end below.
 end=$(readelf -lW bazel-bin/kernel/kernel | awk '$1 == "LOAD" { print $3, $6 }' | while read -r at size; do echo $(( at + size )); done | sort -n | tail -1)
-if (( end < 48 << 20 )); then echo "the kernel ends at $end"; else echo "the kernel reaches its stack: $end"; bad=1; fi
+if (( end < 1072 << 20 )); then echo "the kernel ends at $end"; else echo "the kernel reaches its stack: $end"; bad=1; fi
 
 tests/hostile.sh || bad=1
+tests/random.sh || bad=1
 tests/several.sh || bad=1
+tests/shell.sh || bad=1
+tests/bash.sh || bad=1
+tests/ordinary.sh || bad=1
+python3 tests/terminal.py || bad=1
 if command -v mkfs.fat > /dev/null && sudo -n true 2> /dev/null; then tests/disk.sh || bad=1; else echo "left out: tests/disk.sh, which needs mkfs.fat and sudo"; fi
 
 programs="hello cat head quadratic"
