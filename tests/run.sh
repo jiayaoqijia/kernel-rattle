@@ -17,6 +17,7 @@ if (( end < 48 << 20 )); then echo "the kernel ends at $end"; else echo "the ker
 
 tests/hostile.sh || bad=1
 tests/several.sh || bad=1
+if command -v mkfs.fat > /dev/null && sudo -n true 2> /dev/null; then tests/disk.sh || bad=1; else echo "left out: tests/disk.sh, which needs mkfs.fat and sudo"; fi
 
 programs="hello cat head quadratic"
 (cd "$rattle" && bazel build $(for p in $programs; do echo "//tests/programs/$p"; done) //examples/zlib/{compress,decompress,round_trip}) || exit 1

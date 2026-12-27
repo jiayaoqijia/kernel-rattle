@@ -22,6 +22,7 @@ many() { head -c 20000 /dev/zero | tr '\0' "$1"; }
 check 0 '' p steady a '&' p steady b '&' p steady c '&' p steady d '&' p steady e '&' p steady f '&' p steady g '&' p steady h
 if grep -q 'program caused' err; then echo "steady: $(head -c 300 err)"; bad=$((bad + 1)); fi
 for last in a b c; do check 0 '' p steady x '&' p steady y '&' p steady $last; done
+check 0 '' p leave '&' p find
 # Memory comes back as zeros after another program had it. With little memory, the frames are the same ones.
 MEMORY=300M check 0 '' p dirty '&' p spy
 MEMORY=300M check 0 '' p dirty '&' p again '&' p spy

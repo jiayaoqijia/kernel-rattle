@@ -5,13 +5,14 @@ from RattleGenerated.Prelude use ThisTarget
 mod Paging ⦃this_target : ThisTarget⦄ where
 
 from RattleGenerated.Prelude use Bool, List, Some, [], cond, false, inl, inr, length, refl, true, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
-from native.List use get_elem?, replicate, set
+from native.List use elements, get_elem?, lengths, replicate, set
 from std.Path use ap, subst, sym, ◌∙◌
 from native.List use length-replicate, length-set, get_or-set-ne, get_or-set_same
+from Rattle.kernel.specs.Paging use NoneLost
 from Rattle.kernel.crate.proofs.Memory use at-is, clones
 from Rattle.kernel.crate.proofs.Tables use
     apart-trans, chunk-new, chunk-old, emptied, entry-new, entry-old, even-promise, filled, filled-same, grown, leaf-odd,
-    odd-frame, odd-low, parity, promised-most, same-trans, again, again-is
+    odd-frame, odd-low, parity, promise-sane, promised-most, same-trans, again, again-is
 from Rattle.kernel.specs use
     Apart, Closed, Entry, Laid, Owned, Reaches, Same, Sane, allows, at, byte, entry, first_word, frame, leaf, patch, promised, rights
 from Rattle.kernel.crate.needs use
@@ -40,6 +41,7 @@ from Rattle.kernel.crate.needs use
     paging-prepare-loop-i-preserved-goal,
     paging-prepare-returns-clause-closed-goal,
     paging-prepare-returns-clause-sane-goal,
+    paging-promise-returns-clause-sane-goal,
     paging-reach-fill-requires-goal,
     paging-reach-loop-page-preserved-goal,
     paging-reach-returns-then-not-fill-clause-apart-goal,
@@ -78,6 +80,7 @@ prepared pages tables long h =
     zero_ w v w< v< = ap (at tables) omega ∙ h w (1536 + v) w< (omega v<) ∙ grind_qf (v<)
 
 pub paging-prepare-returns-clause-sane {𝓁} : paging-prepare-returns-clause-sane-goal {𝓁}
+unfolding NoneLost
 paging-prepare-returns-clause-sane known =
     let old : _ = known.loop-who.invariant in
     let r : _ = prepared known.args.pages known.loop-who.tables old.0
@@ -87,8 +90,13 @@ paging-prepare-returns-clause-sane known =
     ( subst (Laid known.args.pages) (sym known.end-tables) r.0
     , ( ap length zeros ∙ length-replicate {A = ℕ} (length known.args.owners.old) 0 ∙ known.requires.1
       , λ w v w< v< odd.
-          absurd (omega (odd, ap (λ t. entry t w v % 2) known.end-tables, ap (λ n. n % 2) (r.1 w v w< v<))) )
+          absurd (omega (odd, ap (λ t. entry t w v % 2) known.end-tables, ap (λ n. n % 2) (r.1 w v w< v<)))
+      , λ f _ some. absurd (some (ap (λ l. at l f) zeros ∙ none (length known.args.owners.old) f)) )
     , known.requires.2, known.requires.3, known.requires.4 )
+
+  where
+    none : (n i : ℕ) → at (replicate n 0) i ≡ 0
+    none n i = grind (elements, lengths)
 
 pub paging-prepare-returns-clause-closed {𝓁} : paging-prepare-returns-clause-closed-goal {𝓁}
 paging-prepare-returns-clause-closed known w v w< v< =
@@ -234,7 +242,19 @@ paging-fill-returns-clause-opened known yes_ =
              (entry-new known.args.tables.old known.args.who known.args.v (leaf way.in-Some.field-0 p.0 p.1) q.0.0.0 q.1 q.2)
            ∙ leaf-odd way.in-Some.field-0 p.0 p.1) ]
 
--- ## Closing pages
+-- ## Promising and closing pages
+
+pub paging-promise-returns-clause-sane {𝓁} : paging-promise-returns-clause-sane-goal {𝓁}
+paging-promise-returns-clause-sane known =
+    let inv : _ = known.loop-i.invariant in
+    let all : known.loop-i.i ≡ known.args.count = omega (inv.1, known.loop-i-test.is) in
+    let q : _ = known.requires in
+    rw known.end-tables
+      (promise-sane known.args.pages known.args.tables.old known.loop-i.tables known.args.owners.now known.args.user.now known.args.who
+        known.args.first known.args.count known.args.write known.args.run q.0 q.1 q.2.0 q.2.1 inv.0
+        (λ v a b. inv.2 v a (omega (b, all)))
+        (λ j c. inv.3 j (elim c [ inl l ↦ inl l | inr g ↦ inr (omega (g, all)) ])))
+
 
 pub paging-discard-overflow_sub-word {𝓁} : paging-discard-overflow_sub-word-goal {𝓁}
 paging-discard-overflow_sub-word known =

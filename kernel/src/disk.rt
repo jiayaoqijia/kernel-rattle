@@ -1,0 +1,115 @@
+// Copyright 2026 The kernel-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The disk, as the FAT file system wants it.
+//!
+//! All of it is in memory. Reads come from there. A write changes the memory and then goes to the disk at once, in whole
+//! sectors, and waits until the disk has it.
+
+use crate::machine::machine_disk;
+use crate::memory::put;
+use fatfs::{Device, Error};
+
+/// How many sectors one request moves at most.
+const MOST: usize = 128;
+/// The largest disk, in sectors: 1 GiB.
+const LARGEST: u64 = 2097152;
+
+#[derive(Drop)]
+pub struct Disk {
+    data: Vec<u8>,
+    queue: &'static mut [u64],
+    buffer: &'static mut [u8],
+}
+
+/// Writes down a request.
+#[total]
+fn describe(queue: &mut [u64], sector: u64, count: usize, write: bool)
+    requires { (length queue.old ≡ 8) × (count ≤ 65536) }
+    ensures { specs.Request queue.new sector count write }
+{
+    queue[0] = 86704176;
+    queue[1] = 16 + 4294967296 + 281474976710656;
+    queue[2] = 86769664;
+    queue[3] = count as u64 + if write { 4294967296 } else { 3 * 4294967296 } + 2 * 281474976710656;
+    queue[4] = 86704192;
+    queue[5] = 1 + 2 * 4294967296;
+    queue[6] = if write { 1 } else { 0 };
+    queue[7] = sector;
+}
+
+/// Moves `count` bytes between the start of the buffer and the disk.
+#[total]
+fn transfer(queue: &mut [u64], buffer: &mut [u8], sector: u64, count: usize, write: bool) -> bool {
+    if queue.len() != 8 || 65536 < count || buffer.len() < count {
+        return false;
+    }
+    describe(queue, sector, count, write);
+    machine_disk(queue, buffer, sector, count, write)
+}
+
+impl Disk {
+    /// Reads all of a disk of this size.
+    #[total]
+    pub fn open(sectors: u64, queue: &'static mut [u64], buffer: &'static mut [u8]) -> Option<Disk> {
+        if sectors == 0 || LARGEST < sectors {
+            return None;
+        }
+        let sectors = sectors as usize;
+        let mut data = Vec::with_capacity(sectors * 512);
+        let mut sector = 0;
+        while sector < sectors {
+            let n = if sectors - sector < MOST { sectors - sector } else { MOST };
+            if !transfer(queue, buffer, sector as u64, n * 512, false) || buffer.len() < n * 512 {
+                return None;
+            }
+            data.extend_from_slice(&buffer[..n * 512]);
+            sector += n;
+        }
+        Some(Disk { data, queue, buffer })
+    }
+}
+
+impl Device for Disk {
+    ghost bytes = { λ it. it.data };
+    ghost log = { λ it. [] };
+    ghost faulty = { λ it. true };
+
+    #[total]
+    fn size(&self) -> u64 {
+        self.data.len() as u64
+    }
+
+    #[total]
+    fn read_at(&self, off: u64, buf: &mut [u8]) -> Result<(), Error> {
+        let off = off as usize;
+        buf.copy_from_slice(&self.data[off..off + buf.len()]);
+        Ok(())
+    }
+
+    #[total]
+    fn write_at(&mut self, off: u64, data: &[u8]) -> Result<(), Error> {
+        let off = off as usize;
+        put(&mut self.data, off, data);
+        let last = (off + data.len() + 511) / 512;
+        if self.data.len() / 512 < last || self.buffer.len() < 65536 {
+            return Err(Error::Io);
+        }
+        let mut sector = off / 512;
+        while sector < last {
+            let n = if last - sector < MOST { last - sector } else { MOST };
+            put(self.buffer, 0, &self.data[sector * 512..(sector + n) * 512]);
+            if !transfer(self.queue, self.buffer, sector as u64, n * 512, true) {
+                return Err(Error::Io);
+            }
+            sector += n;
+        }
+        Ok(())
+    }
+
+    /// Every write is durable already.
+    #[total]
+    fn sync(&mut self) -> Result<(), Error> {
+        Ok(())
+    }
+}

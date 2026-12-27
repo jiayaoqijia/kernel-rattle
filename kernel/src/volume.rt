@@ -1,0 +1,171 @@
+// Copyright 2026 The kernel-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The files on the disk, under names that begin with `/disk/`.
+//!
+//! When a program opens one, the whole file is brought into the store, and it is a file like any other from then on.
+//! When all programs have ended, each that changed goes back to the disk, and is read again to be sure.
+
+use crate::disk::Disk;
+use crate::files::{create, find, same, Files};
+use crate::memory::put;
+use fatfs::FileSystem;
+
+ghost { from native.List use drop };
+
+const INPUT_OUTPUT: u64 = 5;
+const TOO_LARGE: u64 = 27;
+
+/// Whether the name is of a file on the disk.
+#[total]
+pub fn on_disk(name: &[u8]) -> bool
+    ensures { (result ≡ true) ↔ specs.Named name.now }
+{
+    name.len() >= 6 && name[0] == 47 && name[1] == 100 && name[2] == 105 && name[3] == 115 && name[4] == 107 && name[5] == 47
+}
+
+/// Brings the file into the store, if it is on the disk and not there yet. Gives an error's number, or 0.
+#[total]
+pub fn bring(volume: &Option<FileSystem<Disk>>, files: &mut Files, store: &mut [u8], archive: usize, room: usize, name: &[u8]) -> u64
+    requires { specs.Kept archive room files.old × (room * 8 ≤ length store.old) }
+    ensures { specs.Kept archive room files.new }
+    ensures small { result < 4096 }
+{
+    let fs = match volume {
+        Some(fs) => fs,
+        None => return 0,
+    };
+    if !on_disk(name) || find(files, archive, room, name).is_some() {
+        return 0;
+    }
+    let mut file = match fs.open_file(&fs.root_dir(), &name[6..]) {
+        Ok(file) => file,
+        Err(fatfs::Error::Io) => return INPUT_OUTPUT,
+        Err(_) => return 0,
+    };
+    if file.len() > room as u64 {
+        return TOO_LARGE;
+    }
+    let mut bytes = Vec::with_capacity(file.len() as usize);
+    loop {
+        let part = match fs.read(&mut file, 65536) {
+            Ok(part) => part,
+            Err(_) => return INPUT_OUTPUT,
+        };
+        if part.len() == 0 {
+            break;
+        }
+        if room - bytes.len() < part.len() {
+            return TOO_LARGE;
+        }
+        bytes.extend_from_slice(&part);
+    }
+    match create(files, archive, room, name) {
+        Err(e) => e,
+        Ok(i) => {
+            let mut file = files.files[i];
+            put(store, file.at, &bytes);
+            file.length = bytes.len();
+            files.files[i] = file;
+            0
+        }
+    }
+}
+
+/// Whether the file at `path` has these contents.
+#[total]
+fn holds(fs: &FileSystem<Disk>, path: &[u8], contents: &[u8]) -> bool
+    ensures { result ≡ true → specs.Holds fs.now.0.data fs.now.1 path.now contents.now }
+{
+    let mut file = match fs.open_file(&fs.root_dir(), path) {
+        Ok(file) => file,
+        Err(_) => return false,
+    };
+    if file.len() != contents.len() as u64 {
+        return false;
+    }
+    let mut at = 0;
+    while at < contents.len() {
+        let part = match fs.read(&mut file, 65536) {
+            Ok(part) => part,
+            Err(_) => return false,
+        };
+        if part.len() == 0 || contents.len() - at < part.len() || !same(&part, &contents[at..at + part.len()]) {
+            return false;
+        }
+        at += part.len();
+    }
+    true
+}
+
+/// Whether the volume has room for `size` bytes in place of the file at `path`.
+#[total]
+fn fits(fs: &FileSystem<Disk>, path: &[u8], size: usize) -> bool {
+    let (cluster, _) = fs.geometry();
+    let free = match fs.stats() {
+        Ok(free) => free,
+        Err(_) => return false,
+    };
+    // A new file's folder may need a cluster too.
+    let (old, folder) = match fs.open_file(&fs.root_dir(), path) {
+        Ok(file) => (file.len(), 0),
+        Err(_) => (0, 1),
+    };
+    if cluster == 0 || 4294967295 < old || 4294967295 < size || 4294967296 < free {
+        return false;
+    }
+    (size as u64).div_ceil(cluster) + folder <= free + old.div_ceil(cluster)
+}
+
+/// Puts the contents into the file at `path`, and makes it if there is none. If there is no room, nothing changes.
+#[total]
+fn give_back(fs: &mut FileSystem<Disk>, path: &[u8], contents: &[u8])
+    ensures { fs.new.1 ≡ fs.old.1 }
+{
+    if holds(fs, path, contents) || !fits(fs, path, contents.len()) {
+        return;
+    }
+    let root = fs.root_dir();
+    let mut handle = match fs.open_rw(&root, path) {
+        Ok(handle) => handle,
+        Err(_) => match fs.create_file(&root, path) {
+            Ok(handle) => handle,
+            Err(_) => return,
+        },
+    };
+    if fs.truncate(&mut handle).is_ok() {
+        let _ = fs.write_all(&mut handle, contents);
+        let _ = fs.save(&mut handle);
+    }
+}
+
+/// Puts every file that belongs on the disk back there. Gives whether all of them are on it now, as reading says.
+#[total]
+pub fn keep(fs: &mut FileSystem<Disk>, files: &Files, store: &[u8], archive: usize, room: usize) -> bool
+    requires { specs.Kept archive room files.now × (room * 8 ≤ length store.now) }
+    ensures {
+        result ≡ true → (i : ℕ) → i < files.now.count → specs.OnDisk files.now i
+        → specs.Holds fs.new.0.data fs.new.1 (drop 6 (specs.name_of files.now i)) (specs.contents [] store.now files.now i)
+    }
+{
+    let mut i = 0;
+    while i < files.count {
+        let file = files.files[i];
+        if file.stored && on_disk(&file.name[..file.name_length]) {
+            give_back(fs, &file.name[6..file.name_length], &store[file.at..file.at + file.length]);
+        }
+        i += 1;
+    }
+    let _ = fs.flush();
+    let mut i = 0;
+    'check: while i < files.count {
+        let file = files.files[i];
+        if file.stored && on_disk(&file.name[..file.name_length]) {
+            if !holds(fs, &file.name[6..file.name_length], &store[file.at..file.at + file.length]) {
+                return false;
+            }
+        }
+        i += 1;
+    }
+    true
+}

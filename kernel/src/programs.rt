@@ -4,12 +4,14 @@
 //! The programs: how each starts, takes its turns and ends.
 
 use crate::calls;
+use crate::disk::Disk;
 use crate::files::{self, Files};
 use crate::machine::{machine_console, machine_run, Frame};
 use crate::paging::{discard, entry_of, fill, BASE, PAGES};
 use crate::pipes::{pull, push, Pipe};
 use crate::program::{arrange, load, start, LIMIT};
 use crate::report::{exception, refuse};
+use fatfs::FileSystem;
 
 #[derive(Clone, Copy)]
 pub struct Program {
@@ -133,7 +135,8 @@ pub enum Outcome {
 /// Answers the call in `frame`, or the exception.
 #[total]
 fn serve(frame: &mut Frame, programs: &[Program; 8], tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize,
-    store: &mut [u8], archive: &[u8], room: usize, files: &mut Files, bytes: &mut [u8], pipes: &mut [Pipe; 8]) -> Outcome
+    store: &mut [u8], archive: &[u8], room: usize, files: &mut Files, bytes: &mut [u8], pipes: &mut [Pipe; 8],
+    volume: &Option<FileSystem<Disk>>) -> Outcome
     requires ready { specs.Ready store.old archive.now room files.old }
     requires sane { specs.Sane pages tables.old owners.old user.old × (who < 8) }
     requires piped { specs.Piped bytes.old pipes.old }
@@ -169,7 +172,7 @@ fn serve(frame: &mut Frame, programs: &[Program; 8], tables: &mut [u64], owners:
             }
             None
         } else {
-            calls::answer(frame, tables, owners, user, pages, who, store, archive, room, files)
+            calls::answer(frame, tables, owners, user, pages, who, store, archive, room, files, volume)
         }
     };
     match end {
@@ -181,7 +184,8 @@ fn serve(frame: &mut Frame, programs: &[Program; 8], tables: &mut [u64], owners:
 /// Program `who` runs until it enters the kernel, unless its last call still has no answer, and then gets an answer.
 /// Gives whether its turn is over.
 pub fn step(programs: &mut [Program; 8], tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize,
-    store: &mut [u8], archive: &[u8], room: usize, files: &mut Files, bytes: &mut [u8], pipes: &mut [Pipe; 8], fresh: bool) -> bool
+    store: &mut [u8], archive: &[u8], room: usize, files: &mut Files, bytes: &mut [u8], pipes: &mut [Pipe; 8],
+    volume: &Option<FileSystem<Disk>>, fresh: bool) -> bool
     requires ready { specs.Ready store.old archive.now room files.old }
     requires sane { specs.Sane pages tables.old owners.old user.old × (who < 8) }
     requires piped { specs.Piped bytes.old pipes.old }
@@ -203,7 +207,7 @@ pub fn step(programs: &mut [Program; 8], tables: &mut [u64], owners: &mut [u64],
     if !program.waits {
         enter(&mut program.frame, tables, owners, user, pages, who, fresh);
     }
-    let outcome = serve(&mut program.frame, programs, tables, owners, user, pages, who, store, archive, room, files, bytes, pipes);
+    let outcome = serve(&mut program.frame, programs, tables, owners, user, pages, who, store, archive, room, files, bytes, pipes, volume);
     // Only a call at the last address of the window's half can lead there.
     let outcome = if 140737488355328 <= program.frame.next { Outcome::Ends(139) } else { outcome };
     program.waits = false;

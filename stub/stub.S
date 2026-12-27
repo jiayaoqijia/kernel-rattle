@@ -19,6 +19,9 @@
 .set OWNERS_LENGTH, 262145
 .set PIPES, 0x5230000
 .set PIPES_LENGTH, PROGRAMS * 65536
+.set QUEUE, 0x52b0000                # Three pages that the disk and the kernel share, and the bytes that go to and fro
+.set BUFFER, 0x52c0000
+.set BUFFER_LENGTH, 65536
 .set USER, 0x5400000                # Where the programs' memory begins
 .set USER_MOST, 0x40000000          # 1 GiB is what the tables can map
 
@@ -181,7 +184,7 @@ start64:
 
 # --- The functions of machine.rt ---
 
-# memory() -> Memory, whose address is in rdi: seven slices.
+# memory() -> Memory, whose address is in rdi: nine slices.
 .globl machine_memory
 machine_memory:
     cmp byte ptr [given], 0
@@ -198,8 +201,15 @@ machine_memory:
     mov qword ptr [rdi + 80], rcx
     mov qword ptr [rdi + 88], rdx
     and rcx, -4096
+    mov qword ptr [arena_end], rcx  # The last quarter is the kernel's heap
     sub rcx, USER
     jbe stop
+    mov rdx, rcx
+    shr rdx, 2
+    and rdx, -4096
+    sub rcx, rdx
+    lea rdx, [rcx + USER]
+    mov qword ptr [arena_next], rdx
     mov rdx, rcx                    # Half of what is left is the programs', up to 1 GiB
     shr rdx, 1
     and rdx, -4096
@@ -227,6 +237,10 @@ machine_memory:
     inc rcx
     jmp 2b
 3:  mov qword ptr [rdi + 104], rcx
+    mov qword ptr [rdi + 112], QUEUE
+    mov qword ptr [rdi + 120], 8
+    mov qword ptr [rdi + 128], BUFFER
+    mov qword ptr [rdi + 136], BUFFER_LENGTH
     mov rax, rdi
     ret
 
@@ -271,6 +285,125 @@ machine_clock:
     mul rcx
     mov ecx, 1000000
     div rcx
+    ret
+
+# pci(eax: a register of the bus) -> eax: its value
+pci:
+    mov edx, 0xcf8
+    out dx, eax
+    mov edx, 0xcfc
+    in eax, dx
+    ret
+
+# disk_size() -> sectors: looks for a virtio disk on the first bus and starts it. 0 if there is none.
+.globl machine_disk_size
+machine_disk_size:
+    push rbx
+    mov ebx, 0x80000000
+1:  mov eax, ebx
+    call pci
+    cmp eax, 0x10011af4             # A disk with the old interface, which has its registers in ports
+    je 2f
+    add ebx, 0x800
+    cmp ebx, 0x80010000
+    jb 1b
+    jmp 9f
+2:  lea eax, [rbx + 4]              # It may use its ports, and memory by itself
+    call pci
+    or eax, 5
+    out dx, eax
+    lea eax, [rbx + 0x10]
+    call pci
+    test al, 1
+    jz 9f
+    and eax, -4
+    mov ebx, eax                    # Its first port
+    lea edx, [rbx + 0x12]
+    xor eax, eax                    # Reset, seen, known
+    out dx, al
+    mov al, 1
+    out dx, al
+    mov al, 3
+    out dx, al
+    lea edx, [rbx + 4]              # None of its extras. So a write is durable when the disk says that it is done
+    xor eax, eax
+    out dx, eax
+    lea edx, [rbx + 0xe]            # The first queue, and its length
+    out dx, ax
+    lea edx, [rbx + 0xc]
+    in ax, dx
+    movzx eax, ax
+    test eax, eax
+    jz 9f
+    cmp eax, 256
+    ja 9f
+    mov dword ptr [queue_length], eax
+    mov ecx, eax                    # Its requests, 16 bytes each, then what the kernel offers, and what the disk has done
+    shl ecx, 4
+    add ecx, QUEUE
+    mov qword ptr [offered], rcx
+    lea ecx, [rcx + rax * 2 + 6 + 4095]
+    and ecx, -4096
+    mov qword ptr [done], rcx
+    push rdi
+    mov edi, QUEUE
+    mov ecx, 3 * 4096
+    xor eax, eax
+    rep stosb
+    pop rdi
+    lea edx, [rbx + 8]
+    mov eax, QUEUE >> 12
+    out dx, eax
+    lea edx, [rbx + 0x12]           # Ready
+    mov al, 7
+    out dx, al
+    mov dword ptr [disk], ebx
+    lea edx, [rbx + 0x14]
+    in eax, dx
+    mov ecx, eax
+    add edx, 4
+    in eax, dx
+    shl rax, 32
+    or rax, rcx
+    pop rbx
+    ret
+9:  xor eax, eax
+    pop rbx
+    ret
+
+# disk(request, 8, buffer, its length, sector, count, write) -> done: hands the request to the disk, and waits.
+.globl machine_disk
+machine_disk:
+    mov r10d, dword ptr [disk]
+    test r10d, r10d
+    jz stop
+    cmp rdi, QUEUE
+    jne stop
+    cmp rsi, 8
+    jne stop
+    cmp rdx, BUFFER
+    jne stop
+    cmp rcx, BUFFER_LENGTH
+    jne stop
+    mov byte ptr [rdi + 64], 0xff   # Where the disk writes how it went
+    mov rax, qword ptr [offered]
+    movzx ecx, word ptr [rax + 2]
+    mov edx, dword ptr [queue_length]
+    dec edx
+    and edx, ecx
+    mov word ptr [rax + rdx * 2 + 4], 0
+    inc ecx
+    mov word ptr [rax + 2], cx
+    lea edx, [r10 + 0x10]
+    xor eax, eax
+    out dx, ax
+    mov rax, qword ptr [done]
+1:  pause
+    cmp word ptr [rax + 2], cx
+    jne 1b
+    xor eax, eax
+    cmp byte ptr [rdi + 64], 0
+    sete al
     ret
 
 # off(status): gives the status to the host as the last byte of the output, and ends QEMU.
@@ -428,6 +561,11 @@ leave:
     mov eax, offset kernel_root
     mov cr3, rax
     mov byte ptr [in_program], 0
+    xor eax, eax                    # The next program sees nothing in these
+    mov ds, eax
+    mov es, eax
+    mov fs, eax
+    mov gs, eax
     fninit                          # The kernel's own modes for floats
     ldmxcsr dword ptr [default_modes]
     vzeroupper
@@ -462,12 +600,24 @@ from_runtime:
     jmp rcx
 1:  cmp eax, 9                      # mmap: whole pages of an arena, which nothing frees
     jne 2f
-    mov rax, qword ptr [arena_next]
-    lea rsi, [rsi + rax + 4095]
-    and rsi, -4096
-    cmp rsi, offset arena_end
-    ja 2f
-    mov qword ptr [arena_next], rsi
+    mov r11, qword ptr [arena_next]
+    lea rax, [r11 + rsi + 4095]
+    and rax, -4096
+    cmp rax, qword ptr [arena_end]
+    ja 5f
+    mov qword ptr [arena_next], rax
+    mov qword ptr [saved_rdi], rdi  # Zeros, as Linux gives them
+    mov qword ptr [saved_rcx], rcx
+    mov rdi, r11
+    mov rcx, rax
+    sub rcx, r11
+    xor eax, eax
+    rep stosb
+    mov rcx, qword ptr [saved_rcx]
+    mov rdi, qword ptr [saved_rdi]
+    mov rax, r11
+    jmp rcx
+5:  mov rax, -12
     jmp rcx
 2:  cmp eax, 14                     # rt_sigprocmask, which it asks whether the stack goes down to rsi
     jne 3f
@@ -540,8 +690,10 @@ segments:
     .quad 0x00affa000000ffff
     .quad 0x0000890000000067        # The task, whose address `start64` fills in
     .quad 0
-arena_next:
+arena_next:                         # First these few pages, and later the kernel's heap
     .quad arena
+arena_end:
+    .quad arena + 16 * 4096
 segments_pointer:
     .word . - segments - 1
     .quad segments
@@ -554,17 +706,22 @@ kernel_root: .skip 4096
 directories: .skip 4 * 4096
 registers: .skip PROGRAMS * 1024     # XSAVE's area for each program
 arena: .skip 16 * 4096
-arena_end:
 gates: .skip 48 * 16
 task: .skip 104
 kernel_stack: .skip 8
 program_stack: .skip 8
 frame: .skip 8
 saved: .skip 8
+offered: .skip 8
+done: .skip 8
+saved_rdi: .skip 8
+saved_rcx: .skip 8
 user_length: .skip 8
 values: .skip 64 * 8
 keys: .skip 4
 start_info: .skip 4
+disk: .skip 4
+queue_length: .skip 4
 in_program: .skip 1
 given: .skip 1
 

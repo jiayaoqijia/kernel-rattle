@@ -67,8 +67,8 @@ fn octal(header: &mut [u8; 512], at: usize, digits: usize, value: usize)
     }
 }
 
-/// Gives the host each file that the programs made, as a tar archive.
-pub fn files(files: &Files, store: &[u8])
+/// Gives the host each file that the programs made, as a tar archive. Those of the disk are there already if `kept` says so.
+pub fn files(files: &Files, store: &[u8], kept: bool)
     requires {
         (files.now.count ≤ 32) × (length files.now.files ≡ 32) × (length store.now ≤ 4294967296)
         × ((i : ℕ) → i < files.now.count → (specs.file files.now i).stored ≡ true
@@ -78,7 +78,7 @@ pub fn files(files: &Files, store: &[u8])
     let mut i = 0;
     while i < files.count {
         let file = files.files[i];
-        if file.stored {
+        if file.stored && !(kept && file.name[..6] == b"/disk/"[..]) {
             let mut header = [0; 512];
             put(&mut header, 0, &file.name);
             octal(&mut header, 100, 7, 420);

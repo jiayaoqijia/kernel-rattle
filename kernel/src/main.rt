@@ -6,6 +6,7 @@
 #![targets("x86_64-linux")]
 
 mod calls;
+mod disk;
 mod files;
 mod machine;
 mod memory;
@@ -14,8 +15,10 @@ mod pipes;
 mod program;
 mod programs;
 mod report;
+mod volume;
 
-use machine::{machine_memory, machine_off};
+use disk::Disk;
+use machine::{machine_console, machine_disk_size, machine_memory, machine_off};
 use pipes::Pipe;
 use report::refuse;
 
@@ -74,11 +77,17 @@ fn main() {
     }
     files::take_input(&mut files, archive.len(), room);
 
+    // The disk, if there is one with a FAT volume.
+    let mut volume = match Disk::open(machine_disk_size(), memory.queue, memory.buffer) {
+        Some(disk) => fatfs::FileSystem::new(disk).ok(),
+        None => None,
+    };
+
     let mut pipes = [Pipe { start: 0, end: 0 }; 8];
     let mut who = 0;
     let mut fresh = true;
     'turns: loop {
-        fresh = programs::step(&mut programs, tables, owners, user, pages, who, store, archive, room, &mut files, bytes, &mut pipes, fresh);
+        fresh = programs::step(&mut programs, tables, owners, user, pages, who, store, archive, room, &mut files, bytes, &mut pipes, &volume, fresh);
         if fresh {
             match programs::next(&programs, who) {
                 Some(w) => who = w,
@@ -86,6 +95,16 @@ fn main() {
             }
         }
     }
-    report::files(&files, store);
-    machine_off((programs[count - 1].status % 256) as u32)
+    let mut status = programs[count - 1].status % 256;
+    let kept = volume.is_some();
+    if let Some(fs) = &mut volume {
+        if !volume::keep(fs, &files, store, archive.len(), room) {
+            machine_console(b"kernel: the disk doesn't have all files\n", true);
+            if status == 0 {
+                status = 74;
+            }
+        }
+    }
+    report::files(&files, store, kept);
+    machine_off(status as u32)
 }

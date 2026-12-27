@@ -4,7 +4,7 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from RattleGenerated.Prelude use Bool, List, cond, drop, false, length, take, true, ℕ, ⊤, ◌%◌, ◌++◌, ◌^◌, ◌≢◌, ◌+◌, ◌-◌, ◌/◌, ◌*◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleGenerated.Prelude use Bool, List, Ok, [], cond, drop, false, length, take, true, ℕ, ⊤, ◌%◌, ◌++◌, ◌^◌, ◌≢◌, ◌+◌, ◌-◌, ◌/◌, ◌*◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
 from Rattle.kernel.crate.given use
     files-busy-given, files-find-given, files-octal-given, files-same-given, files-scan-given, files-text-given, memory-number-given
 from Rattle.kernel.crate.given use calls-free_slot-given, calls-text_at-given
@@ -15,9 +15,12 @@ from Rattle.kernel.crate.given use
     paging-promise-given, paging-reach-given
 from Rattle.kernel.crate.given use files-leave-given, part-given, programs-launch-given, programs-next-given
 from Rattle.kernel.crate.given use calls-show-given
+from Rattle.kernel.crate.given use volume-bring-given, volume-holds-given, volume-keep-given
+from Rattle.fatfs.specs use Entry, Tracks, open_file, read_file
+from Rattle.kernel.crate.given use disk-impl-Disk-open-given, disk-impl-Device-for-Disk-write_at-given
 from native.List use get_elem?
 from Rattle.kernel.specs use
-    Apart, InArchive, InPlace, Kept, Laid, Owned, Piped, Ready, Same, Sane, Sound, allows, at, byte, entry, file, first_word, name_of,
+    Apart, Holds, InArchive, InPlace, Kept, Laid, OnDisk, Owned, Piped, Ready, Same, Sane, Sound, allows, at, byte, contents, entry, file, first_word, name_of,
     number, octal, opened, program, promised, rights, segment, text
 
 abbrev pub paging-prepare {𝓁} : paging-prepare-given {𝓁, _}
@@ -224,6 +227,47 @@ programs-next = record {
     (1 ≤ now.i) × (now.i ≤ 9)
     × ((j : ℕ) → 0 < j → j < now.i → (program now.programs.now ((now.who + j) % 8)).live ≡ false);
   loop-i-measure = λ now. 9 - now.i;
+}
+
+abbrev pub disk-impl-Disk-open {𝓁} : disk-impl-Disk-open-given {𝓁, _}
+disk-impl-Disk-open = record {
+  loop-sector = λ now. (now.sector ≤ now.sectors) × (length now.data ≡ now.sector * 512);
+  loop-sector-measure = λ now. now.sectors - now.sector;
+}
+
+abbrev pub disk-impl-Device-for-Disk-write_at {𝓁} : disk-impl-Device-for-Disk-write_at-given {𝓁, _}
+disk-impl-Device-for-Disk-write_at = record {
+  loop-sector = λ now. now.sector ≤ now.last + 0;
+  loop-sector-measure = λ now. now.last - now.sector;
+}
+
+abbrev pub volume-bring {𝓁} : volume-bring-given {𝓁, _}
+volume-bring = record {
+  loop-fs = λ now. Tracks now.fs.now.0.data now.fs.now.1 now.file × (length now.bytes ≤ now.room);
+  loop-fs-measure = λ now. now.room - length now.bytes;
+}
+
+abbrev pub volume-holds {𝓁} : volume-holds-given {𝓁, _}
+volume-holds = record {
+  loop-at = λ now.
+    Tracks now.fs.now.0.data now.fs.now.1 now.file × (now.at ≤ length now.contents.now) × (now.file.pos ≡ now.at)
+    × ((e : Entry) × (open_file now.fs.now.0.data now.fs.now.1 0 now.path.now ≡ Ok e) × (e.size ≡ length now.contents.now)
+       × (now.file.first ≡ e.first) × (now.file.size ≡ e.size)
+       × ((i : ℕ) → i < now.at
+          → (pos n : ℕ) × (b : List ℕ) × (read_file now.fs.now.0.data now.fs.now.1 e.first e.size pos n ≡ Ok b)
+            × (pos ≤ i) × (i < pos + length b) × (at b (i - pos) ≡ at now.contents.now i)));
+  loop-at-measure = λ now. length now.contents - now.at;
+}
+
+abbrev pub volume-keep {𝓁} : volume-keep-given {𝓁, _}
+volume-keep = record {
+  loop-i = λ now. now.i ≤ now.files.now.count;
+  loop-i-measure = λ now. now.files.count - now.i;
+  check = λ now.
+    (now.i ≤ now.files.now.count)
+    × ((j : ℕ) → j < now.i → OnDisk now.files.now j
+       → Holds now.fs.old.0.data now.fs.old.1 (drop 6 (name_of now.files.now j)) (contents [] now.store.now now.files.now j));
+  check-measure = λ now. now.files.count - now.i;
 }
 
 abbrev pub report-hexadecimal {𝓁} : report-hexadecimal-given {𝓁, _}

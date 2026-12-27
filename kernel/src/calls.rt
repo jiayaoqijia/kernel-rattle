@@ -5,10 +5,13 @@
 //!
 //! An error is a number below 4096, and the program gets it negated.
 
+use crate::disk::Disk;
 use crate::files::{create, find, Files, Open};
 use crate::machine::{machine_clock, machine_console, Frame};
 use crate::memory::put_word;
 use crate::program::LIMIT;
+use crate::volume::bring;
+use fatfs::FileSystem;
 use crate::paging::{deliver, discard, fetch, find as find_pages, promise, reach, BASE};
 
 ghost { from native.List use set };
@@ -433,7 +436,7 @@ fn status(files: &Files, who: usize, archive: usize, room: usize, d: u64) -> Opt
 /// Answers the call in `frame`, which program `who` made. Gives the status if the program ends.
 #[total]
 pub fn answer(frame: &mut Frame, tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize,
-    store: &mut [u8], archive: &[u8], room: usize, files: &mut Files) -> Option<u64>
+    store: &mut [u8], archive: &[u8], room: usize, files: &mut Files, volume: &Option<FileSystem<Disk>>) -> Option<u64>
     requires ready { specs.Ready store.old archive.now room files.old }
     requires sane { specs.Sane pages tables.old owners.old user.old × (who < 8) }
     ensures ready { specs.Ready store.new archive.now room files.new }
@@ -512,7 +515,10 @@ pub fn answer(frame: &mut Frame, tables: &mut [u64], owners: &mut [u64], user: &
             } else {
                 match text_at(tables, owners, user, pages, who, b, &mut name) {
                     Err(e) => error(e),
-                    Ok(n) => open_name(files, who, archive.len(), room, &name[..n], c),
+                    Ok(n) => {
+                        let e = bring(volume, files, store, archive.len(), room, &name[..n]);
+                        if e != 0 { error(e) } else { open_name(files, who, archive.len(), room, &name[..n], c) }
+                    }
                 }
             }
         }

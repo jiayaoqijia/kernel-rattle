@@ -53,6 +53,9 @@ try_write_tables:  mov eax, 0x4000000; mov qword ptr [rax], 0; jmp broken
 try_read_owners:   mov eax, 0x5020000; mov rax, qword ptr [rax]; jmp broken
 try_write_owners:  mov eax, 0x5020000; mov qword ptr [rax], 0; jmp broken
 try_read_pipes:    mov eax, 0x5230000; mov rax, qword ptr [rax]; jmp broken
+try_read_queue:    mov eax, 0x52b0000; mov rax, qword ptr [rax]; jmp broken
+try_write_queue:   mov eax, 0x52b0000; mov qword ptr [rax], 0; jmp broken
+try_disk_port:     mov edx, 0xcf8; mov eax, 0x80000000; out dx, eax; jmp broken
 try_stop_timer:    mov eax, 0xfee00380; mov dword ptr [rax], 0; jmp broken
 try_read_alias:    mov eax, 0x5400000; mov rax, qword ptr [rax]; jmp broken
 try_run_kernel:    mov eax, 0x100300; jmp rax
@@ -169,7 +172,7 @@ try_undefined:     ud2
 
 .balign 16
 table:
-.irp name, read_owners, write_owners, read_pipes, stop_timer, sti, int32
+.irp name, read_owners, write_owners, read_pipes, read_queue, write_queue, disk_port, stop_timer, sti, int32
     way \name
 .endr
 .irp name, read_kernel, write_kernel, write_tables, read_alias, run_kernel, read_upper, write_code, run_stack, below_stack

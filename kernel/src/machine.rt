@@ -23,6 +23,10 @@ pub struct Memory {
     pub archive: &'static [u8],
     /// Their names and their arguments.
     pub command: &'static [u8],
+    /// A request to the disk, which reads it by itself.
+    pub queue: &'static mut [u64],
+    /// The bytes on their way to the disk or from it.
+    pub buffer: &'static mut [u8],
 }
 
 /// A program's registers, and why it entered the kernel.
@@ -47,6 +51,7 @@ unsafe extern "C" {
     pub safe fn machine_memory() -> Memory
         ensures {
             (length result.tables.old ≡ 2109440) × (length result.owners.old ≡ 262145) × (length result.pipes.old ≡ 524288)
+            × (length result.queue.old ≡ 8) × (length result.buffer.old ≡ 65536)
             × (length result.user.old ≤ 1073741824) × (length result.user.old % 4096 ≡ 0)
             × (length result.store.old ≤ 4294967296)
             × (length result.archive.now ≤ 4294967296) × (length result.command.now ≤ 4294967296)
@@ -63,6 +68,20 @@ unsafe extern "C" {
     /// The nanoseconds since the first call.
     #[total]
     pub safe fn machine_clock() -> u64;
+
+    /// Starts the disk, and gives its size in sectors of 512 bytes: 0 if there is none.
+    #[total]
+    pub safe fn machine_disk_size() -> u64;
+
+    /// Hands a request to the disk, and waits until it is done. Gives whether the disk did it.
+    ///
+    /// The disk reads the request by itself, and then reads or writes the memory that the request names. `Request`
+    /// says that this is the start of `buffer`, as many bytes as `count` says. The stub stops the machine if
+    /// `request` and `buffer` aren't the ones that `machine_memory` gave.
+    #[total]
+    pub safe fn machine_disk(request: &[u64], buffer: &mut [u8], sector: u64, count: usize, write: bool) -> bool
+        requires { specs.Request request.now sector count write × (count ≤ length buffer.old) }
+        ensures { (i : ℕ) → (write ≡ true) ⊎ (count ≤ i) → specs.at buffer.new i ≡ specs.at buffer.old i };
 
     /// Gives the host a status, and ends the machine.
     pub safe fn machine_off(status: u32) -> !;

@@ -91,12 +91,20 @@ Laid pages tables =
 abbrev pub frame : ℕ → ℕ
 frame e = (e % 9223372036854775808 - 88080384) / 4096
 
+-- Each frame that is written down belongs to an open page. So none is ever lost.
+unfoldable pub NoneLost : List ℕ → List ℕ → Type 0
+NoneLost owners tables =
+    (f : ℕ) → f < 262144 → at owners f ≢ 0
+    → (who v : ℕ) × (who < 8) × (v < 262144) × (entry tables who v % 2 ≡ 1) × (frame (entry tables who v) ≡ f)
+      × (at owners f ≡ 1 + who * 262144 + v)
+
 -- Each frame is written down for the one page of the one program that has it. So no two pages share a frame.
 abbrev pub Owned : List ℕ → List ℕ → Type 0
 Owned owners tables =
     (length owners ≡ 262145)
     × ((who v : ℕ) → who < 8 → v < 262144 → entry tables who v % 2 ≡ 1
        → at owners (frame (entry tables who v)) ≡ 1 + who * 262144 + v)
+    × NoneLost owners tables
 
 -- What the kernel keeps true of the memory at any time.
 abbrev pub Sane : ℕ → List ℕ → List ℕ → List ℕ → Type 0

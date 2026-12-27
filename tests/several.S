@@ -8,6 +8,8 @@
 #   hungry      writes to 1 GiB, page by page
 #   again       the same as spy, but it maps and unmaps its memory many times
 #   chatty C    writes the byte C 20000 times, one call for each
+#   leave       puts its data segment into the segment registers again and again
+#   find        looks for another program's value there
 # Status 99 means that the program saw what it must not see.
 
 .intel_syntax noprefix
@@ -26,6 +28,10 @@ _start:
     je again
     cmp al, 'c'
     je chatty
+    cmp al, 'l'
+    je leave_segments
+    cmp al, 'f'
+    je find_segments
     mov edi, 98
     jmp leave
 s:  cmp byte ptr [rsi + 1], 't'
@@ -148,6 +154,28 @@ hungry:
     mov ecx, 1000 << 8
 1:  mov byte ptr [rax], 1
     add rax, 4096
+    dec ecx
+    jnz 1b
+    jmp good
+
+leave_segments:
+    mov ecx, 1000000000
+    mov eax, ss
+1:  mov gs, eax
+    mov fs, eax
+    mov ds, eax
+    dec ecx
+    jnz 1b
+    jmp good
+
+find_segments:
+    mov ecx, 1000000000
+1:  mov eax, gs
+    mov edx, fs
+    or eax, edx
+    mov edx, ds
+    or eax, edx
+    jnz broken
     dec ecx
     jnz 1b
     jmp good

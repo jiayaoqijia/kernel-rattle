@@ -16,7 +16,7 @@ from Rattle.kernel.crate.proofs.Files use item-is
 from Rattle.kernel.crate.proofs.Tables use rights-none
 from Rattle.kernel.crate.needs use
     main-loop-at-preserved-goal,
-    report-files-index-requires-goal,
+    report-files-index-else-kept-requires-goal,
     report-files-overflow_add-at-goal
 
 pub main-loop-at-preserved {𝓁} : main-loop-at-preserved-goal {𝓁}
@@ -62,8 +62,8 @@ report-files-overflow_add-at known =
               (known.requires.3 known.loop-i.i known.loop-i-test.is (ap (λ x. x.stored) is ∙ known.if-stored.is))
           , known.requires.2, known.wide_words.address_space )
 
-pub report-files-index-requires {𝓁} : report-files-index-requires-goal {𝓁}
-report-files-index-requires known =
+pub report-files-index-else-kept-requires {𝓁} : report-files-index-else-kept-requires-goal {𝓁}
+report-files-index-else-kept-requires known =
     let is : _ = item-is known.args.files.now.files no_file known.loop-i.i known.element-files-files.is in
     ( omega
     , subst (λ x. x.at + x.length ≤ length known.args.store.now) is

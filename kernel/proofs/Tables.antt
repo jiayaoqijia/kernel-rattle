@@ -11,6 +11,7 @@ from RattleGenerated.Prelude use Bool, List, [], false, inl, inr, length, refl, 
 from native.List use elements, lengths, replicate, set
 from std.Path use ap, subst, sym, ◌∙◌
 from native.List use get_or-set-ne, get_or-set_same, length-set, length-replicate, get_or-replicate
+from Rattle.kernel.specs.Paging use NoneLost
 from Rattle.kernel.crate.proofs.Memory use patch-inside, patch-length, patch-outside
 from Rattle.kernel.specs use
     Apart, Confined, Entry, Laid, Leads, MayWrite, Owned, Same, Sane, allows, at, byte, entry, first_word, frame, leaf, link, patch,
@@ -163,6 +164,54 @@ laid-new pages tables who v x laid who< v< is =
                     ∙ entry-new tables who v x laid.0 who< v<)) is
         | inr ne ↦ subst (Entry pages) (sym (entry-old tables who v x w u v< u< ne)) (laid.2 w u w< u<) ] )
 
+-- Promising closed pages.
+pub promise-sane : (pages : ℕ) (tables after owners user : List ℕ) (who first count : ℕ) (wr ru : Bool) → Sane pages tables owners user
+    → who < 8 → first + count ≤ 262144 → ((v : ℕ) → first ≤ v → v < first + count → entry tables who v ≡ 0)
+    → length after ≡ 2109440 → ((v : ℕ) → first ≤ v → v < first + count → entry after who v ≡ promised wr ru)
+    → ((j : ℕ) → (j < who * 263680 + 1536 + first) ⊎ (who * 263680 + 1536 + first + count ≤ j) → at after j ≡ at tables j)
+    → Sane pages after owners user
+unfolding NoneLost
+promise-sane pages tables after owners user who first count wr ru s who< fits closed long inside outside =
+    ( ( long
+      , (λ w i w< i<.
+          outside (w * 263680 + i)
+            (let cases : (w ≤ who) ⊎ (who < w) = omega in
+             elim cases [ inl l ↦ inl (omega (l, i<)) | inr g ↦ inr (omega (g, fits)) ])
+          ∙ s.0.1 w i w< i<)
+      , λ w v w< v<.
+          elim (where_ w v v<) [
+            inl in_ ↦
+              inr (inl (wr, ru, ap (λ n. entry after n v) in_.0 ∙ inside v in_.1 in_.2))
+          | inr out ↦ subst (Entry pages) (sym out) (s.0.2 w v w< v<) ] )
+    , ( s.1.0
+      , (λ w v w< v< odd.
+          elim (where_ w v v<) [
+            inl in_ ↦
+              absurd (omega (odd, ap (λ n. entry after n v % 2) in_.0, ap (λ e. e % 2) (inside v in_.1 in_.2), promised-even wr ru))
+          | inr out ↦ ap (λ e. at owners (frame e)) out ∙ s.1.1 w v w< v< (ap (λ e. e % 2) (sym out) ∙ odd) ])
+      , λ f f< some.
+          let old : _ = s.1.2 f f< some in
+          elim (where_ old.0 old.1 old.3) [
+            inl in_ ↦
+              absurd (omega (old.4, ap (λ n. entry tables n old.1 % 2) in_.0, ap (λ e. e % 2) (closed old.1 in_.1 in_.2)))
+          | inr out ↦ (old.0, old.1, old.2, old.3, ap (λ e. e % 2) out ∙ old.4, ap frame out ∙ old.5, old.6) ] )
+    , s.2, s.3, s.4 )
+  where
+    where_ : (w v : ℕ) → v < 262144 → ((w ≡ who) × (first ≤ v) × (v < first + count)) ⊎ (entry after w v ≡ entry tables w v)
+    where_ w v v< =
+        let cases : ((w ≡ who) × (first ≤ v) × (v < first + count)) ⊎ (w < who) ⊎ (who < w) ⊎ ((w ≡ who) × (v < first))
+              ⊎ ((w ≡ who) × (first + count ≤ v)) = grind in
+        elim cases [
+          inl in_ ↦ inl in_
+        | inr a ↦ inr (outside (w * 263680 + 1536 + v)
+            (elim a [
+              inl l ↦ inl (omega (l, v<))
+            | inr b ↦ elim b [
+                inl g ↦ inr (omega (g, fits))
+              | inr c ↦ elim c [
+                  inl x ↦ inl (omega (x.0, x.1))
+                | inr y ↦ inr (omega (y.0, y.1)) ] ] ])) ]
+
 -- ## Bytes
 
 pub parity : (e : ℕ) → (e % 2 ≡ 0) ⊎ (e % 2 ≡ 1)
@@ -227,10 +276,11 @@ pub filled : (pages : ℕ) (tables owners user : List ℕ) (who v f h : ℕ) (wr
     → who < 8 → v < 262144 → entry tables who v ≡ promised wr ru → f < pages → at owners f ≡ 0
     → Sane pages (set tables (who * 263680 + 1536 + v) (leaf f wr ru))
         (set (set owners f (1 + who * 262144 + v)) 262144 h) (patch user (f * 4096) (replicate 4096 0))
+unfolding NoneLost
 filled pages tables owners user who v f h wr ru s who< v< was f< free =
     ( laid-new pages tables who v (leaf f wr ru) s.0 who< v< (inr (inr (f, f<, wr, ru, refl)))
     , ( length-set (set owners f (1 + who * 262144 + v)) 262144 h ∙ length-set owners f (1 + who * 262144 + v) ∙ s.1.0
-      , own )
+      , own, noted )
     , patch-length user (f * 4096) (replicate 4096 0) (omega (length-replicate {A = ℕ} 4096 0, s.2, f<)) ∙ s.2
     , s.3, s.4 )
   where
@@ -265,6 +315,34 @@ filled pages tables owners user who v f h wr ru s who< v< was f< free =
             ∙ get_or-set-ne owners f (frame (entry tables w u)) (1 + who * 262144 + v) 0
                 (λ q. absurd (omega (ap (at owners) q, free, s.1.1 w u w< u< o)))
             ∙ s.1.1 w u w< u< o ]
+    noted : (g : ℕ) → g < 262144 → at (set (set owners f (1 + who * 262144 + v)) 262144 h) g ≢ 0
+        → (w u : ℕ) × (w < 8) × (u < 262144) × (entry (set tables (who * 263680 + 1536 + v) (leaf f wr ru)) w u % 2 ≡ 1)
+          × (frame (entry (set tables (who * 263680 + 1536 + v) (leaf f wr ru)) w u) ≡ g)
+          × (at (set (set owners f (1 + who * 262144 + v)) 262144 h) g ≡ 1 + w * 262144 + u)
+    noted g g< some =
+        let cases : (g ≡ f) ⊎ (g ≢ f) = grind in
+        elim cases [
+          inl q ↦
+            let e : entry (set tables (who * 263680 + 1536 + v) (leaf f wr ru)) who v ≡ leaf f wr ru
+              = entry-new tables who v (leaf f wr ru) s.0.0 who< v< in
+            ( who, v, who<, v<, ap (λ n. n % 2) e ∙ leaf-odd f wr ru
+            , ap frame e ∙ leaf-frame f wr ru (omega (f<, s.4)) ∙ sym q
+            , word g g< ∙ ap (at (set owners f (1 + who * 262144 + v))) q
+              ∙ get_or-set_same owners f (1 + who * 262144 + v) 0 (omega (f<, s.4, s.1.0)) )
+        | inr ne ↦
+            let same : at (set (set owners f (1 + who * 262144 + v)) 262144 h) g ≡ at owners g
+              = word g g< ∙ get_or-set-ne owners f g (1 + who * 262144 + v) 0 (λ q. ne (sym q)) in
+            let old : _ = s.1.2 g g< (λ z. some (same ∙ z)) in
+            let apart : (old.0 ≢ who) ⊎ (old.1 ≢ v)
+              = (let which : ((old.0 ≡ who) × (old.1 ≡ v)) ⊎ (old.0 ≢ who) ⊎ (old.1 ≢ v) = grind in
+                 elim which [
+                   inl both ↦
+                     absurd (omega ( old.4, promised-even wr ru, ap (λ n. n % 2) was
+                                   , ap (λ n. entry tables n old.1 % 2) both.0, ap (λ n. entry tables who n % 2) both.1 ))
+                 | inr n ↦ n ]) in
+            let e : entry (set tables (who * 263680 + 1536 + v) (leaf f wr ru)) old.0 old.1 ≡ entry tables old.0 old.1
+              = entry-old tables who v (leaf f wr ru) old.0 old.1 v< old.3 apart in
+            (old.0, old.1, old.2, old.3, ap (λ n. n % 2) e ∙ old.4, ap frame e ∙ old.5, same ∙ old.6) ]
 
 -- Nobody sees a difference.
 pub filled-same : (pages : ℕ) (tables owners user : List ℕ) (who v f : ℕ) (wr ru : Bool) → Sane pages tables owners user
@@ -322,8 +400,9 @@ pub emptied : (pages : ℕ) (tables owners : List ℕ) (who v x : ℕ) → Laid 
     → ((entry tables who v % 2 ≡ 1) × (after ≡ set owners (frame (entry tables who v)) 0))
       ⊎ ((entry tables who v % 2 ≢ 1) × (after ≡ owners))
     → Laid pages (set tables (who * 263680 + 1536 + v) x) × Owned after (set tables (who * 263680 + 1536 + v) x)
+unfolding NoneLost
 emptied pages tables owners who v x laid owned most who< v< is even after how =
-    ( laid-new pages tables who v x laid who< v< is, (long, own) )
+    ( laid-new pages tables who v x laid who< v< is, (long, own, noted) )
   where
     long : length after ≡ 262145
     long = elim how [
@@ -352,6 +431,31 @@ emptied pages tables owners who v x laid owned most who< v< is even after how =
                         elim ne [ inl n ↦ n both.0 | inr n ↦ n both.1 ])
               | inr b ↦ ap (λ l. at l (frame (entry tables w u))) b.1 ]
             ∙ owned.1 w u w< u< o ]
+    noted : (g : ℕ) → g < 262144 → at after g ≢ 0
+        → (w u : ℕ) × (w < 8) × (u < 262144) × (entry (set tables (who * 263680 + 1536 + v) x) w u % 2 ≡ 1)
+          × (frame (entry (set tables (who * 263680 + 1536 + v) x) w u) ≡ g) × (at after g ≡ 1 + w * 262144 + u)
+    noted g g< some =
+        let keep : (at after g ≡ at owners g) × ((entry tables who v % 2 ≡ 1) → g ≢ frame (entry tables who v))
+          = elim how [
+              inl a ↦
+                let ne : g ≢ frame (entry tables who v)
+                  = λ q. some (ap (at after) q ∙ ap (λ l. at l (frame (entry tables who v))) a.1
+                               ∙ get_or-set_same owners (frame (entry tables who v)) 0 0
+                                   (omega (odd-frame pages (entry tables who v) most (laid.2 who v who< v<) a.0, most, owned.0))) in
+                ( ap (λ l. at l g) a.1 ∙ get_or-set-ne owners (frame (entry tables who v)) g 0 0 (λ q. ne (sym q)), λ _. ne )
+            | inr b ↦ (ap (λ l. at l g) b.1, λ o. absurd (b.0 o)) ] in
+        let old : _ = owned.2 g g< (λ z. some (keep.0 ∙ z)) in
+        let apart : (old.0 ≢ who) ⊎ (old.1 ≢ v)
+          = (let which : ((old.0 ≡ who) × (old.1 ≡ v)) ⊎ (old.0 ≢ who) ⊎ (old.1 ≢ v) = grind in
+             elim which [
+               inl both ↦
+                 let same : entry tables old.0 old.1 ≡ entry tables who v
+                   = ap (λ n. entry tables n old.1) both.0 ∙ ap (entry tables who) both.1 in
+                 absurd (keep.1 (ap (λ n. n % 2) (sym same) ∙ old.4) (sym old.5 ∙ ap frame same))
+             | inr n ↦ n ]) in
+        let e : entry (set tables (who * 263680 + 1536 + v) x) old.0 old.1 ≡ entry tables old.0 old.1
+          = entry-old tables who v x old.0 old.1 v< old.3 apart in
+        (old.0, old.1, old.2, old.3, ap (λ n. n % 2) e ∙ old.4, ap frame e ∙ old.5, keep.0 ∙ old.6)
 
 -- `b` goes to the bytes from `a` on, which lie in one open page.
 pub chunk-old : (pages : ℕ) (tables owners user b : List ℕ) (who a : ℕ) → Laid pages tables → Owned owners tables

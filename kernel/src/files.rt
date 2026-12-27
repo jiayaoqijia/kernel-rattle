@@ -60,7 +60,7 @@ pub fn none(archive: usize, room: usize) -> Files
 
 /// Whether two names are the same.
 #[total]
-fn same(a: &[u8], b: &[u8]) -> bool
+pub fn same(a: &[u8], b: &[u8]) -> bool
     ensures { (result ≡ true) ↔ (a.now ≡ b.now) }
 {
     if a.len() != b.len() {

@@ -5,4 +5,5 @@ rattle_binary(
     axioms = ["kernel::machine::*"],
     table_space = 4194304,
     cc_deps = ["//stub"],
+    deps = ["@fatfs_rattle//fatfs", "@rattle//library/std"],
 )

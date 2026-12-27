@@ -6,7 +6,7 @@
 # Each word that names a file is put in the archive, under that name. The files that the programs make are written here
 # afterwards. The status is the last program's.
 # A standard input that isn't a terminal goes along whole.
-# KERNEL names the kernel, and MEMORY the machine's size.
+# KERNEL names the kernel, MEMORY the machine's size, and DISK an image with a FAT volume, whose files are under /disk/.
 set -u
 here=$(cd "$(dirname "$0")" && pwd); kernel=${KERNEL:-$here/bazel-bin/kernel/kernel}
 box=$(mktemp -d); trap 'rm -rf "$box"' EXIT
