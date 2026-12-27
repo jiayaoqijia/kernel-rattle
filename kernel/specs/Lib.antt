@@ -5,11 +5,17 @@ pub mod Bytes
 pub mod Calls
 pub mod Files
 pub mod Paging
+pub mod Pipes
 pub mod Program
+pub mod Programs
 
 pub from Rattle.kernel.specs.Bytes use at, number, patch, word
 pub from Rattle.kernel.specs.Files use Created, InArchive, Kept, contents, file, name_of, octal, opened, text
-pub from Rattle.kernel.specs.Paging use Confined, Free, Laid, MayWrite, Reaches, allows, entry, first_word, leaf, link
+pub from Rattle.kernel.specs.Paging use
+    Apart, Closed, Confined, Elsewhere, Entry, Full, Laid, Leads, MayWrite, Open, Owned, Put, Reaches, Same, Sane, allows, byte,
+    entry, first_word, frame, leaf, link, promised, rights
 pub from Rattle.kernel.specs.Calls use
-    DoesAdvise, DoesClose, DoesGive, DoesMap, DoesOpen, DoesRead, DoesUnmap, DoesWrite, Ready, error, moved
+    DoesAdvise, DoesClose, DoesGive, DoesMap, DoesOpen, DoesRead, DoesUnmap, DoesWrite, Ready, Refused, error, moved
+pub from Rattle.kernel.specs.Pipes use DoesPull, DoesPush, Piped, held, pipe
 pub from Rattle.kernel.specs.Program use InPlace, Loaded, segment
+pub from Rattle.kernel.specs.Programs use Blocked, Next, Sound, no_program, program

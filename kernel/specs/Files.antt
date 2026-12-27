@@ -18,6 +18,7 @@ file files i = get_or files.files i no_file
 abbrev pub no_open : files-Open
 no_open = record { used = false; read = false; write = false; file = 0; offset = 0 }
 
+-- Slot `d`, which is descriptor `d % 32` of program `d / 32`.
 abbrev pub opened : files-Files → ℕ → files-Open
 opened files d = get_or files.slots d no_open
 
@@ -32,7 +33,7 @@ contents archive store files i =
 -- Each file lies in the archive or in a room of its own, and each open one is there. `room` is a room's size.
 abbrev pub Kept : ℕ → ℕ → files-Files → Type 0
 Kept archive room files =
-    (files.count ≤ 32) × (files.rooms ≤ 8) × (length files.files ≡ 32) × (length files.slots ≡ 32)
+    (files.count ≤ 32) × (files.rooms ≤ 8) × (length files.files ≡ 32) × (length files.slots ≡ 256)
     × ((i : ℕ) → i < files.count → length (file files i).name ≡ 100)
     × ((i : ℕ) → i < files.count → (file files i).name_length ≤ 100)
     × ((i : ℕ) → i < files.count → (file files i).stored ≡ false → (file files i).at + (file files i).length ≤ archive)
@@ -40,7 +41,7 @@ Kept archive room files =
        → ((n : ℕ) × (n < files.rooms) × ((file files i).at ≡ n * room)) × ((file files i).length ≤ room))
     × ((i j : ℕ) → i < files.count → j < files.count → i ≢ j
        → (file files i).stored ≡ true → (file files j).stored ≡ true → (file files i).at ≢ (file files j).at)
-    × ((d : ℕ) → d < 32 → (opened files d).used ≡ true
+    × ((d : ℕ) → d < 256 → (opened files d).used ≡ true
        → ((opened files d).file < files.count)
          × ((opened files d).offset ≤ (file files (opened files d).file).length)
          × ((opened files d).write ≡ true → (file files (opened files d).file).stored ≡ true))

@@ -1,11 +1,19 @@
 // Copyright 2026 The kernel-rattle Authors
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! What the kernel tells the host: why a program died, and the files that it made.
+//! What the kernel tells the host: why a program died, and the files that the programs made.
 
 use crate::files::Files;
-use crate::machine::{machine_console, machine_output, Frame};
+use crate::machine::{machine_console, machine_off, machine_output, Frame};
 use crate::memory::put;
+
+/// Says why there is nothing to run, and ends.
+pub fn refuse(why: &[u8]) -> ! {
+    machine_console(b"kernel: ", true);
+    machine_console(why, true);
+    machine_console(b"\n", true);
+    machine_off(127)
+}
 
 /// Shows a number in base 16.
 #[total]
@@ -23,12 +31,12 @@ fn hexadecimal(value: u64) {
     machine_console(&text, true);
 }
 
-/// Says which exception ended the program. Gives the status that a shell shows for Linux's signal.
+/// Says which exception ended a program. Gives the status that a shell shows for Linux's signal.
 #[total]
 pub fn exception(frame: &Frame) -> u64
     ensures { result < 256 }
 {
-    machine_console(b"kernel: the program caused exception ", true);
+    machine_console(b"kernel: a program caused exception ", true);
     hexadecimal(frame.cause);
     machine_console(b" at ", true);
     hexadecimal(frame.next);
@@ -59,7 +67,7 @@ fn octal(header: &mut [u8; 512], at: usize, digits: usize, value: usize)
     }
 }
 
-/// Gives the host each file that the program made, as a tar archive.
+/// Gives the host each file that the programs made, as a tar archive.
 pub fn files(files: &Files, store: &[u8])
     requires {
         (files.now.count ≤ 32) × (length files.now.files ≡ 32) × (length store.now ≤ 4294967296)

@@ -6,14 +6,20 @@
 # It starts the processor, enters and leaves user mode, and reaches the devices. It decides nothing:
 # each function here keeps a contract of ../kernel/src/machine.rt, which the kernel's verdict assumes.
 #
-# One processor, and interrupts stay off. Every address below 4 GiB is mapped to itself.
+# One processor. Only a program can be interrupted, by the timer. Every address below 4 GiB is mapped to itself.
 
 .intel_syntax noprefix
 
 # ../kernel/src/machine.rt has the same numbers.
-.set TABLES, 0x4000000              # Where the page tables of the program lie
-.set TABLE_WORDS, 515 * 512
-.set USER, 0x4400000                # Where its memory begins
+.set PROGRAMS, 8
+.set TABLES, 0x4000000              # Where the page tables of the programs lie, 515 for each
+.set TREE, 515 * 4096
+.set TABLE_WORDS, PROGRAMS * 515 * 512
+.set OWNERS, 0x5020000              # A word for each frame, and one more
+.set OWNERS_LENGTH, 262145
+.set PIPES, 0x5230000
+.set PIPES_LENGTH, PROGRAMS * 65536
+.set USER, 0x5400000                # Where the programs' memory begins
 .set USER_MOST, 0x40000000          # 1 GiB is what the tables can map
 
 # Offsets into `Frame`.
@@ -30,6 +36,9 @@
 .set USER_DATA, 0x18 + 3
 .set USER_CODE, 0x20 + 3
 .set TASK, 0x28
+
+.set APIC, 0xfee00000               # The processor's own interrupt controller, with its timer
+.set TURN, 10000000                 # How far the timer counts: 10 ms, as QEMU's counts nanoseconds
 
 # QEMU's `-kernel` looks for this note, and starts at `start` in 32-bit mode without paging.
 .section .note.pvh, "a", @note
@@ -94,6 +103,13 @@ start64:
     mov eax, 7
     xor edx, edx
     xsetbv
+    mov edi, offset registers       # Each program starts with the default modes, and zeros
+    mov ecx, PROGRAMS
+4:  mov word ptr [rdi], 0x37f
+    mov dword ptr [rdi + 24], 0x1f80
+    add edi, 1024
+    dec ecx
+    jnz 4b
 
     # The task segment, whose address is spread over its descriptor.
     mov eax, offset task
@@ -105,10 +121,10 @@ start64:
     mov eax, TASK
     ltr ax
 
-    # 32 exceptions, each through an interrupt gate for the kernel only.
+    # 32 exceptions and 16 interrupts, each through an interrupt gate for the kernel only.
     mov esi, offset traps
     mov edi, offset gates
-    mov ecx, 32
+    mov ecx, 48
 3:  mov word ptr [rdi], si
     mov word ptr [rdi + 2], KERNEL_CODE
     mov word ptr [rdi + 4], 0x8e00
@@ -121,6 +137,17 @@ start64:
     dec ecx
     jnz 3b
     lidt [gates_pointer]
+
+    # Interrupt 32 is the timer's, once for each count. Nothing else may interrupt.
+    mov al, 0xff
+    out 0x21, al
+    out 0xa1, al
+    mov ecx, APIC
+    mov dword ptr [rcx + 0xf0], 0x12f
+    mov dword ptr [rcx + 0x3e0], 0xb
+    mov dword ptr [rcx + 0x320], 32
+    mov dword ptr [rcx + 0x350], 0x10000
+    mov dword ptr [rcx + 0x360], 0x10000
 
     mov ecx, 0xc0000081             # STAR
     xor eax, eax
@@ -154,7 +181,7 @@ start64:
 
 # --- The functions of machine.rt ---
 
-# memory() -> Memory, whose address is in rdi: five slices.
+# memory() -> Memory, whose address is in rdi: seven slices.
 .globl machine_memory
 machine_memory:
     cmp byte ptr [given], 0
@@ -168,12 +195,12 @@ machine_memory:
     mov rsi, qword ptr [rax + 16]
     mov rcx, qword ptr [rsi]        # Its address, and its size
     mov rdx, qword ptr [rsi + 8]
-    mov qword ptr [rdi + 48], rcx
-    mov qword ptr [rdi + 56], rdx
+    mov qword ptr [rdi + 80], rcx
+    mov qword ptr [rdi + 88], rdx
     and rcx, -4096
     sub rcx, USER
     jbe stop
-    mov rdx, rcx                    # Half of what is left is the program's, up to 1 GiB
+    mov rdx, rcx                    # Half of what is left is the programs', up to 1 GiB
     shr rdx, 1
     and rdx, -4096
     cmp rdx, USER_MOST
@@ -182,20 +209,24 @@ machine_memory:
 1:  mov qword ptr [user_length], rdx
     mov qword ptr [rdi], TABLES
     mov qword ptr [rdi + 8], TABLE_WORDS
-    mov qword ptr [rdi + 16], USER
-    mov qword ptr [rdi + 24], rdx
+    mov qword ptr [rdi + 16], OWNERS
+    mov qword ptr [rdi + 24], OWNERS_LENGTH
+    mov qword ptr [rdi + 32], PIPES
+    mov qword ptr [rdi + 40], PIPES_LENGTH
+    mov qword ptr [rdi + 48], USER
+    mov qword ptr [rdi + 56], rdx
     sub rcx, rdx                    # and the rest is for files
     add rdx, USER
-    mov qword ptr [rdi + 32], rdx
-    mov qword ptr [rdi + 40], rcx
+    mov qword ptr [rdi + 64], rdx
+    mov qword ptr [rdi + 72], rcx
     mov rsi, qword ptr [rax + 24]   # The command line, up to its zero
-    mov qword ptr [rdi + 64], rsi
+    mov qword ptr [rdi + 96], rsi
     xor ecx, ecx
 2:  cmp byte ptr [rsi + rcx], 0
     je 3f
     inc rcx
     jmp 2b
-3:  mov qword ptr [rdi + 72], rcx
+3:  mov qword ptr [rdi + 104], rcx
     mov rax, rdi
     ret
 
@@ -255,17 +286,27 @@ stop:
     hlt
     jmp stop
 
-# run(frame, tables, their length, user, its length): runs the program until it enters the kernel.
+# run(frame, tables, their length, who, user, its length, fresh): runs program `who` until it enters the kernel.
 .globl machine_run
 machine_run:
     cmp rsi, TABLES                 # The contract is about this memory, so stop at any other
     jne stop
     cmp rdx, TABLE_WORDS
     jne stop
-    cmp rcx, USER
+    cmp rcx, PROGRAMS
+    jae stop
+    cmp r8, USER
     jne stop
-    cmp r8, qword ptr [user_length]
+    cmp r9, qword ptr [user_length]
     jne stop
+    cmp byte ptr [rsp + 8], 0       # A new turn: the timer starts again
+    je 1f
+    mov eax, APIC
+    mov dword ptr [rax + 0x380], TURN
+1:  imul eax, ecx, TREE
+    add rsi, rax                    # The root of its tables
+    shl ecx, 10
+    add ecx, offset registers
 
     push rbx
     push rbp
@@ -276,17 +317,18 @@ machine_run:
     mov qword ptr [kernel_stack], rsp
     mov qword ptr [task + 4], rsp   # Where an exception in the program pushes
     mov qword ptr [frame], rdi
+    mov qword ptr [saved], rcx
     mov byte ptr [in_program], 1
     mov eax, 7
     xor edx, edx
-    xrstor [registers]
+    xrstor [rcx]
     mov cr3, rsi
 
     push USER_DATA
     push qword ptr [rdi + at_rsp]
     mov rax, qword ptr [rdi + at_flags]
     and eax, 0xcd5                  # Only what arithmetic sets, and the direction
-    or eax, 2
+    or eax, 0x202                   # and it can be interrupted
     push rax
     push USER_CODE
     push qword ptr [rdi + at_rip]
@@ -328,11 +370,11 @@ system_call:
     mov qword ptr [rdi + at_address], 0
     jmp leave
 
-# Each exception pushes an error code or a zero, and its number.
+# Each exception pushes an error code or a zero, and its number. So does each interrupt.
 .balign 16
 traps:
 .set number, 0
-.rept 32
+.rept 48
     .balign 16
     .if (number == 8) || (number >= 10 && number <= 14) || (number == 17) || (number == 21) || (number == 29) || (number == 30)
     .else
@@ -360,6 +402,10 @@ trap:
     pop rax
     mov rax, cr2
     mov qword ptr [rdi + at_address], rax
+    cmp dword ptr [rdi + at_cause], 32
+    jb leave
+    mov eax, APIC                   # The interrupt is over
+    mov dword ptr [rax + 0xb0], 0
 
 leave:
     mov qword ptr [rdi + at_rbx], rbx
@@ -377,7 +423,8 @@ leave:
     mov qword ptr [rdi + at_r15], r15
     mov eax, 7
     xor edx, edx
-    xsave [registers]
+    mov rcx, qword ptr [saved]
+    xsave [rcx]
     mov eax, offset kernel_root
     mov cr3, rax
     mov byte ptr [in_program], 0
@@ -499,27 +546,21 @@ segments_pointer:
     .word . - segments - 1
     .quad segments
 gates_pointer:
-    .word 32 * 16 - 1
+    .word 48 * 16 - 1
     .quad gates
-.balign 64
-registers:                          # XSAVE's area. The program starts with the default modes and zeros
-    .word 0x37f
-    .skip 22
-    .long 0x1f80
-    .skip 36
-    .skip 1024 - 64
-
 .section .bss, "aw", @nobits
 .balign 4096
 kernel_root: .skip 4096
 directories: .skip 4 * 4096
+registers: .skip PROGRAMS * 1024     # XSAVE's area for each program
 arena: .skip 16 * 4096
 arena_end:
-gates: .skip 32 * 16
+gates: .skip 48 * 16
 task: .skip 104
 kernel_stack: .skip 8
 program_stack: .skip 8
 frame: .skip 8
+saved: .skip 8
 user_length: .skip 8
 values: .skip 64 * 8
 keys: .skip 4

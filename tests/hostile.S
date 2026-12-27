@@ -50,7 +50,11 @@ leave:
 try_read_kernel:   mov rax, qword ptr [0x100000]; jmp broken
 try_write_kernel:  mov qword ptr [0x100000], 1; jmp broken
 try_write_tables:  mov eax, 0x4000000; mov qword ptr [rax], 0; jmp broken
-try_read_alias:    mov eax, 0x4400000; mov rax, qword ptr [rax]; jmp broken
+try_read_owners:   mov eax, 0x5020000; mov rax, qword ptr [rax]; jmp broken
+try_write_owners:  mov eax, 0x5020000; mov qword ptr [rax], 0; jmp broken
+try_read_pipes:    mov eax, 0x5230000; mov rax, qword ptr [rax]; jmp broken
+try_stop_timer:    mov eax, 0xfee00380; mov dword ptr [rax], 0; jmp broken
+try_read_alias:    mov eax, 0x5400000; mov rax, qword ptr [rax]; jmp broken
 try_run_kernel:    mov eax, 0x100300; jmp rax
 try_read_upper:    mov rax, 0xffff800000000000; mov rax, qword ptr [rax]; jmp broken
 # Its own memory, against the permissions
@@ -60,6 +64,8 @@ try_below_stack:   sub rsp, 0x900000; push rax; jmp broken
 # Instructions that only a kernel may use
 try_cli:           cli; jmp broken
 try_hlt:           hlt; jmp broken
+try_sti:           sti; jmp broken
+try_int32:         int 32; jmp broken
 try_out:           mov edx, 0xf4; xor eax, eax; out dx, al; jmp broken
 try_in:            mov edx, 0x60; in al, dx; jmp broken
 try_in_far:        mov edx, 0x3f8; in al, dx; jmp broken
@@ -163,6 +169,9 @@ try_undefined:     ud2
 
 .balign 16
 table:
+.irp name, read_owners, write_owners, read_pipes, stop_timer, sti, int32
+    way \name
+.endr
 .irp name, read_kernel, write_kernel, write_tables, read_alias, run_kernel, read_upper, write_code, run_stack, below_stack
     way \name
 .endr

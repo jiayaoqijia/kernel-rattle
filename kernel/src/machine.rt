@@ -9,19 +9,24 @@
 /// The physical memory that the kernel hands out, and what QEMU loaded.
 #[repr(C)]
 pub struct Memory {
-    /// The program's page tables, from `TABLES_AT` on.
+    /// The page tables of the programs.
     pub tables: &'static mut [u64],
-    /// The program's memory, from `USER_AT` on.
+    /// Room for a word about each frame, and one more.
+    pub owners: &'static mut [u64],
+    /// Room for what is on its way from one program to the next.
+    pub pipes: &'static mut [u8],
+    /// The programs' memory: frames of 4096 bytes.
     pub user: &'static mut [u8],
-    /// Room for the files that the program writes.
+    /// Room for the files that the programs write.
     pub store: &'static mut [u8],
-    /// The files that it can read, as a tar archive.
+    /// The files that they can read, as a tar archive.
     pub archive: &'static [u8],
-    /// Its name and its arguments.
+    /// Their names and their arguments.
     pub command: &'static [u8],
 }
 
-/// The program's registers, and why it entered the kernel.
+/// A program's registers, and why it entered the kernel.
+#[derive(Clone, Copy)]
 #[repr(C)]
 pub struct Frame {
     /// `rax`, `rbx`, `rcx`, `rdx`, `rsi`, `rdi`, `rbp`, `rsp` and then `r8` to `r15`.
@@ -29,7 +34,7 @@ pub struct Frame {
     /// The address of its next instruction.
     pub next: u64,
     pub flags: u64,
-    /// An exception's number, or 256 for a system call.
+    /// An exception's number, 32 to 47 for an interrupt, or 256 for a system call.
     pub cause: u64,
     /// The exception's error code.
     pub code: u64,
@@ -41,7 +46,7 @@ unsafe extern "C" {
     /// The memory. A second call stops the machine, so nobody gets the same bytes twice.
     pub safe fn machine_memory() -> Memory
         ensures {
-            (length result.tables.old ≡ 263680)
+            (length result.tables.old ≡ 2109440) × (length result.owners.old ≡ 262145) × (length result.pipes.old ≡ 524288)
             × (length result.user.old ≤ 1073741824) × (length result.user.old % 4096 ≡ 0)
             × (length result.store.old ≤ 4294967296)
             × (length result.archive.now ≤ 4294967296) × (length result.command.now ≤ 4294967296)
@@ -59,17 +64,20 @@ unsafe extern "C" {
     #[total]
     pub safe fn machine_clock() -> u64;
 
-    /// Gives the host the program's status, and ends the machine.
+    /// Gives the host a status, and ends the machine.
     pub safe fn machine_off(status: u32) -> !;
 
-    /// Runs the program in user mode under these page tables, until it makes a system call or causes an exception.
+    /// Runs program `who` in user mode under its page tables, until it makes a system call, causes an exception,
+    /// or has used up its turn. A turn begins when `fresh` is true.
     ///
-    /// The processor reads the tables at each access, and `Confined` says that they lead only to pages of `user`.
-    /// So the program can change just the pages that an entry lets it write. The stub stops the machine if
+    /// The processor reads the tables at each access, and `Confined` says that they lead only to frames of `user`.
+    /// So the program can change just the frames that they let it write. The stub stops the machine if
     /// `tables` and `user` aren't the ones that `machine_memory` gave.
-    pub safe fn machine_run(frame: &mut Frame, tables: &[u64], user: &mut [u8])
-        requires { specs.Confined (length user.old / 4096) tables.now × (frame.old.next < 140737488355328) }
+    pub safe fn machine_run(frame: &mut Frame, tables: &[u64], who: usize, user: &mut [u8], fresh: bool)
+        requires {
+            (who < 8) × specs.Confined who (length user.old / 4096) tables.now × (frame.old.next < 140737488355328)
+        }
         ensures {
-            (a : ℕ) → (specs.MayWrite tables.now (a / 4096) → ⊥) → specs.at user.new a ≡ specs.at user.old a
+            (a : ℕ) → (specs.MayWrite who tables.now (a / 4096) → ⊥) → specs.at user.new a ≡ specs.at user.old a
         };
 }

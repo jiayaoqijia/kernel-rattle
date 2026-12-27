@@ -1,0 +1,95 @@
+// Copyright 2026 The kernel-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Pipes: what a program writes to its standard output goes to the next program's standard input.
+//!
+//! Pipe `k` lies between programs `k` and `k + 1`, and has the 65536 bytes from `k * 65536` on.
+
+use crate::calls::{error, least};
+use crate::paging::{deliver, fetch, reach};
+
+/// How many bytes a pipe holds.
+const SIZE: usize = 65536;
+const BAD_ADDRESS: u64 = 14;
+const NO_READER: u64 = 32;
+
+/// The part of a pipe's room that was written and not yet read.
+#[derive(Clone, Copy)]
+pub struct Pipe {
+    pub start: usize,
+    pub end: usize,
+}
+
+/// read(0, address, count) from pipe `k`. Nothing is an answer: the program has to wait. `writer` says whether the
+/// program that writes to it still runs.
+#[total]
+pub fn pull(tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize, room: &[u8],
+    pipes: &mut [Pipe; 8], k: usize, writer: bool, address: u64, count: u64) -> Option<u64>
+    requires { specs.Sane pages tables.old owners.old user.old × (who < 8) × (k < 8) × specs.Piped room.now pipes.old }
+    ensures sane { specs.Sane pages tables.new owners.new user.new }
+    ensures apart { specs.Apart who tables.old user.old tables.new user.new }
+    ensures piped { specs.Piped room.now pipes.new }
+    ensures does {
+        specs.DoesPull pages who tables.old user.old tables.new owners.new user.new room.now pipes.old pipes.new
+            k writer address count result
+    }
+{
+    if count == 0 {
+        return Some(0);
+    }
+    let pipe = pipes[k];
+    if pipe.start == pipe.end {
+        return if writer { None } else { Some(0) };
+    }
+    let n = least(count, pipe.end - pipe.start);
+    match reach(tables, owners, user, pages, who, address, n, true) {
+        None => Some(error(BAD_ADDRESS)),
+        Some(s) => {
+            let from = k * SIZE + pipe.start;
+            deliver(tables, owners, user, pages, who, s, &room[from..from + n]);
+            pipes[k] = if pipe.start + n == pipe.end {
+                Pipe { start: 0, end: 0 }
+            } else {
+                Pipe { start: pipe.start + n, end: pipe.end }
+            };
+            Some(n as u64)
+        }
+    }
+}
+
+/// write(1, address, count) to pipe `k`. Nothing is an answer: the program has to wait. `reader` says whether the
+/// program that reads from it still runs.
+#[total]
+pub fn push(tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize, room: &mut [u8],
+    pipes: &mut [Pipe; 8], k: usize, reader: bool, address: u64, count: u64) -> Option<u64>
+    requires { specs.Sane pages tables.old owners.old user.old × (who < 8) × (k < 8) × specs.Piped room.old pipes.old }
+    ensures sane { specs.Sane pages tables.new owners.new user.new }
+    ensures apart { specs.Apart who tables.old user.old tables.new user.new }
+    ensures same { specs.Same who tables.old user.old tables.new user.new }
+    ensures piped { specs.Piped room.new pipes.new }
+    ensures does {
+        specs.DoesPush pages who tables.old user.old owners.new room.old room.new pipes.old pipes.new
+            k reader address count result
+    }
+{
+    if !reader {
+        return Some(error(NO_READER));
+    }
+    if count == 0 {
+        return Some(0);
+    }
+    let pipe = pipes[k];
+    if pipe.end == SIZE {
+        return None;
+    }
+    let n = least(count, SIZE - pipe.end);
+    match reach(tables, owners, user, pages, who, address, n, false) {
+        None => Some(error(BAD_ADDRESS)),
+        Some(s) => {
+            let to = k * SIZE + pipe.end;
+            fetch(tables, user, pages, who, s, &mut room[to..to + n]);
+            pipes[k] = Pipe { start: pipe.start, end: pipe.end + n };
+            Some(n as u64)
+        }
+    }
+}

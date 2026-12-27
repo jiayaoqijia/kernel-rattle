@@ -4,58 +4,105 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from RattleGenerated.Prelude use Bool, List, drop, false, length, take, true, ℕ, ⊤, ◌%◌, ◌++◌, ◌^◌, ◌≢◌, ◌+◌, ◌-◌, ◌/◌, ◌*◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleGenerated.Prelude use Bool, List, cond, drop, false, length, take, true, ℕ, ⊤, ◌%◌, ◌++◌, ◌^◌, ◌≢◌, ◌+◌, ◌-◌, ◌/◌, ◌*◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
 from Rattle.kernel.crate.given use
     files-busy-given, files-find-given, files-octal-given, files-same-given, files-scan-given, files-text-given, memory-number-given
 from Rattle.kernel.crate.given use calls-free_slot-given, calls-text_at-given
 from Rattle.kernel.crate.given use
     main-given, program-arrange-given, program-load-given, report-files-given, report-hexadecimal-given, report-octal-given
-from Rattle.kernel.crate.given use paging-close-given, paging-find-given, paging-open-given, paging-prepare-given, paging-reach-given
+from Rattle.kernel.crate.given use
+    paging-deliver-given, paging-discard-given, paging-fetch-given, paging-find-given, paging-free-given, paging-prepare-given,
+    paging-promise-given, paging-reach-given
+from Rattle.kernel.crate.given use files-leave-given, part-given, programs-launch-given, programs-next-given
+from Rattle.kernel.crate.given use calls-show-given
 from native.List use get_elem?
-from Rattle.kernel.specs use InArchive, InPlace, Kept, Laid, Reaches, Ready, allows, at, entry, file, first_word, leaf, name_of, number, octal, opened, segment, text
+from Rattle.kernel.specs use
+    Apart, InArchive, InPlace, Kept, Laid, Owned, Piped, Ready, Same, Sane, Sound, allows, at, byte, entry, file, first_word, name_of,
+    number, octal, opened, program, promised, rights, segment, text
 
 abbrev pub paging-prepare {𝓁} : paging-prepare-given {𝓁, _}
 paging-prepare = record {
+  loop-who = λ now.
+    (length now.tables.old ≡ 2109440) × (now.who ≤ 8)
+    × ((w j : ℕ) → w < now.who → j < 263680 → at now.tables.old (w * 263680 + j) ≡ first_word w j);
+  loop-who-measure = λ now. 8 - now.who;
   loop-i = λ now.
-    (length now.tables.old ≡ 263680) × (now.i ≤ 263680) × ((j : ℕ) → j < now.i → at now.tables.old j ≡ first_word j);
-  loop-i-measure = λ now. length now.tables - now.i;
+    (length now.tables.old ≡ 2109440) × (now.i ≤ 263680)
+    × ((w j : ℕ) → w < now.who → j < 263680 → at now.tables.old (w * 263680 + j) ≡ first_word w j)
+    × ((j : ℕ) → j < now.i → at now.tables.old (now.who * 263680 + j) ≡ first_word now.who j);
+  loop-i-measure = λ now. 263680 - now.i;
 }
 
-abbrev pub paging-open {𝓁} : paging-open-given {𝓁, _}
-paging-open = record {
+abbrev pub paging-free {𝓁} : paging-free-given {𝓁, _}
+paging-free = record {
+  loop-f = λ now. (now.hint ≤ now.f) × (now.f ≤ now.pages) × ((g : ℕ) → now.hint ≤ g → g < now.f → at now.owners.now g ≢ 0);
+  loop-f-measure = λ now. now.pages - now.f;
+  before = λ now. (now.f ≤ now.hint) × ((g : ℕ) → g < now.f → at now.owners.now g ≢ 0);
+  before-measure = λ now. now.hint - now.f;
+}
+
+abbrev pub paging-promise {𝓁} : paging-promise-given {𝓁, _}
+paging-promise = record {
   loop-i = λ now.
-    Laid now.pages now.tables.old × (now.i ≤ now.count)
-    × ((p : ℕ) → now.first ≤ p → p < now.first + now.i → entry now.tables.old p ≡ leaf p now.write now.run)
-    × ((p : ℕ) → (p < now.first) ⊎ (now.first + now.i ≤ p) → entry now.tables.old p ≡ entry now.args.tables.old p);
+    (length now.tables.old ≡ 2109440) × (now.i ≤ now.count)
+    × ((v : ℕ) → now.first ≤ v → v < now.first + now.i → entry now.tables.old now.who v ≡ promised now.write now.run)
+    × ((j : ℕ) → (j < now.who * 263680 + 1536 + now.first) ⊎ (now.who * 263680 + 1536 + now.first + now.i ≤ j)
+       → at now.tables.old j ≡ at now.args.tables.old j);
   loop-i-measure = λ now. now.count - now.i;
 }
 
-abbrev pub paging-close {𝓁} : paging-close-given {𝓁, _}
-paging-close = record {
-  loop-i = λ now.
-    Laid now.pages now.tables.old × (now.i ≤ now.count)
-    × ((p : ℕ) → now.first ≤ p → p < now.first + now.i → entry now.tables.old p ≡ 0)
-    × ((p : ℕ) → (p < now.first) ⊎ (now.first + now.i ≤ p) → entry now.tables.old p ≡ entry now.args.tables.old p);
-  loop-i-measure = λ now. now.count - now.i;
+abbrev pub paging-discard {𝓁} : paging-discard-given {𝓁, _}
+paging-discard = record {
+  loop-v = λ now.
+    Laid now.pages now.tables.old × Owned now.owners.old now.tables.old × (now.first ≤ now.v) × (now.v ≤ now.first + now.count)
+    × ((w v : ℕ) → w < 8 → v < 262144 → (w ≢ now.who) ⊎ (v < now.first) ⊎ (now.v ≤ v)
+       → entry now.tables.old w v ≡ entry now.args.tables.old w v)
+    × ((v : ℕ) → now.first ≤ v → v < now.v
+       → (entry now.tables.old now.who v % 2 ≡ 0)
+         × (rights (entry now.tables.old now.who v) ≡ cond now.keep (rights (entry now.args.tables.old now.who v)) 0));
+  loop-v-measure = λ now. now.first + now.count - now.v;
 }
 
--- `run` closed pages end at `i`, no run before that is long enough, and the page before them is open.
+-- `run` closed pages end at `i`, no run before that is long enough, and the page before them isn't closed.
 abbrev pub paging-find {𝓁} : paging-find-given {𝓁, _}
 paging-find = record {
   loop-i = λ now.
     (now.i ≤ now.limit) × (now.run ≤ now.i) × (now.run < now.count)
-    × ((p : ℕ) → now.i - now.run ≤ p → p < now.i → entry now.tables.now p ≡ 0)
+    × ((p : ℕ) → now.i - now.run ≤ p → p < now.i → entry now.tables.now now.who p ≡ 0)
     × ((f : ℕ) → f % now.step ≡ 0 → f < now.i - now.run → (p : ℕ) × (f ≤ p) × (p < now.i - now.run) × (p < f + now.count)
-       × (entry now.tables.now p ≡ 0 → ⊥));
+       × (entry now.tables.now now.who p ≡ 0 → ⊥));
   loop-i-measure = λ now. now.limit - now.i;
 }
 
 abbrev pub paging-reach {𝓁} : paging-reach-given {𝓁, _}
 paging-reach = record {
   loop-page = λ now.
-    (now.start / 4096 ≤ now.page) × (now.page ≤ now.last + 1)
-    × ((p : ℕ) → now.start / 4096 ≤ p → p < now.page → allows now.write (entry now.tables.now p) ≡ true);
+    Sane now.pages now.tables.old now.owners.old now.user.old
+    × Apart now.who now.args.tables.old now.args.user.old now.tables.old now.user.old
+    × Same now.who now.args.tables.old now.args.user.old now.tables.old now.user.old
+    × (now.start / 4096 ≤ now.page) × (now.page ≤ now.last + 1)
+    × ((v : ℕ) → now.start / 4096 ≤ v → v < now.page
+       → (allows now.write (entry now.args.tables.old now.who v) ≡ true) × (entry now.tables.old now.who v % 2 ≡ 1))
+    × ((v : ℕ) → now.page ≤ v → v < 262144 → entry now.tables.old now.who v ≡ entry now.args.tables.old now.who v);
   loop-page-measure = λ now. now.last + 1 - now.page;
+}
+
+abbrev pub paging-deliver {𝓁} : paging-deliver-given {𝓁, _}
+paging-deliver = record {
+  loop-i = λ now.
+    (length now.user.old ≡ length now.args.user.old) × (now.i ≤ length now.bytes.now)
+    × ((w a : ℕ) → w < 8 → a < 1073741824 → (w ≢ now.who) ⊎ (a < now.s) ⊎ (now.s + now.i ≤ a)
+       → byte now.tables.now now.user.old w a ≡ byte now.tables.now now.args.user.old w a)
+    × ((j : ℕ) → j < now.i → byte now.tables.now now.user.old now.who (now.s + j) ≡ at now.bytes.now j);
+  loop-i-measure = λ now. length now.bytes - now.i;
+}
+
+abbrev pub paging-fetch {𝓁} : paging-fetch-given {𝓁, _}
+paging-fetch = record {
+  loop-i = λ now.
+    (length now.out.old ≡ length now.args.out.old) × (now.i ≤ length now.args.out.old)
+    × ((j : ℕ) → j < now.i → at now.out.old j ≡ byte now.tables.now now.user.now now.who (now.s + j));
+  loop-i-measure = λ now. length now.out - now.i;
 }
 
 abbrev pub memory-number {𝓁} : memory-number-given {𝓁, _}
@@ -99,8 +146,18 @@ files-text = record {
 abbrev pub files-busy {𝓁} : files-busy-given {𝓁, _}
 files-busy = record {
   loop-d = λ now.
-    (now.d ≤ 32)
+    (now.d ≤ 256)
     × ((d : ℕ) → d < now.d → (opened now.files.now d).used ≡ true → (opened now.files.now d).file ≢ now.i);
+  loop-d-measure = λ now. 256 - now.d;
+}
+
+abbrev pub files-leave {𝓁} : files-leave-given {𝓁, _}
+files-leave = record {
+  loop-d = λ now.
+    Kept now.archive now.room now.files.old × (now.d ≤ 32)
+    × (now.files.old.files ≡ now.args.files.old.files) × (now.files.old.count ≡ now.args.files.old.count)
+    × ((d : ℕ) → (d < now.who * 32) ⊎ (now.who * 32 + 32 ≤ d) → opened now.files.old d ≡ opened now.args.files.old d)
+    × ((d : ℕ) → d < now.d → (opened now.files.old (now.who * 32 + d)).used ≡ false);
   loop-d-measure = λ now. 32 - now.d;
 }
 
@@ -109,17 +166,23 @@ files-scan = record {
   loop-files = λ now.
     Kept (length now.archive.now) now.room now.files × (now.files.rooms ≡ 0) × (now.at ≤ length now.archive.now)
     × ((i : ℕ) → i < now.files.count → InArchive now.archive.now (file now.files i))
-    × ((d : ℕ) → d < 32 → (opened now.files d).used ≡ false);
+    × ((d : ℕ) → d < 256 → (opened now.files d).used ≡ false);
   loop-files-measure = λ now. length now.archive - now.at;
 }
+
+abbrev pub calls-show {𝓁} : calls-show-given {𝓁, _}
+calls-show = record { loop-i = λ now. now.i ≤ now.n; loop-i-measure = λ now. now.n - now.i }
 
 abbrev pub calls-text_at {𝓁} : calls-text_at-given {𝓁, _}
 calls-text_at = record {
   loop-tables = λ now.
-    (now.i ≤ 100)
+    Sane now.pages now.tables.old now.owners.old now.user.old
+    × Apart now.who now.args.tables.old now.args.user.old now.tables.old now.user.old
+    × Same now.who now.args.tables.old now.args.user.old now.tables.old now.user.old
+    × (now.i ≤ 100)
     × ((j : ℕ) → j < now.i
-       → (s : ℕ) × Reaches now.pages now.tables.now (now.address + j) 1 false s
-         × (at now.name.old j ≡ at now.user.now s));
+       → (549755813888 ≤ now.address)
+         × (at now.name.old j ≡ byte now.args.tables.old now.args.user.old now.who (now.address - 549755813888 + j)));
   loop-tables-measure = λ now. 100 - now.i;
 }
 
@@ -132,21 +195,35 @@ calls-free_slot = record {
 abbrev pub program-load {𝓁} : program-load-given {𝓁, _}
 program-load = record {
   loop-k = λ now.
-    Laid now.pages now.tables.old × (now.k ≤ now.count) × (now.floor ≤ now.limit)
-    × ((p : ℕ) → now.floor ≤ p → entry now.tables.old p ≡ 0)
+    Sane now.pages now.tables.old now.owners.old now.user.old
+    × Apart now.who now.args.tables.old now.args.user.old now.tables.old now.user.old
+    × (now.k ≤ now.count) × (now.floor ≤ now.limit)
+    × ((v : ℕ) → now.floor ≤ v → v < 262144 → entry now.tables.old now.who v ≡ 0)
     × ((k : ℕ) → k < now.k → (segment now.image.now now.table k).kind ≡ 1
        → (segment now.image.now now.table k).size ≢ 0
        → ((segment now.image.now now.table k).address + (segment now.image.now now.table k).size ≤ now.floor * 4096)
-         × InPlace now.image.now now.tables.old now.user.old (segment now.image.now now.table k));
+         × InPlace now.image.now now.tables.old now.user.old now.who (segment now.image.now now.table k));
   loop-k-measure = λ now. now.count - now.k;
 }
 
 abbrev pub program-arrange {𝓁} : program-arrange-given {𝓁, _}
 program-arrange = record {
-  loop-i = λ now.
-    (now.i ≤ length now.command.now) × (now.count ≤ now.i)
-    × ((a : ℕ) → a < (now.pages - 2048) * 4096 → at now.user.old a ≡ at now.args.user.old a);
+  loop-i = λ now. (now.i ≤ length now.command.now) × (now.count * 2 ≤ now.i + 1) × (now.fresh ≡ true → now.count * 2 ≤ now.i);
   loop-i-measure = λ now. length now.command - now.i;
+}
+
+abbrev pub programs-launch {𝓁} : programs-launch-given {𝓁, _}
+programs-launch = record {
+  loop-first = λ now. now.first ≤ length now.text.now;
+  loop-end = λ now. (now.first ≤ now.end) × (now.end ≤ length now.text.now);
+}
+
+abbrev pub programs-next {𝓁} : programs-next-given {𝓁, _}
+programs-next = record {
+  loop-i = λ now.
+    (1 ≤ now.i) × (now.i ≤ 9)
+    × ((j : ℕ) → 0 < j → j < now.i → (program now.programs.now ((now.who + j) % 8)).live ≡ false);
+  loop-i-measure = λ now. 9 - now.i;
 }
 
 abbrev pub report-hexadecimal {𝓁} : report-hexadecimal-given {𝓁, _}
@@ -161,10 +238,20 @@ report-files = record {
   loop-j = λ now. (now.j ≤ 512) × (now.sum ≤ now.j * 255);
 }
 
+abbrev pub part {𝓁} : part-given {𝓁, _}
+part = record {
+  loop-i = λ now. (now.from ≤ now.i) × (now.i ≤ length now.text.now);
+  loop-i-measure = λ now. length now.text - now.i;
+}
+
 abbrev pub main {𝓁} : main-given {𝓁, _}
 main = record {
-  loop-words = λ now. now.words ≤ length now.command.now;
-  loop-frame = λ now.
-    Ready now.pages now.tables.old now.user.old now.store.old now.archive.now now.room now.files
-    × (now.frame.next < 140737488355328);
+  loop-at = λ now.
+    Sane now.pages now.tables.old now.owners.old now.user.old × (now.at ≤ length now.command.now) × (now.count ≤ 8)
+    × ((w v : ℕ) → now.count ≤ w → w < 8 → v < 262144 → entry now.tables.old w v ≡ 0)
+    × Sound now.programs × ((w : ℕ) → w < now.count → (program now.programs w).live ≡ true)
+    × ((w : ℕ) → (program now.programs w).waits ≡ false);
+  turns = λ now.
+    Sane now.pages now.tables.old now.owners.old now.user.old × Ready now.store.old now.archive.now now.room now.files
+    × Piped now.bytes.old now.pipes × Sound now.programs × (now.who < 8) × ((program now.programs now.who).live ≡ true);
 }

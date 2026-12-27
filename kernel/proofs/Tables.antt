@@ -1,0 +1,521 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Facts about entries, frames and bytes, with no word about code.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Tables ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Bool, List, [], false, inl, inr, length, refl, true, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.List use elements, lengths, replicate, set
+from std.Path use ap, subst, sym, ◌∙◌
+from native.List use get_or-set-ne, get_or-set_same, length-set, length-replicate, get_or-replicate
+from Rattle.kernel.crate.proofs.Memory use patch-inside, patch-length, patch-outside
+from Rattle.kernel.specs use
+    Apart, Confined, Entry, Laid, Leads, MayWrite, Owned, Same, Sane, allows, at, byte, entry, first_word, frame, leaf, link, patch,
+    promised, rights
+
+-- ## One entry
+
+pub promised-even : (w r : Bool) → promised w r % 2 ≡ 0
+promised-even false false = refl
+promised-even false true = refl
+promised-even true false = refl
+promised-even true true = refl
+
+pub promised-some : (w r : Bool) → promised w r ≢ 0
+promised-some false false e = absurd (omega e)
+promised-some false true e = absurd (omega e)
+promised-some true false e = absurd (omega e)
+promised-some true true e = absurd (omega e)
+
+pub leaf-odd : (f : ℕ) (w r : Bool) → leaf f w r % 2 ≡ 1
+leaf-odd f false false = omega
+leaf-odd f false true = omega
+leaf-odd f true false = omega
+leaf-odd f true true = omega
+
+pub leaf-frame : (f : ℕ) (w r : Bool) → f < 262144 → frame (leaf f w r) ≡ f
+leaf-frame f false false h = omega h
+leaf-frame f false true h = omega h
+leaf-frame f true false h = omega h
+leaf-frame f true true h = omega h
+
+pub rights-some : (e : ℕ) → e ≢ 0 → rights e ≡ 1 + e / 2 % 2 + 2 * (e / 9223372036854775808)
+rights-some e n = grind_qf (n)
+
+pub rights-none : (e : ℕ) → rights e ≡ 0 → e ≡ 0
+rights-none e z =
+    let cases : (e ≡ 0) ⊎ (0 < e) = omega in
+    elim cases [ inl q ↦ q | inr p ↦ absurd (omega (rights-some e (omega p), z)) ]
+
+pub leaf-rights : (f : ℕ) (w r : Bool) → f < 262144 → rights (leaf f w r) ≡ rights (promised w r)
+leaf-rights f w r h =
+    rights-some (leaf f w r) (λ z. absurd (omega (leaf-odd f w r, z)))
+    ∙ go w r ∙ sym (rights-some (promised w r) (promised-some w r))
+  where
+    go : (w r : Bool)
+        → 1 + leaf f w r / 2 % 2 + 2 * (leaf f w r / 9223372036854775808)
+          ≡ 1 + promised w r / 2 % 2 + 2 * (promised w r / 9223372036854775808)
+    go false false = omega h
+    go false true = omega h
+    go true false = omega h
+    go true true = omega h
+
+-- An open page's entry, from the promise.
+pub grown : (f : ℕ) (w r : Bool) → promised w r - 512 + 88080384 + f * 4096 + 101 ≡ leaf f w r
+grown f false false = omega
+grown f false true = omega
+grown f true false = omega
+grown f true true = omega
+
+pub promised-most : (w r : Bool) → (512 ≤ promised w r) × (promised w r ≤ 9223372036854776322)
+promised-most false false = (omega, omega)
+promised-most false true = (omega, omega)
+promised-most true false = (omega, omega)
+promised-most true true = (omega, omega)
+
+pub odd-leaf : (pages e : ℕ) → Entry pages e → e % 2 ≡ 1
+    → (f : ℕ) × (f < pages) × (w : Bool) × (r : Bool) × (e ≡ leaf f w r)
+odd-leaf pages e (inl z) o = absurd (omega (z, o))
+odd-leaf pages e (inr (inl p)) o = absurd (omega (promised-even p.0 p.1, ap (λ n. n % 2) p.2, o))
+odd-leaf pages e (inr (inr l)) o = l
+
+pub even-promise : (pages e : ℕ) → Entry pages e → e % 2 ≡ 0 → e ≢ 0 → (w : Bool) × (r : Bool) × (e ≡ promised w r)
+even-promise pages e (inl z) o n = absurd (n z)
+even-promise pages e (inr (inl p)) o n = p
+even-promise pages e (inr (inr l)) o n = absurd (omega (leaf-odd l.0 l.2 l.3, ap (λ n. n % 2) l.4, o))
+
+pub odd-frame : (pages e : ℕ) → pages ≤ 262144 → Entry pages e → e % 2 ≡ 1 → frame e < pages
+odd-frame pages e most is o =
+    let l : _ = odd-leaf pages e is o in
+    omega (ap frame l.4 ∙ leaf-frame l.0 l.2 l.3 (omega (l.1, most)), l.1)
+
+pub odd-low : (pages e : ℕ) → pages ≤ 262144 → Entry pages e → e % 2 ≡ 1 → 88080384 ≤ e % 9223372036854775808
+odd-low pages e most is o =
+    let l : _ = odd-leaf pages e is o in
+    subst (λ n. 88080384 ≤ n % 9223372036854775808) (sym l.4) (go l.0 (omega (l.1, most)) l.2 l.3)
+  where
+    go : (f : ℕ) → f < 262144 → (w r : Bool) → 88080384 ≤ leaf f w r % 9223372036854775808
+    go f h false false = omega h
+    go f h false true = omega h
+    go f h true false = omega h
+    go f h true true = omega h
+
+-- What an entry becomes if the program keeps the page, but not the frame.
+abbrev pub again : ℕ → ℕ
+again e = 512 + e / 2 % 2 * 2 + e / 9223372036854775808 * 9223372036854775808
+
+pub again-is : (pages e : ℕ) → pages ≤ 262144 → Entry pages e → e ≢ 0
+    → (w : Bool) × (r : Bool) × (again e ≡ promised w r) × (rights e ≡ rights (promised w r))
+again-is pages e most (inl z) n = absurd (n z)
+again-is pages e most (inr (inl p)) n = (p.0, p.1, ap again p.2 ∙ go p.0 p.1, ap rights p.2)
+  where
+    go : (w r : Bool) → again (promised w r) ≡ promised w r
+    go false false = refl
+    go false true = refl
+    go true false = refl
+    go true true = refl
+again-is pages e most (inr (inr l)) n =
+    ( l.2, l.3, ap again l.4 ∙ go l.0 (omega (l.1, most)) l.2 l.3
+    , ap rights l.4 ∙ leaf-rights l.0 l.2 l.3 (omega (l.1, most)) )
+  where
+    go : (f : ℕ) → f < 262144 → (w r : Bool) → again (leaf f w r) ≡ promised w r
+    go f h false false = omega h
+    go f h false true = omega h
+    go f h true false = omega h
+    go f h true true = omega h
+
+-- ## One entry changes
+
+pub place-of : (who v : ℕ) → who < 8 → v < 262144 → who * 263680 + 1536 + v < 2109440
+place-of who v a b = omega (a, b)
+
+pub entry-new : (tables : List ℕ) (who v x : ℕ) → length tables ≡ 2109440 → who < 8 → v < 262144
+    → entry (set tables (who * 263680 + 1536 + v) x) who v ≡ x
+entry-new tables who v x long who< v< =
+    get_or-set_same tables (who * 263680 + 1536 + v) x 0 (omega (long, who<, v<))
+
+pub entry-old : (tables : List ℕ) (who v x w u : ℕ) → v < 262144 → u < 262144 → (w ≢ who) ⊎ (u ≢ v)
+    → entry (set tables (who * 263680 + 1536 + v) x) w u ≡ entry tables w u
+entry-old tables who v x w u v< u< ne =
+    get_or-set-ne tables (who * 263680 + 1536 + v) (w * 263680 + 1536 + u) x 0
+      (λ e.
+        let one : w ≡ who = omega (e, v<, u<) in
+        let two : u ≡ v = omega (e, v<, u<) in
+        elim ne [ inl a ↦ a one | inr b ↦ b two ])
+
+pub laid-new : (pages : ℕ) (tables : List ℕ) (who v x : ℕ) → Laid pages tables → who < 8 → v < 262144 → Entry pages x
+    → Laid pages (set tables (who * 263680 + 1536 + v) x)
+laid-new pages tables who v x laid who< v< is =
+    ( length-set tables (who * 263680 + 1536 + v) x ∙ laid.0
+    , (λ w i w< i<.
+        get_or-set-ne tables (who * 263680 + 1536 + v) (w * 263680 + i) x 0 (λ e. absurd (omega (e, i<, v<)))
+        ∙ laid.1 w i w< i<)
+    , λ w u w< u<.
+        let cases : ((w ≡ who) × (u ≡ v)) ⊎ (w ≢ who) ⊎ (u ≢ v) = grind in
+        elim cases [
+          inl s ↦
+            subst (Entry pages)
+              (sym (ap (λ n. entry (set tables (who * 263680 + 1536 + v) x) n u) s.0
+                    ∙ ap (entry (set tables (who * 263680 + 1536 + v) x) who) s.1
+                    ∙ entry-new tables who v x laid.0 who< v<)) is
+        | inr ne ↦ subst (Entry pages) (sym (entry-old tables who v x w u v< u< ne)) (laid.2 w u w< u<) ] )
+
+-- ## Bytes
+
+pub parity : (e : ℕ) → (e % 2 ≡ 0) ⊎ (e % 2 ≡ 1)
+parity e = omega
+
+pub byte-open : (tables user : List ℕ) (w a : ℕ) → entry tables w (a / 4096) % 2 ≡ 1
+    → byte tables user w a ≡ at user (frame (entry tables w (a / 4096)) * 4096 + a % 4096)
+byte-open tables user w a o = grind_qf (o)
+
+pub byte-absent : (tables user : List ℕ) (w a : ℕ) → entry tables w (a / 4096) % 2 ≡ 0 → byte tables user w a ≡ 0
+byte-absent tables user w a o = grind_qf (o)
+
+pub byte-same : (tables user after_tables after_user : List ℕ) (w a : ℕ)
+    → entry after_tables w (a / 4096) ≡ entry tables w (a / 4096)
+    → (entry tables w (a / 4096) % 2 ≡ 1
+       → at after_user (frame (entry tables w (a / 4096)) * 4096 + a % 4096)
+         ≡ at user (frame (entry tables w (a / 4096)) * 4096 + a % 4096))
+    → byte after_tables after_user w a ≡ byte tables user w a
+byte-same tables user after_tables after_user w a e at_ =
+    elim (parity (entry tables w (a / 4096))) [
+      inl even ↦
+        byte-absent after_tables after_user w a (ap (λ n. n % 2) e ∙ even) ∙ sym (byte-absent tables user w a even)
+    | inr odd ↦
+        byte-open after_tables after_user w a (ap (λ n. n % 2) e ∙ odd)
+        ∙ ap (λ n. at after_user (frame n * 4096 + a % 4096)) e ∙ at_ odd ∙ sym (byte-open tables user w a odd) ]
+
+pub page-in : (a : ℕ) → a < 1073741824 → a / 4096 < 262144
+page-in a h = omega h
+
+-- Programs whose entries didn't change see the same memory.
+pub kept-same : (tables after_tables user : List ℕ) (w : ℕ)
+    → ((v : ℕ) → v < 262144 → entry after_tables w v ≡ entry tables w v) → Same w tables user after_tables user
+kept-same tables after_tables user w h =
+    ( (λ v v<. ap rights (h v v<))
+    , λ a a<. byte-same tables user after_tables user w a (h (a / 4096) (page-in a a<)) (λ _. refl) )
+
+pub same-refl : (tables user : List ℕ) (w : ℕ) → Same w tables user tables user
+same-refl tables user w = (λ _ _. refl, λ _ _. refl)
+
+pub same-trans : (w : ℕ) (t₁ u₁ t₂ u₂ t₃ u₃ : List ℕ) → Same w t₁ u₁ t₂ u₂ → Same w t₂ u₂ t₃ u₃ → Same w t₁ u₁ t₃ u₃
+same-trans w t₁ u₁ t₂ u₂ t₃ u₃ a b = (λ v v<. b.0 v v< ∙ a.0 v v<, λ x x<. b.1 x x< ∙ a.1 x x<)
+
+pub apart-refl : (who : ℕ) (tables user : List ℕ) → Apart who tables user tables user
+apart-refl who tables user w _ _ = same-refl tables user w
+
+pub apart-trans : (who : ℕ) (t₁ u₁ t₂ u₂ t₃ u₃ : List ℕ) → Apart who t₁ u₁ t₂ u₂ → Apart who t₂ u₂ t₃ u₃ → Apart who t₁ u₁ t₃ u₃
+apart-trans who t₁ u₁ t₂ u₂ t₃ u₃ a b w w< ne = same-trans w t₁ u₁ t₂ u₂ t₃ u₃ (a w w< ne) (b w w< ne)
+
+-- ## Frames
+
+-- Two open pages with the same frame are the same page of the same program.
+pub one-page : (owners tables : List ℕ) (w u who v : ℕ) → Owned owners tables → w < 8 → u < 262144 → who < 8 → v < 262144
+    → entry tables w u % 2 ≡ 1 → entry tables who v % 2 ≡ 1 → frame (entry tables w u) ≡ frame (entry tables who v)
+    → (w ≡ who) × (u ≡ v)
+one-page owners tables w u who v own w< u< who< v< o₁ o₂ same =
+    let q : 1 + w * 262144 + u ≡ 1 + who * 262144 + v
+      = sym (own.1 w u w< u< o₁) ∙ ap (at owners) same ∙ own.1 who v who< v< o₂ in
+    (omega (q, u<, v<), omega (q, u<, v<))
+
+-- A promised page gets frame `f`, which nobody has and is now full of zeros.
+pub filled : (pages : ℕ) (tables owners user : List ℕ) (who v f h : ℕ) (wr ru : Bool) → Sane pages tables owners user
+    → who < 8 → v < 262144 → entry tables who v ≡ promised wr ru → f < pages → at owners f ≡ 0
+    → Sane pages (set tables (who * 263680 + 1536 + v) (leaf f wr ru))
+        (set (set owners f (1 + who * 262144 + v)) 262144 h) (patch user (f * 4096) (replicate 4096 0))
+filled pages tables owners user who v f h wr ru s who< v< was f< free =
+    ( laid-new pages tables who v (leaf f wr ru) s.0 who< v< (inr (inr (f, f<, wr, ru, refl)))
+    , ( length-set (set owners f (1 + who * 262144 + v)) 262144 h ∙ length-set owners f (1 + who * 262144 + v) ∙ s.1.0
+      , own )
+    , patch-length user (f * 4096) (replicate 4096 0) (omega (length-replicate {A = ℕ} 4096 0, s.2, f<)) ∙ s.2
+    , s.3, s.4 )
+  where
+    word : (g : ℕ) → g < 262144
+        → at (set (set owners f (1 + who * 262144 + v)) 262144 h) g ≡ at (set owners f (1 + who * 262144 + v)) g
+    word g g< = get_or-set-ne (set owners f (1 + who * 262144 + v)) 262144 g h 0 (λ e. absurd (omega (e, g<)))
+    own : (w u : ℕ) → w < 8 → u < 262144
+        → entry (set tables (who * 263680 + 1536 + v) (leaf f wr ru)) w u % 2 ≡ 1
+        → at (set (set owners f (1 + who * 262144 + v)) 262144 h)
+              (frame (entry (set tables (who * 263680 + 1536 + v) (leaf f wr ru)) w u))
+          ≡ 1 + w * 262144 + u
+    own w u w< u< odd =
+        let cases : ((w ≡ who) × (u ≡ v)) ⊎ (w ≢ who) ⊎ (u ≢ v) = grind in
+        elim cases [
+          inl q ↦
+            let e : entry (set tables (who * 263680 + 1536 + v) (leaf f wr ru)) w u ≡ leaf f wr ru
+              = ap (λ n. entry (set tables (who * 263680 + 1536 + v) (leaf f wr ru)) n u) q.0
+                ∙ ap (entry (set tables (who * 263680 + 1536 + v) (leaf f wr ru)) who) q.1
+                ∙ entry-new tables who v (leaf f wr ru) s.0.0 who< v< in
+            ap (λ n. at (set (set owners f (1 + who * 262144 + v)) 262144 h) n)
+              (ap frame e ∙ leaf-frame f wr ru (omega (f<, s.4)))
+            ∙ word f (omega (f<, s.4))
+            ∙ get_or-set_same owners f (1 + who * 262144 + v) 0 (omega (f<, s.4, s.1.0))
+            ∙ omega (q.0, q.1)
+        | inr ne ↦
+            let e : entry (set tables (who * 263680 + 1536 + v) (leaf f wr ru)) w u ≡ entry tables w u
+              = entry-old tables who v (leaf f wr ru) w u v< u< ne in
+            let o : entry tables w u % 2 ≡ 1 = ap (λ n. n % 2) (sym e) ∙ odd in
+            let g< : frame (entry tables w u) < pages = odd-frame pages (entry tables w u) s.4 (s.0.2 w u w< u<) o in
+            ap (λ n. at (set (set owners f (1 + who * 262144 + v)) 262144 h) n) (ap frame e)
+            ∙ word (frame (entry tables w u)) (omega (g<, s.4))
+            ∙ get_or-set-ne owners f (frame (entry tables w u)) (1 + who * 262144 + v) 0
+                (λ q. absurd (omega (ap (at owners) q, free, s.1.1 w u w< u< o)))
+            ∙ s.1.1 w u w< u< o ]
+
+-- Nobody sees a difference.
+pub filled-same : (pages : ℕ) (tables owners user : List ℕ) (who v f : ℕ) (wr ru : Bool) → Sane pages tables owners user
+    → who < 8 → v < 262144 → entry tables who v ≡ promised wr ru → f < pages → at owners f ≡ 0
+    → (w : ℕ) → w < 8
+    → Same w tables user (set tables (who * 263680 + 1536 + v) (leaf f wr ru)) (patch user (f * 4096) (replicate 4096 0))
+filled-same pages tables owners user who v f wr ru s who< v< was f< free w w< = (right, bytes)
+  where
+    zeros : List ℕ
+    zeros = replicate 4096 0
+    long : length zeros ≡ 4096
+    long = length-replicate {A = ℕ} 4096 0
+    split : (u : ℕ) → ((w ≡ who) × (u ≡ v)) ⊎ (w ≢ who) ⊎ (u ≢ v)
+    split u = grind
+    new : (u : ℕ) → (w ≡ who) × (u ≡ v) → entry (set tables (who * 263680 + 1536 + v) (leaf f wr ru)) w u ≡ leaf f wr ru
+    new u q =
+        ap (λ n. entry (set tables (who * 263680 + 1536 + v) (leaf f wr ru)) n u) q.0
+        ∙ ap (entry (set tables (who * 263680 + 1536 + v) (leaf f wr ru)) who) q.1
+        ∙ entry-new tables who v (leaf f wr ru) s.0.0 who< v<
+    old : (u : ℕ) → (w ≡ who) × (u ≡ v) → entry tables w u ≡ promised wr ru
+    old u q = ap (λ n. entry tables n u) q.0 ∙ ap (entry tables who) q.1 ∙ was
+    right : (u : ℕ) → u < 262144
+        → rights (entry (set tables (who * 263680 + 1536 + v) (leaf f wr ru)) w u) ≡ rights (entry tables w u)
+    right u u< = elim (split u) [
+          inl q ↦ ap rights (new u q) ∙ leaf-rights f wr ru (omega (f<, s.4)) ∙ sym (ap rights (old u q))
+        | inr ne ↦ ap rights (entry-old tables who v (leaf f wr ru) w u v< u< ne) ]
+    bytes : (a : ℕ) → a < 1073741824
+        → byte (set tables (who * 263680 + 1536 + v) (leaf f wr ru)) (patch user (f * 4096) zeros) w a ≡ byte tables user w a
+    bytes a a< = elim (split (a / 4096)) [
+          inl q ↦
+            byte-open (set tables (who * 263680 + 1536 + v) (leaf f wr ru)) (patch user (f * 4096) zeros) w a
+              (ap (λ n. n % 2) (new (a / 4096) q) ∙ leaf-odd f wr ru)
+            ∙ ap (λ n. at (patch user (f * 4096) zeros) (n * 4096 + a % 4096))
+                (ap frame (new (a / 4096) q) ∙ leaf-frame f wr ru (omega (f<, s.4)))
+            ∙ patch-inside user (f * 4096) zeros (omega (f<, s.2)) (a % 4096) (omega (long))
+            ∙ get_or-replicate-zero (a % 4096)
+            ∙ sym (byte-absent tables user w a (ap (λ n. n % 2) (old (a / 4096) q) ∙ promised-even wr ru))
+        | inr ne ↦
+            byte-same tables user (set tables (who * 263680 + 1536 + v) (leaf f wr ru)) (patch user (f * 4096) zeros) w a
+              (entry-old tables who v (leaf f wr ru) w (a / 4096) v< (page-in a a<) ne)
+              (λ odd.
+                let far : frame (entry tables w (a / 4096)) ≢ f
+                  = λ q. absurd (omega (ap (at owners) q, free, s.1.1 w (a / 4096) w< (page-in a a<) odd)) in
+                patch-outside user (f * 4096) zeros (omega (f<, s.2)) (frame (entry tables w (a / 4096)) * 4096 + a % 4096)
+                  (let cases : (frame (entry tables w (a / 4096)) < f) ⊎ (f < frame (entry tables w (a / 4096))) = omega (far) in
+                   elim cases [ inl l ↦ inl (omega l) | inr g ↦ inr (omega (g, long)) ])) ]
+      where
+        get_or-replicate-zero : (i : ℕ) → at zeros i ≡ 0
+        get_or-replicate-zero i = grind (elements, lengths)
+
+-- Page `v` of program `who` loses its frame, if it had one, and its entry is now `x`.
+pub emptied : (pages : ℕ) (tables owners : List ℕ) (who v x : ℕ) → Laid pages tables → Owned owners tables → pages ≤ 262144
+    → who < 8 → v < 262144 → Entry pages x → x % 2 ≡ 0
+    → (after : List ℕ)
+    → ((entry tables who v % 2 ≡ 1) × (after ≡ set owners (frame (entry tables who v)) 0))
+      ⊎ ((entry tables who v % 2 ≢ 1) × (after ≡ owners))
+    → Laid pages (set tables (who * 263680 + 1536 + v) x) × Owned after (set tables (who * 263680 + 1536 + v) x)
+emptied pages tables owners who v x laid owned most who< v< is even after how =
+    ( laid-new pages tables who v x laid who< v< is, (long, own) )
+  where
+    long : length after ≡ 262145
+    long = elim how [
+          inl a ↦ ap length a.1 ∙ length-set owners (frame (entry tables who v)) 0 ∙ owned.0
+        | inr b ↦ ap length b.1 ∙ owned.0 ]
+    own : (w u : ℕ) → w < 8 → u < 262144 → entry (set tables (who * 263680 + 1536 + v) x) w u % 2 ≡ 1
+        → at after (frame (entry (set tables (who * 263680 + 1536 + v) x) w u)) ≡ 1 + w * 262144 + u
+    own w u w< u< odd =
+        let cases : ((w ≡ who) × (u ≡ v)) ⊎ (w ≢ who) ⊎ (u ≢ v) = grind in
+        elim cases [
+          inl q ↦
+            let e : entry (set tables (who * 263680 + 1536 + v) x) w u ≡ x
+              = ap (λ n. entry (set tables (who * 263680 + 1536 + v) x) n u) q.0
+                ∙ ap (entry (set tables (who * 263680 + 1536 + v) x) who) q.1 ∙ entry-new tables who v x laid.0 who< v< in
+            absurd (omega (ap (λ n. n % 2) e, odd, even))
+        | inr ne ↦
+            let e : entry (set tables (who * 263680 + 1536 + v) x) w u ≡ entry tables w u = entry-old tables who v x w u v< u< ne in
+            let o : entry tables w u % 2 ≡ 1 = ap (λ n. n % 2) (sym e) ∙ odd in
+            ap (λ n. at after (frame n)) e
+            ∙ elim how [
+                inl a ↦
+                  ap (λ l. at l (frame (entry tables w u))) a.1
+                  ∙ get_or-set-ne owners (frame (entry tables who v)) (frame (entry tables w u)) 0 0
+                      (λ q.
+                        let both : _ = one-page owners tables w u who v owned w< u< who< v< o a.0 (sym q) in
+                        elim ne [ inl n ↦ n both.0 | inr n ↦ n both.1 ])
+              | inr b ↦ ap (λ l. at l (frame (entry tables w u))) b.1 ]
+            ∙ owned.1 w u w< u< o ]
+
+-- `b` goes to the bytes from `a` on, which lie in one open page.
+pub chunk-old : (pages : ℕ) (tables owners user b : List ℕ) (who a : ℕ) → Laid pages tables → Owned owners tables
+    → length user ≡ pages * 4096 → pages ≤ 262144
+    → who < 8 → a + length b ≤ 1073741824 → a < 1073741824 → a % 4096 + length b ≤ 4096 → entry tables who (a / 4096) % 2 ≡ 1
+    → (w c : ℕ) → w < 8 → c < 1073741824 → (w ≢ who) ⊎ (c < a) ⊎ (a + length b ≤ c)
+    → byte tables (patch user (frame (entry tables who (a / 4096)) * 4096 + a % 4096) b) w c ≡ byte tables user w c
+chunk-old pages tables owners user b who a laid owned long most who< end a< fits opened w c w< c< where_ =
+    byte-same tables user tables (patch user (frame (entry tables who (a / 4096)) * 4096 + a % 4096) b) w c refl
+      (λ odd.
+        let f< : frame (entry tables who (a / 4096)) < pages
+          = odd-frame pages (entry tables who (a / 4096)) most (laid.2 who (a / 4096) who< (page-in a a<)) opened in
+        let cases : (frame (entry tables w (c / 4096)) ≡ frame (entry tables who (a / 4096)))
+              ⊎ (frame (entry tables w (c / 4096)) < frame (entry tables who (a / 4096)))
+              ⊎ (frame (entry tables who (a / 4096)) < frame (entry tables w (c / 4096))) = omega in
+        patch-outside user (frame (entry tables who (a / 4096)) * 4096 + a % 4096) b (omega (f<, long))
+          (frame (entry tables w (c / 4096)) * 4096 + c % 4096)
+          (elim cases [
+              inl same ↦
+                let both : _ = one-page owners tables w (c / 4096) who (a / 4096) owned w< (page-in c c<) who< (page-in a a<) odd opened same in
+                elim where_ [
+                  inl n ↦ absurd (n both.0)
+                | inr r ↦ elim r [
+                    inl l ↦ inl (omega (l, both.1, same))
+                  | inr g ↦ inr (omega (g, both.1, same, fits)) ] ]
+            | inr r ↦ elim r [ inl l ↦ inl (omega l) | inr g ↦ inr (omega (g, fits)) ] ]))
+
+pub chunk-new : (pages : ℕ) (tables user b : List ℕ) (who a : ℕ) → Laid pages tables → length user ≡ pages * 4096 → pages ≤ 262144
+    → who < 8 → a < 1073741824 → a % 4096 + length b ≤ 4096 → entry tables who (a / 4096) % 2 ≡ 1 → (j : ℕ) → j < length b
+    → byte tables (patch user (frame (entry tables who (a / 4096)) * 4096 + a % 4096) b) who (a + j) ≡ at b j
+chunk-new pages tables user b who a laid long most who< a< fits opened j j< =
+    let page : (a + j) / 4096 ≡ a / 4096 = omega (fits, j<) in
+    let f< : frame (entry tables who (a / 4096)) < pages
+      = odd-frame pages (entry tables who (a / 4096)) most (laid.2 who (a / 4096) who< (page-in a a<)) opened in
+    byte-open tables (patch user (frame (entry tables who (a / 4096)) * 4096 + a % 4096) b) who (a + j)
+      (ap (λ v. entry tables who v % 2) page ∙ opened)
+    ∙ ap (at (patch user (frame (entry tables who (a / 4096)) * 4096 + a % 4096) b))
+        (ap (λ v. frame (entry tables who v) * 4096 + (a + j) % 4096) page
+         ∙ (let m : (a + j) % 4096 ≡ a % 4096 + j = omega (fits, j<) in omega (m)))
+    ∙ patch-inside user (frame (entry tables who (a / 4096)) * 4096 + a % 4096) b (omega (f<, long)) j j<
+
+-- ## What the processor can do with the tables
+
+pub at-tree : (tables : List ℕ) (who i : ℕ) → at tables (who * 515 * 512 + i) ≡ at tables (who * 263680 + i)
+at-tree tables who i = ap (at tables) omega
+
+pub leaves : (pages : ℕ) (tables : List ℕ) (who : ℕ) → Laid pages tables → who < 8 → (n : ℕ) → n < 512
+    → (i : ℕ) → i < 512
+    → (at tables ((who * 515 + (3 + n)) * 512 + i) % 2 ≡ 0)
+      ⊎ ((f : ℕ) × (f < pages) × (write : Bool) × (run : Bool)
+         × (at tables ((who * 515 + (3 + n)) * 512 + i) ≡ leaf f write run))
+leaves pages tables who laid who< n n< i i< =
+    let where_ : (who * 515 + (3 + n)) * 512 + i ≡ who * 263680 + 1536 + (n * 512 + i) = omega in
+    rw where_
+      (elim (laid.2 who (n * 512 + i) who< (omega (n<, i<))) [
+        inl z ↦ inl (ap (λ e. e % 2) z)
+      | inr r ↦ elim r [
+          inl p ↦ inl (ap (λ e. e % 2) p.2 ∙ promised-even p.0 p.1)
+        | inr l ↦ inr l ] ])
+
+-- The words of the upper tables.
+pub word-1 : (pages : ℕ) (tables : List ℕ) (who : ℕ) → Laid pages tables → who < 8
+    → at tables (who * 515 * 512 + 1) ≡ link (who * 515 + 1)
+word-1 pages tables who laid who< = at-tree tables who 1 ∙ laid.1 who 1 who< omega
+
+pub word-1-other : (pages : ℕ) (tables : List ℕ) (who i : ℕ) → Laid pages tables → who < 8 → 1 < i → i < 512
+    → at tables (who * 515 * 512 + i) ≡ 0
+word-1-other pages tables who i laid who< i> i< = at-tree tables who i ∙ laid.1 who i who< (omega i<) ∙ grind_qf (i>, i<)
+
+pub word-2 : (pages : ℕ) (tables : List ℕ) (who : ℕ) → Laid pages tables → who < 8
+    → at tables ((who * 515 + 1) * 512 + 0) ≡ link (who * 515 + 2)
+word-2 pages tables who laid who< = ap (at tables) omega ∙ laid.1 who 512 who< omega
+
+pub word-2-other : (pages : ℕ) (tables : List ℕ) (who i : ℕ) → Laid pages tables → who < 8 → 0 < i → i < 512
+    → at tables ((who * 515 + 1) * 512 + i) ≡ 0
+word-2-other pages tables who i laid who< i> i< =
+    ap (at tables) omega ∙ laid.1 who (512 + i) who< (omega i<) ∙ grind_qf (i>, i<)
+
+pub word-3 : (pages : ℕ) (tables : List ℕ) (who i : ℕ) → Laid pages tables → who < 8 → i < 512
+    → at tables ((who * 515 + 2) * 512 + i) ≡ link (who * 515 + (3 + i))
+word-3 pages tables who i laid who< i< =
+    ap (at tables) omega ∙ laid.1 who (1024 + i) who< (omega i<) ∙ go
+  where
+    go : first_word who (1024 + i) ≡ link (who * 515 + (3 + i))
+    go = grind_qf (i<)
+
+pub confined : (pages : ℕ) (tables : List ℕ) (who : ℕ) → Laid pages tables → who < 8 → Confined who pages tables
+confined pages tables who laid who< =
+    (ap (at tables) omega ∙ laid.1 who 0 who< omega, λ i i> i<. root i i> i<)
+  where
+    Last : ℕ → Type 0
+    Last n = (k : ℕ) → k < 512
+        → (at tables (n * 512 + k) % 2 ≡ 0)
+          ⊎ ((f : ℕ) × (f < pages) × (write : Bool) × (run : Bool) × (at tables (n * 512 + k) ≡ leaf f write run))
+    Third : ℕ → Type 0
+    Third n = (j : ℕ) → j < 512
+        → (at tables (n * 512 + j) ≡ 0)
+          ⊎ ((m : ℕ) × (m * 512 + 512 ≤ length tables) × (at tables (n * 512 + j) ≡ link m) × Last m)
+    Second : ℕ → Type 0
+    Second n = (j : ℕ) → j < 512
+        → (at tables (n * 512 + j) ≡ 0)
+          ⊎ ((m : ℕ) × (m * 512 + 512 ≤ length tables) × (at tables (n * 512 + j) ≡ link m) × Third m)
+    third : Third (who * 515 + 2)
+    third i i< =
+        inr ( who * 515 + (3 + i), omega (laid.0, i<, who<), word-3 pages tables who i laid who< i<
+            , leaves pages tables who laid who< i i<)
+    second : Second (who * 515 + 1)
+    second zero i< = inr (who * 515 + 2, omega (laid.0, who<), word-2 pages tables who laid who<, third)
+    second (suc i) i< = inl (word-2-other pages tables who (suc i) laid who< omega i<)
+    root : (i : ℕ) → 0 < i → i < 512
+        → (at tables (who * 515 * 512 + i) ≡ 0)
+          ⊎ ((n : ℕ) × (n * 512 + 512 ≤ length tables) × (at tables (who * 515 * 512 + i) ≡ link n) × Second n)
+    root zero i> i< = absurd (omega i>)
+    root (suc zero) i> i< = inr (who * 515 + 1, omega (laid.0, who<), word-1 pages tables who laid who<, second)
+    root (suc (suc i)) i> i< = inl (word-1-other pages tables who (suc (suc i)) laid who< omega i<)
+
+-- Where the tables lead is an open page of this program.
+pub leads-own : (pages : ℕ) (tables : List ℕ) (who f : ℕ) (wr ru : Bool) → Laid pages tables → who < 8 → f < 262144
+    → Leads who tables f wr ru → (v : ℕ) × (v < 262144) × (entry tables who v ≡ leaf f wr ru)
+leads-own pages tables who f wr ru laid who< f< l = go l
+  where
+    one : (n m : ℕ) → link n ≡ link m → n ≡ m
+    one n m e = omega e
+    not_link : (n : ℕ) → link n ≡ 0 → ⊥
+    not_link n e = omega e
+    go : Leads who tables f wr ru → (v : ℕ) × (v < 262144) × (entry tables who v ≡ leaf f wr ru)
+    go (i₁, n₁, i₂, n₂, i₃, n₃, i₄, p₁, l₁, l₂, l₃, l₄, e₁, e₂, e₃, e₄) =
+        let c₁ : (i₁ ≡ 1) ⊎ (1 < i₁) = omega (p₁) in
+        elim c₁ [
+          inr far ↦ absurd (not_link n₁ (sym e₁ ∙ word-1-other pages tables who i₁ laid who< far l₁))
+        | inl q₁ ↦
+            let m₁ : n₁ ≡ who * 515 + 1
+              = one n₁ (who * 515 + 1) (sym e₁ ∙ ap (λ i. at tables (who * 515 * 512 + i)) q₁ ∙ word-1 pages tables who laid who<) in
+            let f₂ : at tables ((who * 515 + 1) * 512 + i₂) ≡ link n₂ = ap (λ n. at tables (n * 512 + i₂)) (sym m₁) ∙ e₂ in
+            let c₂ : (i₂ ≡ 0) ⊎ (0 < i₂) = omega in
+            elim c₂ [
+              inr far ↦ absurd (not_link n₂ (sym f₂ ∙ word-2-other pages tables who i₂ laid who< far l₂))
+            | inl q₂ ↦
+                let m₂ : n₂ ≡ who * 515 + 2
+                  = one n₂ (who * 515 + 2)
+                      (sym f₂ ∙ ap (λ i. at tables ((who * 515 + 1) * 512 + i)) q₂ ∙ word-2 pages tables who laid who<) in
+                let m₃ : n₃ ≡ who * 515 + (3 + i₃)
+                  = one n₃ (who * 515 + (3 + i₃))
+                      (sym e₃ ∙ ap (λ n. at tables (n * 512 + i₃)) m₂ ∙ word-3 pages tables who i₃ laid who< l₃) in
+                ( i₃ * 512 + i₄, omega (l₃, l₄)
+                , ap (at tables) (omega m₃) ∙ e₄ ) ] ]
+
+-- What program `who` can write to is no frame of another. So the others see the same memory after it ran.
+pub ran-apart : (pages : ℕ) (tables owners user after_user : List ℕ) (who : ℕ) → Sane pages tables owners user → who < 8
+    → ((a : ℕ) → (MayWrite who tables (a / 4096) → ⊥) → at after_user a ≡ at user a)
+    → Apart who tables user tables after_user
+ran-apart pages tables owners user after_user who s who< ran w w< ne =
+    ( (λ _ _. refl)
+    , λ a a<.
+        byte-same tables user tables after_user w a refl
+          (λ odd.
+            let g : ℕ = frame (entry tables w (a / 4096)) in
+            let g< : g < pages = odd-frame pages (entry tables w (a / 4096)) s.4 (s.0.2 w (a / 4096) w< (page-in a a<)) odd in
+            let page : (g * 4096 + a % 4096) / 4096 ≡ g = omega in
+            ran (g * 4096 + a % 4096)
+              (λ may.
+                let l : _ = leads-own pages tables who g true may.0 s.0 who< (omega (g<, s.4))
+                      (subst (λ f. Leads who tables f true may.0) page may.1) in
+                let e : frame (entry tables who l.0) ≡ g = ap frame l.2 ∙ leaf-frame g true may.0 (omega (g<, s.4)) in
+                let both : _ = one-page owners tables w (a / 4096) who l.0 s.1 w< (page-in a a<) who< l.1 odd
+                      (ap (λ n. n % 2) l.2 ∙ leaf-odd g true may.0) (sym e) in
+                ne both.0)) )

@@ -1,0 +1,227 @@
+// Copyright 2026 The kernel-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The programs: how each starts, takes its turns and ends.
+
+use crate::calls;
+use crate::files::{self, Files};
+use crate::machine::{machine_console, machine_run, Frame};
+use crate::paging::{discard, entry_of, fill, BASE, PAGES};
+use crate::pipes::{pull, push, Pipe};
+use crate::program::{arrange, load, start, LIMIT};
+use crate::report::{exception, refuse};
+
+#[derive(Clone, Copy)]
+pub struct Program {
+    pub frame: Frame,
+    /// Whether it was started and hasn't ended.
+    pub live: bool,
+    /// Whether the system call in `frame` still has no answer, as a pipe is empty or full.
+    pub waits: bool,
+    /// Whether its standard input is what the program before it writes.
+    pub joined: bool,
+    /// What it ended with.
+    pub status: u64,
+}
+
+/// No program.
+#[total]
+pub fn idle() -> Program
+    ensures { (result.live ≡ false) × (result.joined ≡ false) × (result.waits ≡ false) }
+{
+    Program { frame: start(0, 0), live: false, waits: false, joined: false, status: 0 }
+}
+
+/// Starts program `who`: the text has its file's name and its arguments.
+pub fn launch(text: &[u8], tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize,
+    archive: &[u8], room: usize, files: &Files) -> Frame
+    requires {
+        specs.Sane pages tables.old owners.old user.old × (who < 8) × specs.Kept (length archive.now) room files.now
+        × ((i : ℕ) → i < files.now.count → specs.InArchive archive.now (specs.file files.now i))
+        × ((v : ℕ) → v < 262144 → specs.entry tables.old who v ≡ 0)
+    }
+    ensures sane { specs.Sane pages tables.new owners.new user.new }
+    ensures apart { specs.Apart who tables.old user.old tables.new user.new }
+    ensures starts { result.next < 140737488355328 }
+{
+    let mut first = 0;
+    while first < text.len() && text[first] == 32 {
+        first += 1;
+    }
+    let mut end = first;
+    while end < text.len() && text[end] != 32 {
+        end += 1;
+    }
+    let i = match files::find(files, archive.len(), room, &text[first..end]) {
+        Some(i) => i,
+        None => refuse(b"no such program in the archive"),
+    };
+    let image = &archive[files.files[i].at..files.files[i].at + files.files[i].length];
+    let entry = match load(image, tables, owners, user, pages, who, LIMIT) {
+        Some(entry) => entry,
+        None => refuse(b"not a program that this kernel can load"),
+    };
+    let stack = match arrange(text, tables, owners, user, pages, who) {
+        Some(stack) => stack,
+        None => refuse(b"no room for the arguments"),
+    };
+    start(BASE + entry, BASE + stack)
+}
+
+/// The next live program after `who`, in a circle: so each gets its turn after at most seven others.
+#[total]
+pub fn next(programs: &[Program; 8], who: usize) -> Option<usize>
+    requires { who < 8 }
+    ensures hit { (w : ℕ) → result ≡ Some w → specs.Next programs.now who w }
+    ensures miss { result ≡ None → (w : ℕ) → w < 8 → (specs.program programs.now w).live ≡ false }
+{
+    let mut i = 1;
+    while i <= 8 {
+        let w = (who + i) % 8;
+        if programs[w].live {
+            return Some(w);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Runs program `who` until it enters the kernel. The others see no difference.
+fn enter(frame: &mut Frame, tables: &[u64], owners: &[u64], user: &mut [u8], pages: usize, who: usize, fresh: bool)
+    requires { specs.Sane pages tables.now owners.now user.old × (who < 8) × (frame.old.next < 140737488355328) }
+    ensures apart { specs.Apart who tables.now user.old tables.now user.new }
+{
+    machine_run(frame, tables, who, user, fresh);
+}
+
+/// If the program used a promised page for the first time, gives it a frame. Else the exception ends the program,
+/// and this gives its status.
+#[total]
+fn touch(frame: &Frame, tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize) -> Option<u64>
+    requires { specs.Sane pages tables.old owners.old user.old × (who < 8) }
+    ensures sane { specs.Sane pages tables.new owners.new user.new }
+    ensures apart { specs.Apart who tables.old user.old tables.new user.new }
+    ensures same { specs.Same who tables.old user.old tables.new user.new }
+{
+    if frame.cause == 14 && BASE <= frame.address && frame.address - BASE < 1073741824 {
+        let v = ((frame.address - BASE) / 4096) as usize;
+        let word = entry_of(tables, who, v);
+        if word != 0 && word % 2 == 0 {
+            if fill(tables, owners, user, pages, who, v) {
+                return None;
+            }
+            machine_console(b"kernel: no memory is left for a program\n", true);
+            return Some(137);
+        }
+    }
+    Some(exception(frame))
+}
+
+/// What comes after a program entered the kernel.
+#[derive(Clone, Copy)]
+pub enum Outcome {
+    /// It goes on.
+    Continues,
+    /// Its call has no answer yet, so another program has its turn.
+    Waits,
+    /// Its turn is over.
+    Over,
+    /// It ends with this status.
+    Ends(u64),
+}
+
+/// Answers the call in `frame`, or the exception.
+#[total]
+fn serve(frame: &mut Frame, programs: &[Program; 8], tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize,
+    store: &mut [u8], archive: &[u8], room: usize, files: &mut Files, bytes: &mut [u8], pipes: &mut [Pipe; 8]) -> Outcome
+    requires ready { specs.Ready store.old archive.now room files.old }
+    requires sane { specs.Sane pages tables.old owners.old user.old × (who < 8) }
+    requires piped { specs.Piped bytes.old pipes.old }
+    ensures ready { specs.Ready store.new archive.now room files.new }
+    ensures sane { specs.Sane pages tables.new owners.new user.new }
+    ensures apart { specs.Apart who tables.old user.old tables.new user.new }
+    ensures piped { specs.Piped bytes.new pipes.new }
+    ensures next { frame.new.next ≡ frame.old.next }
+    ensures waits { result ≡ types.Waits → specs.Blocked programs.now pipes.new who }
+{
+    if 32 <= frame.cause && frame.cause < 48 {
+        return Outcome::Over;
+    }
+    let end = if frame.cause != 256 {
+        touch(frame, tables, owners, user, pages, who)
+    } else {
+        let call = frame.registers[0];
+        let d = frame.registers[5];
+        let address = frame.registers[4];
+        let count = frame.registers[3];
+        if call == 0 && d == 0 && 0 < who && programs[who].joined {
+            let writer = programs[who - 1].live;
+            match pull(tables, owners, user, pages, who, bytes, pipes, who - 1, writer, address, count) {
+                None => return Outcome::Waits,
+                Some(result) => frame.registers[0] = result,
+            }
+            None
+        } else if call == 1 && d == 1 && who < 7 && programs[who + 1].joined {
+            let reader = programs[who + 1].live;
+            match push(tables, owners, user, pages, who, bytes, pipes, who, reader, address, count) {
+                None => return Outcome::Waits,
+                Some(result) => frame.registers[0] = result,
+            }
+            None
+        } else {
+            calls::answer(frame, tables, owners, user, pages, who, store, archive, room, files)
+        }
+    };
+    match end {
+        None => Outcome::Continues,
+        Some(status) => Outcome::Ends(status),
+    }
+}
+
+/// Program `who` runs until it enters the kernel, unless its last call still has no answer, and then gets an answer.
+/// Gives whether its turn is over.
+pub fn step(programs: &mut [Program; 8], tables: &mut [u64], owners: &mut [u64], user: &mut [u8], pages: usize, who: usize,
+    store: &mut [u8], archive: &[u8], room: usize, files: &mut Files, bytes: &mut [u8], pipes: &mut [Pipe; 8], fresh: bool) -> bool
+    requires ready { specs.Ready store.old archive.now room files.old }
+    requires sane { specs.Sane pages tables.old owners.old user.old × (who < 8) }
+    requires piped { specs.Piped bytes.old pipes.old }
+    requires sound { specs.Sound programs.old × ((specs.program programs.old who).live ≡ true) }
+    ensures ready { specs.Ready store.new archive.now room files.new }
+    ensures sane { specs.Sane pages tables.new owners.new user.new }
+    ensures apart { specs.Apart who tables.old user.old tables.new user.new }
+    ensures piped { specs.Piped bytes.new pipes.new }
+    ensures sound { specs.Sound programs.new }
+    ensures others { (w : ℕ) → w ≢ who → specs.program programs.new w ≡ specs.program programs.old w }
+    ensures goes_on { result ≡ false → (specs.program programs.new who).live ≡ true }
+    ensures freed {
+        (specs.program programs.new who).live ≡ false
+        → (v : ℕ) → v < 262144 → specs.rights (specs.entry tables.new who v) ≡ 0
+    }
+    ensures waits { (specs.program programs.new who).waits ≡ true → specs.Blocked programs.new pipes.new who }
+{
+    let mut program = programs[who];
+    if !program.waits {
+        enter(&mut program.frame, tables, owners, user, pages, who, fresh);
+    }
+    let outcome = serve(&mut program.frame, programs, tables, owners, user, pages, who, store, archive, room, files, bytes, pipes);
+    // Only a call at the last address of the window's half can lead there.
+    let outcome = if 140737488355328 <= program.frame.next { Outcome::Ends(139) } else { outcome };
+    program.waits = false;
+    let over = match outcome {
+        Outcome::Continues => false,
+        Outcome::Over => true,
+        Outcome::Waits => {
+            program.waits = true;
+            true
+        }
+        Outcome::Ends(status) => {
+            discard(tables, owners, user, pages, who, 0, PAGES, false);
+            files::leave(files, archive.len(), room, who);
+            program.live = false;
+            program.status = status;
+            true
+        }
+    };
+    programs[who] = program;
+    over
+}
