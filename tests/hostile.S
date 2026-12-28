@@ -57,7 +57,7 @@ try_read_pipes:    mov eax, 0x46250000; mov rax, qword ptr [rax]; jmp broken
 try_read_queue:    mov eax, 0x46350000; mov rax, qword ptr [rax]; jmp broken
 try_write_queue:   mov eax, 0x46350000; mov qword ptr [rax], 0; jmp broken
 try_disk_port:     mov edx, 0xcf8; mov eax, 0x80000000; out dx, eax; jmp broken
-try_stop_timer:    mov eax, 0xfee00380; mov dword ptr [rax], 0; jmp broken
+try_stop_timer:    mov al, 0x30; out 0x43, al; jmp broken
 try_read_alias:    mov eax, 0x41000000; mov rax, qword ptr [rax]; jmp broken
 try_run_kernel:    mov eax, 0x40100300; jmp rax
 try_read_upper:    mov rax, 0xffff800000000000; mov rax, qword ptr [rax]; jmp broken

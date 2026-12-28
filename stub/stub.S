@@ -44,8 +44,10 @@
 .set USER_CODE, 0x20 + 3
 .set TASK, 0x28
 
-.set APIC, 0xfee00000               # The processor's own interrupt controller, with its timer
-.set TURN, 10000000                 # How far the timer counts: 10 ms, as QEMU's counts nanoseconds
+# The timer (an 8254) and the interrupt controller (a pair of 8259s) are the PC's old ones, which are reached through ports.
+.set TURN, 11932                    # How far the timer counts for a turn: 10 ms of its 1193182 Hz
+.set MEASURE, 59659                 # and to measure the processor's clock: 50 ms, which are so many nanoseconds:
+.set MEASURED, 49999916
 
 # QEMU's `-kernel` looks for this note, and starts at `start` in 32-bit mode without paging.
 .section .note.pvh, "a", @note
@@ -145,16 +147,53 @@ start64:
     jnz 3b
     lidt [gates_pointer]
 
-    # Interrupt 32 is the timer's, once for each count. Nothing else may interrupt.
-    mov al, 0xff
+    # Interrupt 32 is the timer's, once for each count. Nothing else may interrupt. The controllers get their four words each:
+    # begin, the first number, how the two are joined, and that an interrupt is over once the processor has taken it.
+    mov al, 0x11
+    out 0x20, al
+    out 0xa0, al
+    mov al, 32
+    out 0x21, al
+    mov al, 40
+    out 0xa1, al
+    mov al, 4
+    out 0x21, al
+    mov al, 2
+    out 0xa1, al
+    mov al, 3
     out 0x21, al
     out 0xa1, al
-    mov ecx, APIC
-    mov dword ptr [rcx + 0xf0], 0x12f
-    mov dword ptr [rcx + 0x3e0], 0xb
-    mov dword ptr [rcx + 0x320], 32
-    mov dword ptr [rcx + 0x350], 0x10000
-    mov dword ptr [rcx + 0x360], 0x10000
+    mov al, 0xfe
+    out 0x21, al
+    mov al, 0xff
+    out 0xa1, al
+
+    # How long a tick of the processor's clock is, in 2^-32 ns: the timer's third counter runs once while the clock does.
+    in al, 0x61
+    and al, 0xfc
+    or al, 1
+    out 0x61, al
+    mov al, 0xb0
+    out 0x43, al
+    mov al, MEASURE & 0xff
+    out 0x42, al
+    mov al, MEASURE >> 8
+    out 0x42, al
+    rdtsc
+    mov dword ptr [clock_start], eax
+    mov dword ptr [clock_start + 4], edx
+5:  in al, 0x61
+    test al, 0x20
+    jz 5b
+    rdtsc
+    shl rdx, 32
+    or rax, rdx
+    sub rax, qword ptr [clock_start]
+    mov rcx, rax
+    mov rax, MEASURED << 32
+    xor edx, edx
+    div rcx
+    mov qword ptr [clock_tick], rax
 
     mov ecx, 0xc0000081             # STAR
     xor eax, eax
@@ -277,8 +316,12 @@ machine_input:
 # pause(): rests until the timer has counted a turn.
 .globl machine_pause
 machine_pause:
-    mov eax, APIC
-    mov dword ptr [rax + 0x380], TURN
+    mov al, 0x30                    # The timer's first counter, once
+    out 0x43, al
+    mov al, TURN & 0xff
+    out 0x40, al
+    mov al, TURN >> 8
+    out 0x40, al
     mov byte ptr [resting], 1
     sti                             # No interrupt comes before the next instruction
     hlt
@@ -320,16 +363,15 @@ machine_output:
     rep outsb
     ret
 
-# clock() -> nanoseconds: the counter of the timer at 0xfed00000, whose first register has its period, in 10^-15 s.
+# clock() -> nanoseconds: the processor's clock since the start.
 .globl machine_clock
 machine_clock:
-    mov ecx, 0xfed00000
-    or dword ptr [rcx + 0x10], 1    # It counts from the first call on
-    mov rax, qword ptr [rcx + 0xf0]
-    mov ecx, dword ptr [rcx + 4]
-    mul rcx
-    mov ecx, 1000000
-    div rcx
+    rdtsc
+    shl rdx, 32
+    or rax, rdx
+    sub rax, qword ptr [clock_start]
+    mul qword ptr [clock_tick]
+    shrd rax, rdx, 32
     ret
 
 # pci(eax: a register of the bus) -> eax: its value
@@ -479,8 +521,12 @@ machine_run:
     jne stop
     cmp byte ptr [rsp + 8], 0       # A new turn: the timer starts again
     je 1f
-    mov eax, APIC
-    mov dword ptr [rax + 0x380], TURN
+    mov al, 0x30
+    out 0x43, al
+    mov al, TURN & 0xff
+    out 0x40, al
+    mov al, TURN >> 8
+    out 0x40, al
 1:  imul eax, ecx, TREE
     add rsi, rax                    # The root of its tables
     shl ecx, 10
@@ -584,10 +630,6 @@ trap:
     pop rax
     mov rax, cr2
     mov qword ptr [rdi + at_address], rax
-    cmp dword ptr [rdi + at_cause], 32
-    jb leave
-    mov eax, APIC                   # The interrupt is over
-    mov dword ptr [rax + 0xb0], 0
 
 leave:
     mov qword ptr [rdi + at_rbx], rbx
@@ -630,15 +672,11 @@ leave:
 
 # The timer, while the kernel rests: it goes on, without interrupts.
 in_kernel:
-    cmp dword ptr [rsp], 32
-    jne fault
+    cmp dword ptr [rsp], 32         # Or 39, where a controller reports an interrupt that has gone again
+    jb fault
     cmp byte ptr [resting], 0
     je fault
     mov byte ptr [resting], 0
-    push rax
-    mov eax, APIC
-    mov dword ptr [rax + 0xb0], 0
-    pop rax
     add rsp, 16
     and dword ptr [rsp + 16], 0xfffffdff
     iretq
@@ -792,6 +830,8 @@ offered: .skip 8
 done: .skip 8
 saved_rdi: .skip 8
 saved_rcx: .skip 8
+clock_start: .skip 8
+clock_tick: .skip 8
 values: .skip 64 * 8
 keys: .skip 4
 start_info: .skip 4
