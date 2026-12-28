@@ -221,6 +221,18 @@ try_flags:
 try_no_stack:      xor esp, esp; mov eax, 100000; syscall; cmp rax, -38; jne broken; jmp good
 try_kernel_stack:  mov esp, 0x43fff000; mov eax, 100000; syscall; cmp rax, -38; jne broken; jmp good
 try_fault_stack:   mov esp, 0x43fff000; ud2
+# A debug trap that `mov ss` holds back until the system call has begun, when the stack is still the program's
+try_held_step:
+    mov ecx, ss
+    mov eax, 100000
+    pushfq
+    or dword ptr [rsp], 0x100
+    popfq
+    mov ss, ecx
+    syscall
+    cmp rax, -38
+    jne broken
+    jmp good
 try_step:          pushfq; or dword ptr [rsp], 0x100; popfq; nop; jmp broken
 # New memory is zeros, even where old memory was
 try_clean:
@@ -305,7 +317,7 @@ table:
 .irp name, pipe_kernel, stat_kernel, wait_kernel, poll_kernel, list_kernel, become_kernel, words_kernel, parts_kernel, action_kernel
     way \name
 .endr
-.irp name, become_none, thread, many, much, handler_kernel, handler_far, signal_stack, signal_wrap, back_kernel, back_far, back_ring, signal, middle
+.irp name, become_none, thread, many, much, handler_kernel, handler_far, signal_stack, signal_wrap, back_kernel, back_far, back_ring, signal, middle, held_step
     way \name
 .endr
     .quad 0, 0

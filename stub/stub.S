@@ -119,6 +119,7 @@ start64:
     mov byte ptr [segments + TASK + 4], al
     mov byte ptr [segments + TASK + 7], ah
     mov word ptr [task + 102], 104  # Its table of ports begins past its end, so the program may use none
+    mov dword ptr [task + 36], offset rescue_top # The stack for the four gates below
     mov eax, TASK
     ltr ax
 
@@ -137,6 +138,12 @@ start64:
     add edi, 16
     dec ecx
     jnz 3b
+    # A debug trap (1), a non-maskable interrupt (2), a double fault (8) and a machine check (18) can come in the kernel's first
+    # instructions after a system call, while the stack pointer is still the program's. So they have a stack of their own.
+    mov byte ptr [gates + 1 * 16 + 4], 1
+    mov byte ptr [gates + 2 * 16 + 4], 1
+    mov byte ptr [gates + 8 * 16 + 4], 1
+    mov byte ptr [gates + 18 * 16 + 4], 1
     lidt [gates_pointer]
 
     # Interrupt 32 is the timer's, once for each count. Nothing else may interrupt. The controllers get their four words each:
@@ -504,6 +511,13 @@ stop:
 # The timer, while the kernel rests: it goes on, without interrupts.
 .globl in_kernel
 in_kernel:
+    cmp dword ptr [rsp], 1          # A debug trap that the program held back with `mov ss` until its system call: it means nothing
+    jne 1f
+    cmp qword ptr [rsp + 16], offset system_call
+    jne fault
+    add rsp, 16
+    iretq
+1:
     cmp dword ptr [rsp], 32         # Or 39, where a controller reports an interrupt that has gone again
     jb fault
     cmp byte ptr [resting], 0
@@ -649,6 +663,9 @@ gates_pointer:
 kernel_pointers: .skip 4096
 arena: .skip 16 * 4096
 gates: .skip 48 * 16
+.balign 16
+rescue: .skip 4096
+rescue_top:
 offered: .skip 8
 done: .skip 8
 saved_rdi: .skip 8

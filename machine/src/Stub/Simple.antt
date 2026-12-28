@@ -1,0 +1,1103 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What each ordinary instruction of `gate.S` does to a `Core`: moves, the stack, jumps, comparisons and arithmetic.
+
+from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from RattleLemmas.Processor use Core, load, set_flags, set_gpr, store
+from RattleLemmas.Proofs.Tests use by_order
+use RattleLemmas.Widths as W
+from RattleLemmas.Widths use Width
+from RattleX86Arithmetic.Proofs.Addition use AfterSubtracting-subFlags
+from RattleX86Arithmetic.Proofs.Shifts use toNat-ShiftOp-shl
+from RattleX86Arithmetic.Proofs.Wide use ule-eq-leb
+from RattleX86Words.Proofs.Signed use sext_self, zext-sext
+from RattleX86Words.Proofs.Words use
+    beq-zero, field_value, slice_lowest, toNat-add, toNat-and, toNat-mul, toNat-ofNat_of_lt,
+    toNat-or, toNat-sub, toNat-xor, toNat-zero, zext-mul, zext_self
+from Ring0.Execution.Environment use CanFault, Environment, ForAnyFlags, Post, Wp
+from Ring0.Execution.Proofs.Representation use
+    Represents-with_flags, Represents_gpr_fits, Represents_is_kernel
+from Ring0.Execution.Proofs.Rules use
+    Wp-ask, Wp-bind, Wp-fence, Wp-pure, Wp-quirk, Wp-regs, Wp-setFlags, Wp-undefine, Wp-when,
+    Wp-when_false, Wp_weaken
+from Ring0.Execution.Proofs.User use IsKernelState-in64BitMode
+from Ring0.Execution.Representation use Represents
+from Ring0.Execution.User use IsFlat, IsKernelState, fixed_part, with_flags
+from Ring0.Instructions.Operands use IsAddress, IsRegister, after_write, offset_of
+from Ring0.Instructions.Proofs.Addresses use
+    Represents-IsAddress, Represents-load_fits, Wp-readMem, Wp-writeMem
+from Ring0.Instructions.Proofs.Jumps use
+    Wp-Branch-ret, Wp-jumpTo, Wp-popValue, Wp-pushValue, Wp-relativeTarget
+from Ring0.Instructions.Proofs.Registers use Wp-readGpr, Wp-writeGpr
+from Ring0.Stub.Step use Gives, can_fault, changes, env_of, gives, rebase
+from Ring0.Stub.World use Known, Layout, Place, Tests, stub, view
+from X86.Arith.Scalar use
+    AluOp-apply, Cond-holds, ShiftOp-apply, Sign-extend, Sign-product, addFlags, countBits,
+    resultFlags, subFlags
+from X86.Base.Address use Contents
+from X86.Base.Bits use Bits, field, ofNat, sext, slice, toNat, ule
+use X86.Base.Size as Z
+from X86.Config.Config use CpuModel
+from X86.Config.Profile use Profile
+from X86.Init use List, [], eqBits, false, none, some, true, !◌, ◌#◌, ◌&&&◌, ◌==◌, ◌||◌, ◌∷◌, ◌≡◌
+use X86.Insn.ExecUnit
+from X86.Insn.ExecUnit use ExecUnit, Instr-unit
+use X86.Insn.General.Arithmetic
+use X86.Insn.General.Branch
+from X86.Insn.General.FlagChange use FlagChange, FlagEffect-write, write as FlagChange-write
+use X86.Insn.General.Move
+use X86.Insn.General.PortInstr
+use X86.Insn.General.Shift
+use X86.Insn.General.StackInstr
+use X86.Insn.Instr
+from X86.Insn.Instr use dispatch
+from X86.Insn.ReadWrite use
+    AddrOrigin-value, Ndd-dest, Ndd-flagsFirst, Ndd-modify, Ndd-readSource, Ndd-unlocked,
+    RegImm-read, RegMem-read, RegMem-rmwDest, RegMem-write, RegMemImm-read, RmwDest-flagsFirst,
+    RmwDest-modify, ShiftCount-read, TwoOperands-left, TwoOperands-readRight, readReg, writeReg
+use X86.Insn.System.FlagInstr
+from X86.Machine.Request use PlatformReq, Port, Req
+from X86.Proofs.Encode.Address use ofNumber_number
+use X86.Sem.Sem
+from X86.State.Control use Flag, Flags, Flags-set
+from X86.State.Mode use
+    Regs-cetControl, Regs-in8086Mode, Regs-inRealMode, Regs-inUserMode, Regs-inV86Mode,
+    Regs-ioPrivileged, Regs-mode, Regs-mutesBreakpoints, Regs-runsPlainly, Regs-shadowActive,
+    Regs-shadowEnabled, Regs-tracking, Regs-trapPending
+from X86.State.Regs use Gpr, Gpr-number, Regs, Seg
+from X86.Std.BitVec use sub, toNat_lt, toNat_ofNat
+use X86.Syntax.General as G
+use X86.Syntax.Instr as I
+from X86.Syntax.Instr use Instr
+use X86.Syntax.Operand as O
+from native.Bits use bit_xor_self
+from native.Bool use eqb, ltb
+from native.Nat use add-mod_right, mod-eq_of_lt, mod-mod, mod-one, mul-mod
+from std.Bool use Bool, not
+from std.Path use ap, ap₂, refl, sym, ◌∙◌
+
+-- ## Registers and addresses by name
+
+by_number : (register : Gpr) → Gpr-number register < 16 → IsRegister (Gpr-number register) register
+by_number register exists = record { exists = exists; same = sym (ofNumber_number register) }
+
+mod _ where
+  unfolding Gpr-number
+
+  pub is_rax : IsRegister 0 Gpr.rax
+  is_rax = by_number Gpr.rax omega
+
+  pub is_rcx : IsRegister 1 Gpr.rcx
+  is_rcx = by_number Gpr.rcx omega
+
+  pub is_rdx : IsRegister 2 Gpr.rdx
+  is_rdx = by_number Gpr.rdx omega
+
+  pub is_rbx : IsRegister 3 Gpr.rbx
+  is_rbx = by_number Gpr.rbx omega
+
+  pub is_rsp : IsRegister 4 Gpr.rsp
+  is_rsp = by_number Gpr.rsp omega
+
+  pub is_rbp : IsRegister 5 Gpr.rbp
+  is_rbp = by_number Gpr.rbp omega
+
+  pub is_rsi : IsRegister 6 Gpr.rsi
+  is_rsi = by_number Gpr.rsi omega
+
+  pub is_rdi : IsRegister 7 Gpr.rdi
+  is_rdi = by_number Gpr.rdi omega
+
+  pub is_r8 : IsRegister 8 Gpr.r8
+  is_r8 = by_number Gpr.r8 omega
+
+  pub is_r9 : IsRegister 9 Gpr.r9
+  is_r9 = by_number Gpr.r9 omega
+
+  pub is_r10 : IsRegister 10 Gpr.r10
+  is_r10 = by_number Gpr.r10 omega
+
+  pub is_r11 : IsRegister 11 Gpr.r11
+  is_r11 = by_number Gpr.r11 omega
+
+  pub is_r12 : IsRegister 12 Gpr.r12
+  is_r12 = by_number Gpr.r12 omega
+
+  pub is_r13 : IsRegister 13 Gpr.r13
+  is_r13 = by_number Gpr.r13 omega
+
+  pub is_r14 : IsRegister 14 Gpr.r14
+  is_r14 = by_number Gpr.r14 omega
+
+  pub is_r15 : IsRegister 15 Gpr.r15
+  is_r15 = by_number Gpr.r15 omega
+
+-- `[register + distance]`
+abbrev pub off_from : Seg → Gpr → ℕ → O.Address
+off_from seg register distance = record {
+  seg = seg;
+  origin = O.regs (some register) none;
+  disp = ofNat 64 distance;
+  addressSize = Z.Size16Up.b64;
+}
+
+-- `[address]`
+abbrev pub fixed_at : Seg → ℕ → O.Address
+fixed_at seg address = record {
+  seg = seg;
+  origin = O.regs none none;
+  disp = ofNat 64 address;
+  addressSize = Z.Size16Up.b64;
+}
+
+mod _ {seg : Seg} (flat : IsFlat seg) where
+  unfolding offset_of AddrOrigin-value
+
+  pub is_off : {n : ℕ} {register : Gpr} (distance : ℕ)
+      → IsRegister n register
+      → IsAddress stub (Place.off n distance) (off_from seg register distance)
+  is_off {n} distance is_register = record {
+    is_flat = flat;
+    offset = λ regs gpr same.
+        rw (zext_self, zext_self, toNat-add, toNat-add, is_register.same, same n is_register.exists,
+            toNat-zero, toNat_ofNat)
+          omega;
+  }
+
+  pub is_fixed :
+      (address : ℕ) → address < 2 ^ 64 → IsAddress stub (Place.fixed address) (fixed_at seg address)
+  is_fixed address small = record {
+    is_flat = flat;
+    offset = λ regs gpr same.
+        rw (zext_self, zext_self, toNat-add, toNat-add, toNat-zero, toNat_ofNat) omega;
+  }
+
+-- ## Common steps
+
+-- Nothing is known of the flags.
+abbrev pub lost : Tests
+lost = record { zf = none; cf = none }
+
+anything : {flags : Flags} → Known flags lost
+anything = record { zf = tt; cf = tt }
+
+-- Reading the operand gives `value`, cut to the size.
+abbrev Reads : Environment → Regs → Contents → {size : Z.Size} → O.RegMemImm size → ℕ → Type 1
+Reads env regs memory {size} operand value =
+    (Then : Post (Bits (Z.bits size)))
+    → Then (ofNat (Z.bits size) value) regs memory
+    → Wp env (RegMemImm-read operand) regs memory Then
+
+mod _ {env : Environment} {regs : Regs} {memory : Contents} where
+  -- These instructions need no more than the general registers.
+  general : {Then : Post Unit} (instruction : Instr)
+      → Instr-unit instruction ≡ ExecUnit.general
+      → Wp env (Instr.exec instruction) regs memory Then
+      → Wp env (dispatch instruction) regs memory Then
+  unfolding dispatch ExecUnit.enter
+  general _ is_general rest = Wp-bind (rw is_general (Wp-pure tt rest))
+
+  -- ### Reading an operand
+
+  reads_imm : (size : Z.Size) (value : ℕ)
+      → Reads env regs memory {size = size} (O.imm (ofNat (Z.bits size) value)) value
+  unfolding RegMemImm-read
+  reads_imm size value _ = Wp-pure _
+
+mod _ {env : Environment} {core : Core stub} {pc : ℕ} {regs : Regs} {memory : Contents} where
+  mod _ (represents : Represents view env core pc regs memory) where
+    reads_reg : (size : Z.Size) {n : ℕ} {register : Gpr}
+        → IsRegister n register
+        → Reads env regs memory {size = size} (O.reg (O.Reg.low register)) (core.gpr n)
+    unfolding RegMemImm-read readReg
+    reads_reg size is_register _ = Wp-readGpr size represents is_register refl
+
+    reads_mem : (size : Z.Size) {place : Place} {address : O.Address} {count value : ℕ}
+        → CanFault env memory
+        → IsAddress stub place address
+        → Z.bytes size ≡ count
+        → load core count (stub.address core.gpr place) ≡ some value
+        → Reads env regs memory {size = size} (O.mem address) value
+    unfolding RegMemImm-read
+    reads_mem size can is_address has_count loads _ =
+        Wp-readMem size represents can (Represents-IsAddress represents is_address) has_count loads
+
+    -- ### Writing a whole register
+
+    writes : (size : Z.Size) {n new : ℕ} {register : Gpr} {Then : Post Unit}
+        → ((old value : ℕ) → after_write size old value ≡ value)
+        → IsRegister n register
+        → (value : Bits (Z.bits size)) → toNat value ≡ new
+        → ((after : Regs)
+            → Represents view env (set_gpr core n new) pc after memory
+            → Then tt after memory)
+        → Wp env (writeReg {sz = size} (O.Reg.low register) value) regs memory Then
+    unfolding writeReg
+    writes size whole is_register value is_new rest =
+        Wp-writeGpr size represents is_register value (whole _ _ ∙ is_new) λ _ done. rest _ done
+
+  -- `mov` of any operand to a register.
+  Wp-mov : (size : Z.Size) {n value new : ℕ} {register : Gpr} {source : O.RegMemImm size}
+      → Represents view env core pc regs memory
+      → ((old it : ℕ) → after_write size old it ≡ it)
+      → IsRegister n register
+      → Reads env regs memory source value
+      → toNat (ofNat (Z.bits size) value) ≡ new
+      → Wp env
+          (dispatch (I.move (G.mov size (O.TwoOperands.reg (O.Reg.low register) source))))
+          regs memory
+          λ _. Represents view env (set_gpr core n new) pc
+  unfolding Instr-unit Instr.exec Move.run TwoOperands-left TwoOperands-readRight RegMem-write
+  Wp-mov size represents whole is_register reads is_new =
+      general _ refl
+        (Wp-bind (reads _ (writes represents size whole is_register _ is_new λ _ done. done)))
+
+  Wp-push : {value top : ℕ} {after : Core stub} {source : O.RegMemImm Z.Size.b64}
+      → Represents view env core pc regs memory
+      → CanFault env memory
+      → Reads env regs memory source value
+      → (core.gpr 4 + (2 ^ 64 - 8)) % 2 ^ 64 ≡ top
+      → store (set_gpr core 4 top) 8 top (toNat (ofNat 64 value)) ≡ some after
+      → Wp env
+          (dispatch (I.stack (G.push Z.Size16Up.b64 source)))
+          regs memory
+          λ _. Represents view env after pc
+  unfolding Instr-unit Instr.exec StackInstr.run
+  Wp-push represents can reads is_top stores =
+      general _ refl
+        (Wp-bind (reads _ (Wp-pushValue represents can _ is_top stores λ _ _ done. done)))
+
+-- ## Moves and the stack
+
+mod _ (layout : Layout) (profile : Profile) (cpu : CpuModel) {rest : Regs} {core : Core stub}
+    {next : ℕ} where
+  abbrev Does : Instr → (after : Core stub) (at : ℕ) → Type 0
+  Does instruction after at = Gives layout profile cpu instruction rest core next rest after at
+
+  -- mov r64, [m]
+  pub mov_load64 : {n value : ℕ} {register : Gpr} {place : Place} {address : O.Address}
+      → IsRegister n register
+      → IsAddress stub place address
+      → load core 8 (stub.address core.gpr place) ≡ some value
+      → Does
+          (I.move
+            (G.mov Z.Size.b64 (O.TwoOperands.reg (O.Reg.low register) (O.RegMemImm.mem address))))
+          (set_gpr core n value)
+          next
+  unfolding Z.bytes
+  mov_load64 is_register is_address loads =
+      gives layout profile cpu _ λ start starts regs memory represents.
+        Wp-mov Z.Size.b64 represents (λ _ _. refl) is_register
+          (reads_mem represents Z.Size.b64 (can_fault layout profile cpu starts memory) is_address
+            refl loads)
+          (toNat-ofNat_of_lt 64 _ (Represents-load_fits represents 8 _ loads))
+
+  -- mov r32, [m]: the upper half becomes zero.
+  pub mov_load32 : {n value : ℕ} {register : Gpr} {place : Place} {address : O.Address}
+      → IsRegister n register
+      → IsAddress stub place address
+      → load core 4 (stub.address core.gpr place) ≡ some value
+      → Does
+          (I.move
+            (G.mov Z.Size.b32 (O.TwoOperands.reg (O.Reg.low register) (O.RegMemImm.mem address))))
+          (set_gpr core n value)
+          next
+  unfolding Z.bytes
+  mov_load32 is_register is_address loads =
+      gives layout profile cpu _ λ start starts regs memory represents.
+        Wp-mov Z.Size.b32 represents (λ _ _. refl) is_register
+          (reads_mem represents Z.Size.b32 (can_fault layout profile cpu starts memory) is_address
+            refl loads)
+          (toNat-ofNat_of_lt 32 _ (Represents-load_fits represents 4 _ loads))
+
+  -- mov r64, r64
+  pub mov_reg64 : {n m : ℕ} {register source : Gpr}
+      → IsRegister n register
+      → IsRegister m source
+      → Does
+          (I.move (
+            G.mov Z.Size.b64
+              (O.TwoOperands.reg (O.Reg.low register) (O.RegMemImm.reg (O.Reg.low source)))))
+          (set_gpr core n (core.gpr m))
+          next
+  mov_reg64 is_register is_source =
+      gives layout profile cpu _ λ start starts regs memory represents.
+        Wp-mov Z.Size.b64 represents (λ _ _. refl) is_register
+          (reads_reg represents Z.Size.b64 is_source)
+          (toNat-ofNat_of_lt 64 _ (Represents_gpr_fits represents _ is_source.exists))
+
+  -- mov r32, imm: the upper half becomes zero.
+  pub mov_imm32 : {n : ℕ} {register : Gpr} (value : ℕ)
+      → IsRegister n register
+      → Does
+          (I.move (
+            G.mov Z.Size.b32
+              (O.TwoOperands.reg (O.Reg.low register) (O.RegMemImm.imm (ofNat 32 value)))))
+          (set_gpr core n (value % 2 ^ 32))
+          next
+  mov_imm32 value is_register = gives layout profile cpu _ λ start starts regs memory represents.
+      Wp-mov Z.Size.b32 represents (λ _ _. refl) is_register (reads_imm Z.Size.b32 value)
+        (toNat_ofNat 32 value)
+
+  -- mov [m], r64
+  pub mov_store64 : {m : ℕ} {source : Gpr} {place : Place} {address : O.Address} {after : Core stub}
+      → IsAddress stub place address
+      → IsRegister m source
+      → store core 8 (stub.address core.gpr place) (core.gpr m) ≡ some after
+      → Does
+          (I.move (G.mov Z.Size.b64 (O.TwoOperands.mem address (O.RegImm.reg (O.Reg.low source)))))
+          after next
+  unfolding Instr-unit Instr.exec Move.run TwoOperands-left TwoOperands-readRight RegImm-read
+      readReg Z.bytes
+  mov_store64 is_address is_source stores =
+      gives layout profile cpu _ λ start starts regs memory represents. general _ refl (
+        Wp-bind (
+          Wp-readGpr Z.Size.b64 represents is_source refl (
+            Wp-writeMem Z.Size.b64 represents (can_fault layout profile cpu starts memory)
+              (Represents-IsAddress represents is_address) refl _
+              (rw (toNat-ofNat_of_lt 64 _ (Represents_gpr_fits represents _ is_source.exists))
+                stores)
+              λ _ done. done)))
+
+  -- mov qword [m], imm
+  pub mov_store_imm64 : {place : Place} {address : O.Address} {after : Core stub} (value : ℕ)
+      → IsAddress stub place address
+      → store core 8 (stub.address core.gpr place) (value % 2 ^ 64) ≡ some after
+      → Does
+          (I.move (G.mov Z.Size.b64 (O.TwoOperands.mem address (O.RegImm.imm (ofNat 64 value)))))
+          after next
+  unfolding Instr-unit Instr.exec Move.run TwoOperands-left TwoOperands-readRight RegImm-read
+      Z.bytes
+  mov_store_imm64 value is_address stores =
+      gives layout profile cpu _ λ start starts regs memory represents. general _ refl (
+        Wp-bind (
+          Wp-pure _ (
+            Wp-writeMem Z.Size.b64 represents (can_fault layout profile cpu starts memory)
+              (Represents-IsAddress represents is_address) refl _ (rw (toNat_ofNat 64 value) stores)
+              λ _ done. done)))
+
+  -- mov byte [m], imm
+  pub mov_store_imm8 : {place : Place} {address : O.Address} {after : Core stub} (value : ℕ)
+      → IsAddress stub place address
+      → store core 1 (stub.address core.gpr place) (value % 2 ^ 8) ≡ some after
+      → Does
+          (I.move (G.mov Z.Size.b8 (O.TwoOperands.mem address (O.RegImm.imm (ofNat 8 value)))))
+          after next
+  unfolding Instr-unit Instr.exec Move.run TwoOperands-left TwoOperands-readRight RegImm-read
+      Z.bytes
+  mov_store_imm8 value is_address stores =
+      gives layout profile cpu _ λ start starts regs memory represents. general _ refl (
+        Wp-bind (
+          Wp-pure _ (
+            Wp-writeMem Z.Size.b8 represents (can_fault layout profile cpu starts memory)
+              (Represents-IsAddress represents is_address) refl _ (rw (toNat_ofNat 8 value) stores)
+              λ _ done. done)))
+
+  -- push r64. The value is the one from before the push, also for rsp.
+  pub push_reg : {n top : ℕ} {register : Gpr} {after : Core stub}
+      → IsRegister n register
+      → (core.gpr 4 + (2 ^ 64 - 8)) % 2 ^ 64 ≡ top
+      → store (set_gpr core 4 top) 8 top (core.gpr n) ≡ some after
+      → Does (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.reg (O.Reg.low register)))) after next
+  push_reg is_register is_top stores =
+      gives layout profile cpu _ λ start starts regs memory represents.
+        Wp-push represents (can_fault layout profile cpu starts memory)
+          (reads_reg represents Z.Size.b64 is_register) is_top
+          (rw (toNat-ofNat_of_lt 64 _ (Represents_gpr_fits represents _ is_register.exists)) stores)
+
+  -- push imm
+  pub push_imm : {top : ℕ} {after : Core stub} (value : ℕ)
+      → (core.gpr 4 + (2 ^ 64 - 8)) % 2 ^ 64 ≡ top
+      → store (set_gpr core 4 top) 8 top (value % 2 ^ 64) ≡ some after
+      → Does (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (ofNat 64 value)))) after next
+  push_imm value is_top stores = gives layout profile cpu _ λ start starts regs memory represents.
+      Wp-push represents (can_fault layout profile cpu starts memory) (reads_imm Z.Size.b64 value)
+        is_top (rw (toNat_ofNat 64 value) stores)
+
+  -- push qword [m]. The address is the one from before the push.
+  pub push_mem : {value top : ℕ} {place : Place} {address : O.Address} {after : Core stub}
+      → IsAddress stub place address
+      → load core 8 (stub.address core.gpr place) ≡ some value
+      → (core.gpr 4 + (2 ^ 64 - 8)) % 2 ^ 64 ≡ top
+      → store (set_gpr core 4 top) 8 top value ≡ some after
+      → Does (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.mem address))) after next
+  unfolding Z.bytes
+  push_mem is_address loads is_top stores =
+      gives layout profile cpu _ λ start starts regs memory represents.
+        Wp-push represents (can_fault layout profile cpu starts memory)
+          (reads_mem represents Z.Size.b64 (can_fault layout profile cpu starts memory) is_address
+            refl loads)
+          is_top (rw (toNat-ofNat_of_lt 64 _ (Represents-load_fits represents 8 _ loads)) stores)
+
+  -- pop r64. The pointer moves first, so `pop rsp` leaves what was loaded.
+  pub pop_reg : {n value : ℕ} {register : Gpr}
+      → IsRegister n register
+      → load core 8 (core.gpr 4) ≡ some value
+      → Does
+          (I.stack (G.pop Z.Size16Up.b64 (O.RegMem.reg (O.Reg.low register))))
+          (set_gpr (set_gpr core 4 ((core.gpr 4 + 8) % 2 ^ 64)) n value)
+          next
+  unfolding Instr-unit Instr.exec StackInstr.run StackInstr.popInto
+  pop_reg is_register loads = gives layout profile cpu _ λ start starts regs memory represents.
+      general _ refl (
+        Wp-bind (
+          Wp-popValue represents (can_fault layout profile cpu starts memory) loads
+            λ _ word moved is_word.
+              writes moved Z.Size.b64 (λ _ _. refl) is_register word is_word λ _ done. done))
+
+-- ## Jumps
+
+mod _ (layout : Layout) (profile : Profile) (cpu : CpuModel) {rest : Regs} {core : Core stub}
+    {next : ℕ} where
+  -- ret
+  pub ret : {at : ℕ}
+      → load core 8 (core.gpr 4) ≡ some at
+      → at < 2 ^ 47
+      → Gives layout profile cpu
+          (I.branch (G.ret Z.Size16Up.b64 (ofNat 16 0)))
+          rest core next rest
+          (set_gpr core 4 ((core.gpr 4 + 8) % 2 ^ 64))
+          at
+  unfolding Instr-unit Instr.exec
+  ret loads is_low = gives layout profile cpu _ λ start starts regs memory represents.
+      general _ refl (
+        Wp-Branch-ret represents (can_fault layout profile cpu starts memory) loads is_low
+          λ _ done. done)
+
+  -- jmp. The distance is a number modulo 2^64.
+  pub jmp : {at : ℕ} (distance : ℕ)
+      → (next + distance) % 2 ^ 64 ≡ at
+      → at < 2 ^ 47
+      → Gives layout profile cpu
+          (I.branch (G.jmp Z.Size16Up.b64 (ofNat 64 distance)))
+          rest core next rest core at
+  unfolding Instr-unit Instr.exec Branch.run
+  jmp distance arrives is_low = gives layout profile cpu _ λ start starts regs memory represents.
+      general _ refl (
+        Wp-bind (
+          Wp-relativeTarget represents distance
+            λ word is_word. Wp-jumpTo represents word (is_word ∙ arrives) is_low λ _ done. done))
+
+  jcc_taken : {condition : O.Cond} {at : ℕ} (distance : ℕ)
+      → ((flags : Flags) → Known flags core.flags → Cond-holds flags condition ≡ true)
+      → (next + distance) % 2 ^ 64 ≡ at
+      → at < 2 ^ 47
+      → Gives layout profile cpu
+          (I.branch (G.jcc condition Z.Size16Up.b64 (ofNat 64 distance)))
+          rest core next rest core at
+  unfolding Instr-unit Instr.exec Branch.run Branch.taken Branch.jumpIf
+  jcc_taken distance holds arrives is_low =
+      gives layout profile cpu _ λ start starts regs memory represents. general _ refl (
+        Wp-bind (Wp-bind (Wp-regs (
+          Wp-pure _ (
+            rw (holds regs.flags represents.flags) (
+              Wp-bind (Wp-regs (
+                Wp-when true
+                  (λ _. Wp-bind (
+                    Wp-when_false _
+                      (rw (IsKernelState-in64BitMode (Represents_is_kernel represents)) refl)
+                      (Wp-bind (
+                        Wp-relativeTarget represents distance λ word is_word.
+                          Wp-jumpTo represents word (is_word ∙ arrives) is_low λ _ done. done))))
+                  λ never. absurd cc))))))))
+
+  jcc_not_taken : {condition : O.Cond} (distance : ℕ)
+      → ((flags : Flags) → Known flags core.flags → Cond-holds flags condition ≡ false)
+      → Gives layout profile cpu
+          (I.branch (G.jcc condition Z.Size16Up.b64 (ofNat 64 distance)))
+          rest core next rest core next
+  unfolding Instr-unit Instr.exec Branch.run Branch.taken Branch.jumpIf
+  jcc_not_taken distance fails = gives layout profile cpu _ λ start starts regs memory represents.
+      general _ refl (
+        Wp-bind (Wp-bind (Wp-regs (
+          Wp-pure _ (
+            rw (fails regs.flags represents.flags)
+              (Wp-bind (Wp-regs (Wp-when_false _ refl represents))))))))
+
+  mod _ {at : ℕ} (distance : ℕ) where
+    unfolding Cond-holds
+
+    pub je_taken :
+        core.flags.zf ≡ some true
+        → (next + distance) % 2 ^ 64 ≡ at
+        → at < 2 ^ 47
+        → Gives layout profile cpu
+            (I.branch (G.jcc O.equal Z.Size16Up.b64 (ofNat 64 distance)))
+            rest core next rest core at
+    je_taken known = jcc_taken distance λ flags are. rw known at are.zf
+
+    pub jne_taken :
+        core.flags.zf ≡ some false
+        → (next + distance) % 2 ^ 64 ≡ at
+        → at < 2 ^ 47
+        → Gives layout profile cpu
+            (I.branch (G.jcc O.notEqual Z.Size16Up.b64 (ofNat 64 distance)))
+            rest core next rest core at
+    jne_taken known = jcc_taken distance λ flags are. ap not (rw known at are.zf)
+
+    pub jae_taken :
+        core.flags.cf ≡ some false
+        → (next + distance) % 2 ^ 64 ≡ at
+        → at < 2 ^ 47
+        → Gives layout profile cpu
+            (I.branch (G.jcc O.aboveOrEqual Z.Size16Up.b64 (ofNat 64 distance)))
+            rest core next rest core at
+    jae_taken known = jcc_taken distance λ flags are. ap not (rw known at are.cf)
+
+  mod _ (distance : ℕ) where
+    unfolding Cond-holds
+
+    pub je_not_taken :
+        core.flags.zf ≡ some false
+        → Gives layout profile cpu
+            (I.branch (G.jcc O.equal Z.Size16Up.b64 (ofNat 64 distance)))
+            rest core next rest core next
+    je_not_taken known = jcc_not_taken distance λ flags are. rw known at are.zf
+
+    pub jne_not_taken :
+        core.flags.zf ≡ some true
+        → Gives layout profile cpu
+            (I.branch (G.jcc O.notEqual Z.Size16Up.b64 (ofNat 64 distance)))
+            rest core next rest core next
+    jne_not_taken known = jcc_not_taken distance λ flags are. ap not (rw known at are.zf)
+
+    pub jae_not_taken :
+        core.flags.cf ≡ some true
+        → Gives layout profile cpu
+            (I.branch (G.jcc O.aboveOrEqual Z.Size16Up.b64 (ofNat 64 distance)))
+            rest core next rest core next
+    jae_not_taken known = jcc_not_taken distance λ flags are. ap not (rw known at are.cf)
+
+-- ## Flags
+
+-- The change leaves the direction flag alone.
+abbrev KeepsDirection : FlagChange → Type 0
+KeepsDirection (FlagChange.exact set) = (flags : Flags) → (set flags).df ≡ flags.df
+KeepsDirection (FlagChange.leaving set _ _ _) = (flags : Flags) → (set flags).df ≡ flags.df
+
+df_set : (flags : Flags) (value : Bool) (flag : Flag) → (Flags-set flags value flag).df ≡ flags.df
+unfolding Flags-set
+df_set _ _ Flag.cf = refl
+df_set _ _ _ = refl
+
+mod _ {env : Environment} {pc : ℕ} {memory : Contents} where
+  after_undefined : (flags : List Flag) {core : Core stub} {regs : Regs}
+      → Represents view env (set_flags core lost) pc regs memory
+      → ForAnyFlags flags regs λ after. Represents view env (set_flags core lost) pc after memory
+  after_undefined [] represents = represents
+  after_undefined (flag ∷ others) {core} {regs} represents = λ value.
+      after_undefined others {core = core}
+        (Represents-with_flags represents (df_set regs.flags value flag) anything)
+
+  Wp-flags : (change : FlagChange) {core : Core stub} {regs : Regs}
+      → KeepsDirection change
+      → Represents view env core pc regs memory
+      → Wp env
+          (FlagChange-write change)
+          regs memory
+          λ _. Represents view env (set_flags core lost) pc
+  unfolding FlagChange-write
+  Wp-flags (FlagChange.exact set) {regs} keeps represents =
+      Wp-setFlags set (Represents-with_flags represents (keeps regs.flags) anything)
+  Wp-flags (FlagChange.leaving set undefined result operands) {core} {regs} keeps represents =
+      Wp-bind (
+        Wp-setFlags set (
+          Wp-undefine result operands undefined (
+            after_undefined undefined {core = core}
+              (Represents-with_flags represents (keeps regs.flags) anything))))
+
+  -- An update of a register, and then of the flags.
+  Wp-update : (size : Z.Size) {n new : ℕ} {register : Gpr} {core : Core stub} {regs : Regs}
+      → Represents view env core pc regs memory
+      → ((old value : ℕ) → after_write size old value ≡ value)
+      → IsRegister n register
+      → (change : Bits (Z.bits size) → Bits (Z.bits size))
+      → toNat (change (ofNat (Z.bits size) (core.gpr n))) ≡ new
+      → {Then : Post (Bits (Z.bits size))}
+      → ((after : Regs)
+          → Represents view env (set_gpr core n new) pc after memory
+          → Then (ofNat (Z.bits size) (core.gpr n)) after memory)
+      → Wp env
+          (Ndd-modify (O.Ndd.inPlace (O.RmwDest.reg (O.Reg.low register))) change)
+          regs memory Then
+  unfolding Ndd-modify RmwDest-modify readReg
+  Wp-update size represents whole is_register change is_new rest = Wp-bind (
+      Wp-readGpr size represents is_register refl (
+        Wp-bind (
+          writes represents size whole is_register _ is_new
+            λ after done. Wp-pure _ (rest after done))))
+
+keeps_direction :
+    (op : G.AluOp) {n : ℕ} (a b x : Bits n) → KeepsDirection (Arithmetic.AluOp-flags a b x op)
+unfolding Arithmetic.AluOp-flags Arithmetic.logicFlags addFlags subFlags resultFlags
+keeps_direction G.add _ _ _ = λ _. refl
+keeps_direction G.sub _ _ _ = λ _. refl
+keeps_direction _ _ _ _ = λ _. refl
+
+mod _ {env : Environment} {pc : ℕ} {regs : Regs} {memory : Contents} {core : Core stub} where
+  Wp-alu :
+      (size : Z.Size) (op : G.AluOp) {n value new : ℕ} {register : Gpr} {source : O.RegMemImm size}
+      → Represents view env core pc regs memory
+      → ((old it : ℕ) → after_write size old it ≡ it)
+      → IsRegister n register
+      → Reads env regs memory source value
+      → toNat (AluOp-apply (ofNat (Z.bits size) (core.gpr n)) (ofNat (Z.bits size) value) op) ≡ new
+      → Wp env
+          (dispatch (I.arithmetic
+              (G.alu op size (O.inPlace (O.RmwOperands.reg (O.Reg.low register) source)) G.set)))
+          regs memory
+          λ _. Represents view env (set_flags (set_gpr core n new) lost) pc
+  unfolding Instr-unit Instr.exec Arithmetic.run Ndd-readSource Ndd-dest Ndd-flagsFirst
+      RmwDest-flagsFirst FlagEffect-write
+  Wp-alu size op represents whole is_register reads is_new = general _ refl (
+      Wp-bind (
+        reads _ (
+          Wp-bind (
+            Wp-pure tt (
+              Wp-bind (
+                Wp-update size represents whole is_register _ is_new
+                  λ _ done. Wp-flags _ (keeps_direction op _ _ _) done))))))
+
+  -- A shift of a register to the left by a constant.
+  Wp-shl : (size : Z.Size) (count : ℕ) {n new : ℕ} {register : Gpr}
+      → Represents view env core pc regs memory
+      → ((old it : ℕ) → after_write size old it ≡ it)
+      → IsRegister n register
+      → (let places = field (ofNat 8 count) 0 (countBits size) in
+          toNat (ShiftOp-apply (ofNat (Z.bits size) (core.gpr n)) places G.ShiftOp.shl) ≡ new)
+      → Wp env
+          (dispatch (I.shift (
+              G.shift G.ShiftOp.shl size
+                (O.inPlace (O.RegMem.reg (O.Reg.low register)))
+                (O.ShiftCount.imm (ofNat 8 count))
+                G.set)))
+          regs memory
+          λ _. Represents view env (set_flags (set_gpr core n new) lost) pc
+  unfolding Instr-unit Instr.exec Shift.run Shift.ShiftCount-masked ShiftCount-read
+      Shift.shiftWithFlags Shift.shiftBy Ndd-unlocked RegMem-rmwDest Ndd-flagsFirst
+      RmwDest-flagsFirst FlagEffect-write Shift.ShiftOp-loose Shift.ShiftOp-flags Shift.shiftFlags
+      Shift.movedFlags resultFlags
+  Wp-shl size count {n} {new} represents whole is_register is_new =
+      let shifts = Wp-bind (
+        Wp-update size represents whole is_register _ is_new λ _ done.
+          Wp-when _
+            (λ _. Wp-bind (Wp-bind (Wp-quirk _ λ _. Wp-pure _ (Wp-flags _ (λ _. refl) done))))
+            λ _. Represents-with_flags done refl anything) in
+      general _ refl (
+        Wp-bind (Wp-bind
+          (Wp-pure _ (Wp-pure _ (Wp-bind (Wp-when _ (λ _. Wp-pure tt shifts) λ _. shifts))))))
+
+  -- The low half of a product.
+  Wp-imul : (size : Z.Size16Up) (factor : ℕ) {n m new : ℕ} {register source : Gpr}
+      → Represents view env core pc regs memory
+      → ((old it : ℕ) → after_write (Z.Size16Up-size size) old it ≡ it)
+      → IsRegister n register
+      → IsRegister m source
+      → (let width = Z.Size16Up-bits size in
+          toNat
+            (slice (Sign-product G.signed (ofNat width (core.gpr m)) (ofNat width factor)) 0 width)
+          ≡ new)
+      → Wp env
+          (dispatch (I.arithmetic (
+              G.imulImm size register
+                (O.RegMem.reg (O.Reg.low source))
+                (ofNat (Z.Size16Up-bits size) factor)
+                G.set)))
+          regs memory
+          λ _. Represents view env (set_gpr (set_flags core lost) n new) pc
+  unfolding Instr-unit Instr.exec Arithmetic.run Arithmetic.lowProduct Arithmetic.productFlags
+      FlagEffect-write RegMem-read readReg writeReg
+  Wp-imul size factor represents whole is_register is_source is_new = general _ refl (
+      Wp-bind (
+        Wp-readGpr (Z.Size16Up-size size) represents is_source refl (
+          Wp-bind (Wp-bind (
+            Wp_weaken (Wp-flags _ (λ _. refl) represents) λ _ _ _ marked.
+              Wp-pure _ (
+                writes marked (Z.Size16Up-size size) whole is_register _ is_new λ _ done. done))))))
+
+shifted_twice : (a c m : ℕ) → a % m * c % m ≡ a * c % m
+shifted_twice a c m = rw (mul-mod (a % m) c m, mod-mod) (sym (mul-mod a c m))
+
+low_product :
+    (a b : Bits 32) → toNat (slice (Sign-product G.signed a b) 0 32) ≡ toNat a * toNat b % 2 ^ 32
+unfolding Sign-product Sign-extend
+low_product a b =
+    rw (slice_lowest, zext-mul 32 (sext 64 a) (sext 64 b) omega, zext-sext 32 64 a omega,
+        zext-sext 32 64 b omega, sext_self, sext_self)
+      (toNat-mul a b)
+
+-- ## Arithmetic. Afterwards nothing is known of the flags.
+
+mod _ (layout : Layout) (profile : Profile) (cpu : CpuModel) {rest : Regs} {core : Core stub}
+    {next : ℕ} where
+  -- add r64, r64
+  pub add_reg64 : {n m : ℕ} {register source : Gpr}
+      → IsRegister n register
+      → IsRegister m source
+      → Gives layout profile cpu
+          (I.arithmetic (
+            G.alu G.add Z.Size.b64
+              (O.inPlace
+                (O.RmwOperands.reg (O.Reg.low register) (O.RegMemImm.reg (O.Reg.low source))))
+              G.set))
+          rest core next rest
+          (set_flags (set_gpr core n ((core.gpr n + core.gpr m) % 2 ^ 64)) lost)
+          next
+  unfolding AluOp-apply
+  add_reg64 is_register is_source =
+      gives layout profile cpu _ λ start starts regs memory represents.
+        Wp-alu Z.Size.b64 G.add represents (λ _ _. refl) is_register
+          (reads_reg represents Z.Size.b64 is_source)
+          (rw (toNat-add, toNat_ofNat, toNat_ofNat) omega)
+
+  -- add r32, imm
+  pub add_imm32 : {n : ℕ} {register : Gpr} (value : ℕ)
+      → IsRegister n register
+      → Gives layout profile cpu
+          (I.arithmetic (
+            G.alu G.add Z.Size.b32
+              (O.inPlace
+                (O.RmwOperands.reg (O.Reg.low register) (O.RegMemImm.imm (ofNat 32 value))))
+              G.set))
+          rest core next rest
+          (set_flags (set_gpr core n ((core.gpr n + value) % 2 ^ 32)) lost)
+          next
+  unfolding AluOp-apply
+  add_imm32 value is_register = gives layout profile cpu _ λ start starts regs memory represents.
+      Wp-alu Z.Size.b32 G.add represents (λ _ _. refl) is_register (reads_imm Z.Size.b32 value)
+        (rw (toNat-add, toNat_ofNat, toNat_ofNat) omega)
+
+  -- and r32, imm
+  pub and_imm32 : {n : ℕ} {register : Gpr} (value : ℕ)
+      → IsRegister n register
+      → Gives layout profile cpu
+          (I.arithmetic (
+            G.alu G.and Z.Size.b32
+              (O.inPlace
+                (O.RmwOperands.reg (O.Reg.low register) (O.RegMemImm.imm (ofNat 32 value))))
+              G.set))
+          rest core next rest
+          (set_flags (set_gpr core n (bit_and (core.gpr n % 2 ^ 32) (value % 2 ^ 32))) lost)
+          next
+  unfolding AluOp-apply
+  and_imm32 value is_register = gives layout profile cpu _ λ start starts regs memory represents.
+      Wp-alu Z.Size.b32 G.and represents (λ _ _. refl) is_register (reads_imm Z.Size.b32 value)
+        (rw (toNat-and, toNat_ofNat, toNat_ofNat) refl)
+
+  -- or r32, imm
+  pub or_imm32 : {n : ℕ} {register : Gpr} (value : ℕ)
+      → IsRegister n register
+      → Gives layout profile cpu
+          (I.arithmetic (
+            G.alu G.or Z.Size.b32
+              (O.inPlace
+                (O.RmwOperands.reg (O.Reg.low register) (O.RegMemImm.imm (ofNat 32 value))))
+              G.set))
+          rest core next rest
+          (set_flags (set_gpr core n (bit_or (core.gpr n % 2 ^ 32) (value % 2 ^ 32))) lost)
+          next
+  unfolding AluOp-apply
+  or_imm32 value is_register = gives layout profile cpu _ λ start starts regs memory represents.
+      Wp-alu Z.Size.b32 G.or represents (λ _ _. refl) is_register (reads_imm Z.Size.b32 value)
+        (rw (toNat-or, toNat_ofNat, toNat_ofNat) refl)
+
+  -- xor r32 with itself
+  pub xor_self32 : {n : ℕ} {register : Gpr}
+      → IsRegister n register
+      → Gives layout profile cpu
+          (I.arithmetic (
+            G.alu G.xor Z.Size.b32
+              (O.inPlace
+                (O.RmwOperands.reg (O.Reg.low register) (O.RegMemImm.reg (O.Reg.low register))))
+              G.set))
+          rest core next rest
+          (set_flags (set_gpr core n 0) lost)
+          next
+  unfolding AluOp-apply
+  xor_self32 is_register = gives layout profile cpu _ λ start starts regs memory represents.
+      Wp-alu Z.Size.b32 G.xor represents (λ _ _. refl) is_register
+        (reads_reg represents Z.Size.b32 is_register) (rw toNat-xor (bit_xor_self _))
+
+  -- shl r32, imm. The processor uses the count's low five bits.
+  pub shl_imm32 : {n : ℕ} {register : Gpr} (count : ℕ)
+      → IsRegister n register
+      → Gives layout profile cpu
+          (I.shift (
+            G.shift G.ShiftOp.shl Z.Size.b32
+              (O.inPlace (O.RegMem.reg (O.Reg.low register)))
+              (O.ShiftCount.imm (ofNat 8 count))
+              G.set))
+          rest core next rest
+          (set_flags (set_gpr core n (core.gpr n * 2 ^ (count % 32) % 2 ^ 32)) lost)
+          next
+  unfolding countBits
+  shl_imm32 {n} count is_register =
+      gives layout profile cpu _ λ start starts regs memory represents.
+        Wp-shl Z.Size.b32 count represents (λ _ _. refl) is_register
+          let places : field (ofNat 8 count) 0 5 ≡ count % 32 =
+              rw (field_value, toNat_ofNat) omega in
+            rw (toNat-ShiftOp-shl, places, toNat_ofNat)
+              (shifted_twice (core.gpr n) (2 ^ (count % 32)) (2 ^ 32))
+
+  -- imul r32, r32, imm. Signed or not, the low half is the same.
+  pub imul_imm32 : {n m : ℕ} {register source : Gpr} (factor : ℕ)
+      → IsRegister n register
+      → IsRegister m source
+      → Gives layout profile cpu
+          (I.arithmetic (
+            G.imulImm Z.Size16Up.b32 register
+              (O.RegMem.reg (O.Reg.low source))
+              (ofNat 32 factor)
+              G.set))
+          rest core next rest
+          (set_flags (set_gpr core n (core.gpr m * factor % 2 ^ 32)) lost)
+          next
+  imul_imm32 {m} factor is_register is_source =
+      gives layout profile cpu _ λ start starts regs memory represents.
+        Wp-imul Z.Size16Up.b32 factor represents (λ _ _. refl) is_register is_source
+          (low_product _ _
+            ∙ rw (toNat_ofNat, toNat_ofNat) (sym (mul-mod (core.gpr m) factor (2 ^ 32))))
+
+-- ## Comparisons
+
+no_difference : (a b m : ℕ) → a < m → b < m → eqb ((a + m - b) % m) 0 ≡ eqb a b
+no_difference a b m has_a has_b =
+    by_order a b (λ below. let small : a + m - b < m = omega in rw (mod-eq_of_lt small) grind)
+      λ above.
+        let whole : a + m - b ≡ (a - b) + m = omega in
+        let small : a - b < m = omega in rw (whole, add-mod_right, mod-eq_of_lt small) grind
+
+compared : (w : Width) (a b : Bits (W.bits w)) (before : Flags)
+    → Known
+        (subFlags a b (sub a b) before)
+        (record { zf = some (eqb (toNat a) (toNat b)); cf = some (ltb (toNat a) (toNat b)) })
+compared w a b before =
+    let after =
+      AfterSubtracting-subFlags w before a b (sub a b) refl refl (toNat-sub a b) (omega, omega) in
+    record {
+      zf =
+          after.result.zf
+          ∙ no_difference (toNat a) (toNat b) (2 ^ W.bits w) (toNat_lt a) (toNat_lt b);
+      cf = after.cf;
+    }
+
+subtraction_keeps :
+    {n : ℕ} (a b x : Bits n) (before : Flags) → (subFlags a b x before).df ≡ before.df
+unfolding subFlags resultFlags
+subtraction_keeps _ _ _ _ = refl
+
+mod _ (layout : Layout) (profile : Profile) (cpu : CpuModel) {rest : Regs} {core : Core stub}
+    {next : ℕ} where
+  -- cmp r64, imm
+  pub cmp_imm64 : {n : ℕ} {register : Gpr} (value : ℕ)
+      → IsRegister n register
+      → Gives layout profile cpu
+          (I.arithmetic (
+            G.cmp Z.Size.b64
+              (O.TwoOperands.reg (O.Reg.low register) (O.RegMemImm.imm (ofNat 64 value)))))
+          rest core next rest
+          (set_flags core (record {
+            zf = some (eqb (core.gpr n) (value % 2 ^ 64));
+            cf = some (ltb (core.gpr n) (value % 2 ^ 64));
+          }))
+          next
+  unfolding Instr-unit Instr.exec Arithmetic.run Arithmetic.comparePair TwoOperands-left
+      TwoOperands-readRight RegMem-read RegMemImm-read readReg
+  cmp_imm64 {n} value is_register =
+      gives layout profile cpu _ λ start starts regs memory represents.
+        let a = ofNat 64 (core.gpr n) in
+        let b = ofNat 64 value in
+        let is_a : toNat a ≡ core.gpr n =
+          toNat-ofNat_of_lt 64 _ (Represents_gpr_fits represents _ is_register.exists) in
+        general _ refl (
+          Wp-bind (
+            Wp-readGpr Z.Size.b64 represents is_register refl (
+              Wp-bind (
+                Wp-pure _ (
+                  Wp-setFlags _ (
+                    Represents-with_flags represents (subtraction_keeps a b (sub a b) _)
+                      (rw (is_a, toNat_ofNat 64 value) at (compared Width.w64 a b regs.flags))))))))
+
+  -- cmp byte [m], imm
+  pub cmp_mem8 : {place : Place} {address : O.Address} {old : ℕ} (value : ℕ)
+      → IsAddress stub place address
+      → load core 1 (stub.address core.gpr place) ≡ some old
+      → Gives layout profile cpu
+          (I.arithmetic
+            (G.cmp Z.Size.b8 (O.TwoOperands.mem address (O.RegImm.imm (ofNat 8 value)))))
+          rest core next rest
+          (set_flags core
+            (record { zf = some (eqb old (value % 2 ^ 8)); cf = some (ltb old (value % 2 ^ 8)) }))
+          next
+  unfolding Instr-unit Instr.exec Arithmetic.run Arithmetic.comparePair TwoOperands-left
+      TwoOperands-readRight RegMem-read RegImm-read Z.bytes
+  cmp_mem8 {old} value is_address loads =
+      gives layout profile cpu _ λ start starts regs memory represents.
+        let a = ofNat 8 old in
+        let b = ofNat 8 value in
+        let is_a : toNat a ≡ old =
+          toNat-ofNat_of_lt 8 _ (Represents-load_fits represents 1 _ loads) in
+        general _ refl (
+          Wp-bind (
+            Wp-readMem Z.Size.b8 represents (can_fault layout profile cpu starts memory)
+              (Represents-IsAddress represents is_address) refl loads
+              (Wp-bind (
+                Wp-pure _ (
+                  Wp-setFlags _ (
+                    Represents-with_flags represents (subtraction_keeps a b (sub a b) _)
+                      (rw (is_a, toNat_ofNat 8 value) at (compared Width.w8 a b regs.flags))))))))
+
+  -- test byte [m], imm
+  pub test_mem8 : {place : Place} {address : O.Address} {old : ℕ} (value : ℕ)
+      → IsAddress stub place address
+      → load core 1 (stub.address core.gpr place) ≡ some old
+      → Gives layout profile cpu
+          (I.arithmetic (G.test Z.Size.b8 (O.RegMem.mem address) (O.RegImm.imm (ofNat 8 value))))
+          rest core next rest
+          (set_flags core
+            (record { zf = some (eqb (bit_and old (value % 2 ^ 8)) 0); cf = some false }))
+          next
+  unfolding Instr-unit Instr.exec Arithmetic.run Arithmetic.testPair Arithmetic.logicFlags
+      FlagChange-write resultFlags RegMem-read RegImm-read Z.bytes Flags-set
+  test_mem8 {old} value is_address loads =
+      gives layout profile cpu _ λ start starts regs memory represents.
+        let a = ofNat 8 old in
+        let b = ofNat 8 value in
+        let is_a : toNat a ≡ old =
+          toNat-ofNat_of_lt 8 _ (Represents-load_fits represents 1 _ loads) in
+        let is_zero : (a &&& b == ofNat 8 0) ≡ eqb (bit_and old (value % 2 ^ 8)) 0 =
+          beq-zero (a &&& b)
+          ∙ ap (λ it. eqb it 0) (toNat-and a b ∙ ap₂ bit_and is_a (toNat_ofNat 8 value)) in
+        general _ refl (
+          Wp-bind (
+            Wp-readMem Z.Size.b8 represents (can_fault layout profile cpu starts memory)
+              (Represents-IsAddress represents is_address) refl loads
+              (Wp-bind (
+                Wp-pure _ (
+                  Wp-bind (
+                    Wp-setFlags _ (
+                      Wp-undefine _ _ [ Flag.af ] λ _.
+                        Represents-with_flags represents refl
+                          (record { zf = is_zero; cf = refl }))))))))
+
+-- ## What needs or changes more than the registers of `Core`
+
+-- Level 0 may use every port.
+may_use_ports : {regs : Regs}
+    → IsKernelState regs
+    → regs.cpl ≡ 0 # 2
+    → (! Regs-ioPrivileged regs || Regs-inV86Mode regs) ≡ false
+unfolding Regs-ioPrivileged Regs-inV86Mode
+may_use_ports {regs} is_kernel at_zero =
+    simp (is_kernel.is_long_mode, ap (λ level. ule level regs.systemFlags.iopl) at_zero, ule-eq-leb,
+        toNat-zero)
+      grind
+
+same_level : (regs rest : Regs) → fixed_part regs ≡ fixed_part rest → regs.cpl ≡ rest.cpl
+unfolding fixed_part
+same_level _ _ same = ap (λ (it : Regs). it.cpl) same
+
+abbrev byte_port : Bits 16 → Port
+byte_port number = record { number = number; width = Z.Size32Down.b8 }
+
+byte_aligned : (number : Bits 16) → PortInstr.Port-aligned (byte_port number) ≡ true
+unfolding PortInstr.Port-aligned PortInstr.Port-bytes Z.bytes
+byte_aligned number = rw (mod-one (toNat number)) refl
+
+Wp-byte_out :
+    {env : Environment} {regs : Regs} {memory : Contents} {Then : Post Unit} (number : Bits 16)
+    (value : Bits 8)
+    → Then tt regs memory
+    → Wp env (PortInstr.Port-write (byte_port number) value) regs memory Then
+unfolding PortInstr.Port-write Sem.askPlatform
+Wp-byte_out number value goes_on =
+    rw (byte_aligned number)
+      (Wp-ask (Req.platform (PlatformReq.portOut (byte_port number) value)) tt λ _ _. goes_on)
+
+-- cld changes a flag that `Core` leaves out.
+abbrev pub forwards : Regs → Regs
+forwards regs = with_flags regs (record regs.flags { df = false })
+
+-- What `step` asks of the registers after cld.
+pub forwards_plainly : (rest : Regs) → Regs-runsPlainly (forwards rest) ≡ Regs-runsPlainly rest
+unfolding Regs-runsPlainly Regs-mutesBreakpoints
+forwards_plainly _ = refl
+
+pub forwards_is_kernel : {rest : Regs} → IsKernelState rest → IsKernelState (forwards rest)
+unfolding Regs-mode Regs-inUserMode Regs-trapPending Regs-shadowActive Regs-shadowEnabled
+    Regs-tracking Regs-cetControl Regs-in8086Mode Regs-inRealMode Regs-inV86Mode
+forwards_is_kernel is_kernel = assumption is_kernel
+
+mod _ (layout : Layout) (profile : Profile) (cpu : CpuModel) {rest : Regs} {core : Core stub}
+    {next : ℕ} where
+  forwarded :
+      (is_kernel : IsKernelState rest) {start regs : Regs} {memory : Contents}
+      (starts : IsKernelState start)
+      → fixed_part regs ≡ fixed_part rest
+      → Represents view (env_of layout profile cpu start starts) core next regs memory
+      → Represents view
+          (env_of layout profile cpu (forwards rest) (forwards_is_kernel is_kernel))
+          core next
+          (forwards regs)
+          memory
+  unfolding env_of fixed_part
+  forwarded is_kernel starts same represents = record {
+    same_fixed = ap forwards same;
+    rip = represents.rip;
+    flags = record { zf = represents.flags.zf; cf = represents.flags.cf };
+    gpr = represents.gpr;
+    vec =
+        rw (ap (λ (it : Regs). it.xcr0.zmmHi256) (sym represents.same_fixed ∙ same)) at
+          represents.vec;
+    vec_fits = represents.vec_fits;
+    mask = represents.mask;
+    mem = record { out = represents.mem.out };
+    perm = represents.perm;
+  }
+
+  -- out imm, al. No register changes, and memory stays. What the device does with the byte is outside the model.
+  pub out_imm8 : (port : ℕ)
+      → rest.cpl ≡ 0 # 2
+      → Gives layout profile cpu
+          (I.port (G.outPort Z.Size32Down.b8 (some (ofNat 8 port))))
+          rest core next rest core next
+  unfolding Instr-unit Instr.exec PortInstr.run PortInstr.runAfter PortInstr.Port-numbered
+      PortInstr.Port-writing PortInstr.Port-authorize env_of
+  out_imm8 port at_zero is_kernel start starts regs memory same represents =
+      let here = rebase layout profile cpu is_kernel starts (sym same) represents in
+      let is_here = Represents_is_kernel here in
+      Wp_weaken
+        (general _ refl (
+          Wp-bind (Wp-bind (
+            Wp-readGpr Z.Size.b16 here is_rdx refl (
+              Wp-pure _ (
+                Wp-bind (
+                  Wp-when true
+                    (λ _. Wp-bind (Wp-regs (
+                        Wp-when_false _
+                          (may_use_ports is_here (same_level _ _ represents.same_fixed ∙ at_zero))
+                          (Wp-bind (
+                            Wp-fence _ (
+                              Wp-bind (Wp-bind (
+                                Wp-readGpr Z.Size.b8 here is_rax refl
+                                  (Wp-byte_out _ _ (Wp-fence _ here))))))))))
+                    λ never. absurd cc)))))))
+        λ _ _ _ done. (rest, _, _, is_kernel, (refl, refl, refl),
+          rebase layout profile cpu starts is_kernel same done)
+
+  -- cld
+  pub cld : Gives layout profile cpu (I.flag G.cld) rest core next (forwards rest) core next
+  unfolding Instr-unit Instr.exec FlagInstr.run
+  cld is_kernel =
+      changes layout profile cpu _ (forwards_is_kernel is_kernel)
+        (λ start starts regs memory same represents.
+          general _ refl (Wp-setFlags _ (forwarded is_kernel starts same represents)))
+        is_kernel
+
+  -- nop
+  pub nop : Gives layout profile cpu (I.move G.nop) rest core next rest core next
+  unfolding Instr-unit Instr.exec Move.run
+  nop =
+      gives layout profile cpu _
+        λ start starts regs memory represents. general _ refl (Wp-pure _ represents)

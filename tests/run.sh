@@ -15,6 +15,7 @@ bad=0
 end=$(readelf -lW bazel-bin/kernel/kernel | awk '$1 == "LOAD" { print $3, $6 }' | while read -r at size; do echo $(( at + size )); done | sort -n | tail -1)
 if (( end < 1072 << 20 )); then echo "the kernel ends at $end"; else echo "the kernel reaches its stack: $end"; bad=1; fi
 
+python3 tests/gate.py || bad=1
 tests/hostile.sh || bad=1
 tests/random.sh || bad=1
 tests/several.sh || bad=1

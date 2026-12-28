@@ -1,0 +1,90 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Words in the kernel's memory: which may be read and written, and what a store leaves alone.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleLemmas.Memory use Permission, allowed, can_fetch, can_read, can_write, load_bytes, store_bytes
+from RattleLemmas.Processor use Core, load, set_mem, store
+from RattleLemmas.Proofs.Memory use
+    allowed_at, allowed_of_each, load_bytes-store_bytes, load_bytes-store_bytes_apart, load_bytes_alike, store_bytes_outside
+from RattleLemmas.Proofs.Tests use true_of_Passes
+from Ring0.Stub.World use Layout, stub
+from X86.Init use Bool, false, true, ◌≡◌
+from std.Bool use false≢true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use refl, ◌∙◌
+
+mod _ (layout : Layout) where
+  -- The kernel may write the `size` bytes from `first` on, and so read them.
+  pub record Writable (first size : ℕ) : Type 0 where
+    pub out : (address : ℕ) → first ≤ address → address < first + size → layout.permissions address ≡ Permission.writable
+
+  -- It may read them.
+  pub record Readable (first size : ℕ) : Type 0 where
+    pub out : (address : ℕ) → first ≤ address → address < first + size → can_read (layout.permissions address) ≡ true
+
+  pub part : {first size : ℕ} → Writable first size → (inner count : ℕ) → first ≤ inner → inner + count ≤ first + size → Writable inner count
+  part whole inner count above below = record { out = λ address a b. whole.out address omega omega }
+
+  pub reads : {first size : ℕ} → Writable first size → Readable first size
+  reads whole = record { out = λ address a b. rw (whole.out address a b) }
+
+  mod _ {core : Core stub} (same : core.perm ≡ layout.permissions) where
+    pub loads : (size first : ℕ) → Readable first size → load core size first ≡ some (load_bytes core.mem size first)
+    loads size first readable =
+        let may : allowed can_read layout.permissions size first ≡ true = true_of_Passes _ (
+          allowed_of_each can_read layout.permissions size first λ offset inside. rw (readable.out (first + offset) omega omega) tt) in
+        rw (same, may)
+
+    -- The same, for an address and a value that are known in another form.
+    pub loads_as : (size first : ℕ) {at value : ℕ} → at ≡ first → Readable first size → load_bytes core.mem size first ≡ value
+        → load core size at ≡ some value
+    loads_as size first is_at readable is_value = rw (is_at, ← is_value) (loads size first readable)
+
+    pub stores : (size first value : ℕ) → Writable first size
+        → store core size first value ≡ some (set_mem core (store_bytes core.mem size first value))
+    stores size first value writable =
+        let may : allowed can_write layout.permissions size first ≡ true = true_of_Passes _ (
+          allowed_of_each can_write layout.permissions size first
+            λ offset inside. rw (writable.out (first + offset) omega omega) tt) in
+        rw (same, may)
+
+    pub stores_at : (size first : ℕ) {at value : ℕ} → at ≡ first → Writable first size
+        → store core size at value ≡ some (set_mem core (store_bytes core.mem size first value))
+    stores_at size first {value = value} is_at writable = rw is_at (stores size first value writable)
+
+  -- A store changes no code.
+  pub keeps_code : (memory : ℕ → ℕ) (size first value : ℕ) → Writable first size
+      → (address : ℕ) → can_fetch (layout.permissions address) ≡ true
+      → store_bytes memory size first value address ≡ memory address
+  keeps_code memory size first value writable address may =
+      let place : (address < first) ⊎ ((first + size ≤ address) ⊎ ((first ≤ address) × (address < first + size))) = omega in
+      elim place [
+        | inl below ↦ store_bytes_outside memory size first value address (inl below)
+        | inr (inl above) ↦ store_bytes_outside memory size first value address (inr above)
+        | inr (inr inside) ↦ absurd (false≢true (rw (writable.out address inside.0 inside.1) at may))
+      ]
+
+-- ## Words
+
+abbrev pub word : (memory : ℕ → ℕ) (address : ℕ) → ℕ
+word memory address = load_bytes memory 8 address
+
+-- The two memories agree on the bytes from `first` on.
+pub record Same (old new : ℕ → ℕ) (first size : ℕ) : Type 0 where
+  pub out : (address : ℕ) → first ≤ address → address < first + size → new address ≡ old address
+
+pub same_word : {old new : ℕ → ℕ} {first size : ℕ} → Same old new first size
+    → (count address : ℕ) → first ≤ address → address + count ≤ first + size
+    → load_bytes new count address ≡ load_bytes old count address
+same_word same count address above below =
+    load_bytes_alike _ _ count address address λ offset inside. same.out (address + offset) omega omega
+
+pub same_store : {old new : ℕ → ℕ} {first size : ℕ} → Same old new first size
+    → (count address value : ℕ) → (address + count ≤ first) ⊎ (first + size ≤ address)
+    → Same old (store_bytes new count address value) first size
+same_store {new} same count address value apart = record {
+  out = λ place a b. store_bytes_outside new count address value place (grind (a, b, apart)) ∙ same.out place a b;
+}

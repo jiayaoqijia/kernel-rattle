@@ -1,0 +1,460 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The entries of the 48 exceptions and interrupts: each puts its number on the stack, and a zero where the processor has pushed no error code.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleLemmas.Memory use store_bytes, update
+from RattleLemmas.Processor use Core, set_gpr, set_mem
+from RattleLemmas.Proofs.Memory use load_bytes-store_bytes, load_bytes-store_bytes_apart, store_bytes_outside
+from Ring0.Stub.Gate use Gate, at_608, at_610, at_612, at_624, at_626, at_628, at_640, at_642, at_644, at_656, at_658, at_660, at_672, at_674,
+    at_676, at_688, at_690, at_692, at_704, at_706, at_708, at_720, at_722, at_724, at_736, at_738, at_752, at_754, at_756,
+    at_768, at_770, at_784, at_786, at_800, at_802, at_816, at_818, at_832, at_834, at_848, at_850, at_852, at_864, at_866,
+    at_868, at_880, at_882, at_896, at_898, at_900, at_912, at_914, at_916, at_928, at_930, at_932, at_944, at_946, at_960,
+    at_962, at_964, at_976, at_978, at_980, at_992, at_994, at_996, at_1008, at_1010, at_1012, at_1024, at_1026, at_1028, at_1040,
+    at_1042, at_1044, at_1056, at_1058, at_1060, at_1072, at_1074, at_1088, at_1090, at_1104, at_1106, at_1108, at_1120, at_1122, at_1124,
+    at_1136, at_1138, at_1140, at_1152, at_1154, at_1156, at_1168, at_1170, at_1172, at_1184, at_1186, at_1188, at_1200, at_1202, at_1204,
+    at_1216, at_1218, at_1220, at_1232, at_1234, at_1236, at_1248, at_1250, at_1252, at_1264, at_1266, at_1268, at_1280, at_1282, at_1284,
+    at_1296, at_1298, at_1300, at_1312, at_1314, at_1316, at_1328, at_1330, at_1332, at_1344, at_1346, at_1348, at_1360, at_1362, at_1364
+use Ring0.Stub.Listing as L
+from Ring0.Stub.Memory use Writable, keeps_code, part, stores, word
+from Ring0.Stub.Row use Row, go, calm, more
+use Ring0.Stub.Simple as S
+from Ring0.Stub.World use Layout, stub
+from X86.Base.Address use Contents
+from X86.Config.Config use CpuModel
+from X86.Config.Profile use Profile
+from X86.Init use false, true, ◌≡◌
+from X86.State.Mode use Regs-runsPlainly
+from X86.State.Regs use Regs
+from native.Bool use eqb
+from std.Logic use ◌⊎◌
+from std.Path use refl
+
+mod _ {layout : Layout} {profile : Profile} {cpu : CpuModel} {text : ℕ → ℕ} {Then : Regs → Contents → Type 0}
+    (gate : Gate layout text) where
+  -- `trap` finds the number at the top of the stack, and the error code or zero above it.
+  pub record Named (number : ℕ) (before after : Core stub) : Type 0 where
+    pub same_perm : after.perm ≡ before.perm
+    pub sp : after.gpr 4 ≡ before.gpr 4 - 8
+    pub same_gpr : (n : ℕ) → eqb n 4 ≡ false → after.gpr n ≡ before.gpr n
+    pub number_there : word after.mem (before.gpr 4 - 8) ≡ number
+    pub elsewhere : (address : ℕ) → (address < before.gpr 4 - 8) ⊎ (before.gpr 4 ≤ address) → after.mem address ≡ before.mem address
+
+  pub record Zero (number : ℕ) (before after : Core stub) : Type 0 where
+    pub same_perm : after.perm ≡ before.perm
+    pub sp : after.gpr 4 ≡ before.gpr 4 - 16
+    pub same_gpr : (n : ℕ) → eqb n 4 ≡ false → after.gpr n ≡ before.gpr n
+    pub number_there : word after.mem (before.gpr 4 - 16) ≡ number
+    pub no_code : word after.mem (before.gpr 4 - 8) ≡ 0
+    pub elsewhere : (address : ℕ) → (address < before.gpr 4 - 16) ⊎ (before.gpr 4 ≤ address) → after.mem address ≡ before.mem address
+
+  abbrev Entry : (What : Core stub → Core stub → Type 0) (steps at : ℕ) → Type 0
+  Entry What steps at =
+      (rest : Regs) (core : Core stub) (count : ℕ)
+      → Regs-runsPlainly rest ≡ true
+      → core.perm ≡ layout.permissions
+      → 4096 ≤ core.gpr 4
+      → core.gpr 4 < 2 ^ 47
+      → Writable layout (core.gpr 4 - 16) 16
+      → ((after : Core stub) → What core after → Row layout profile cpu text Then count rest after 0x40100288)
+      → Row layout profile cpu text Then (more steps count) rest core at
+
+  zeroed : (number : ℕ) {core : Core stub} → 4096 ≤ core.gpr 4 → number < 256
+      → Zero number core (set_mem (set_gpr (set_gpr core 4 (core.gpr 4 - 8)) 4 (core.gpr 4 - 16))
+          (store_bytes (store_bytes core.mem 8 (core.gpr 4 - 8) 0) 8 (core.gpr 4 - 16) number))
+  unfolding update
+  zeroed number {core} high small = record {
+    same_perm = refl;
+    sp = refl;
+    same_gpr = λ n a. rw a refl;
+    number_there = grind only (load_bytes-store_bytes, load_bytes-store_bytes_apart, high, small);
+    no_code = grind only (load_bytes-store_bytes, load_bytes-store_bytes_apart, high);
+    elsewhere = λ address apart. grind only (store_bytes_outside, high, apart);
+  }
+
+  named : (number : ℕ) {core : Core stub} → 4096 ≤ core.gpr 4 → number < 256
+      → Named number core (set_mem (set_gpr core 4 (core.gpr 4 - 8)) (store_bytes core.mem 8 (core.gpr 4 - 8) number))
+  unfolding update
+  named number {core} high small = record {
+    same_perm = refl;
+    sp = refl;
+    same_gpr = λ n a. rw a refl;
+    number_there = grind only (load_bytes-store_bytes, load_bytes-store_bytes_apart, high, small);
+    elsewhere = λ address apart. grind only (store_bytes_outside, high, apart);
+  }
+
+  pub entry_0 : Entry (Zero 0) 3 1074791264
+  unfolding update
+  entry_0 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 2 count} (L.decodes_124 cpu) (at_608 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 0 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 0 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_124 cpu) (at_610 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 16} 0 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 16) 0 (part layout writable (core.gpr 4 - 16) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 16) _ (part layout writable (core.gpr 4 - 16) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_125 cpu) (at_612 gate) (S.jmp layout profile cpu 18446744073709551391 omega omega) plain refl (
+      (rest_runs _ (zeroed 0 high omega)))))
+
+  pub entry_1 : Entry (Zero 1) 3 1074791280
+  unfolding update
+  entry_1 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 2 count} (L.decodes_124 cpu) (at_624 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 0 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 0 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_127 cpu) (at_626 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 16} 1 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 16) 1 (part layout writable (core.gpr 4 - 16) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 16) _ (part layout writable (core.gpr 4 - 16) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_128 cpu) (at_628 gate) (S.jmp layout profile cpu 18446744073709551375 omega omega) plain refl (
+      (rest_runs _ (zeroed 1 high omega)))))
+
+  pub entry_2 : Entry (Zero 2) 3 1074791296
+  unfolding update
+  entry_2 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 2 count} (L.decodes_124 cpu) (at_640 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 0 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 0 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_129 cpu) (at_642 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 16} 2 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 16) 2 (part layout writable (core.gpr 4 - 16) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 16) _ (part layout writable (core.gpr 4 - 16) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_130 cpu) (at_644 gate) (S.jmp layout profile cpu 18446744073709551359 omega omega) plain refl (
+      (rest_runs _ (zeroed 2 high omega)))))
+
+  pub entry_3 : Entry (Zero 3) 3 1074791312
+  unfolding update
+  entry_3 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 2 count} (L.decodes_124 cpu) (at_656 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 0 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 0 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_131 cpu) (at_658 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 16} 3 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 16) 3 (part layout writable (core.gpr 4 - 16) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 16) _ (part layout writable (core.gpr 4 - 16) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_132 cpu) (at_660 gate) (S.jmp layout profile cpu 18446744073709551343 omega omega) plain refl (
+      (rest_runs _ (zeroed 3 high omega)))))
+
+  pub entry_4 : Entry (Zero 4) 3 1074791328
+  unfolding update
+  entry_4 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 2 count} (L.decodes_124 cpu) (at_672 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 0 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 0 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_133 cpu) (at_674 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 16} 4 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 16) 4 (part layout writable (core.gpr 4 - 16) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 16) _ (part layout writable (core.gpr 4 - 16) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_134 cpu) (at_676 gate) (S.jmp layout profile cpu 18446744073709551327 omega omega) plain refl (
+      (rest_runs _ (zeroed 4 high omega)))))
+
+  pub entry_5 : Entry (Zero 5) 3 1074791344
+  unfolding update
+  entry_5 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 2 count} (L.decodes_124 cpu) (at_688 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 0 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 0 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_135 cpu) (at_690 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 16} 5 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 16) 5 (part layout writable (core.gpr 4 - 16) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 16) _ (part layout writable (core.gpr 4 - 16) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_136 cpu) (at_692 gate) (S.jmp layout profile cpu 18446744073709551311 omega omega) plain refl (
+      (rest_runs _ (zeroed 5 high omega)))))
+
+  pub entry_6 : Entry (Zero 6) 3 1074791360
+  unfolding update
+  entry_6 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 2 count} (L.decodes_124 cpu) (at_704 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 0 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 0 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_137 cpu) (at_706 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 16} 6 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 16) 6 (part layout writable (core.gpr 4 - 16) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 16) _ (part layout writable (core.gpr 4 - 16) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_138 cpu) (at_708 gate) (S.jmp layout profile cpu 18446744073709551295 omega omega) plain refl (
+      (rest_runs _ (zeroed 6 high omega)))))
+
+  pub entry_7 : Entry (Zero 7) 3 1074791376
+  unfolding update
+  entry_7 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 2 count} (L.decodes_124 cpu) (at_720 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 0 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 0 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_139 cpu) (at_722 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 16} 7 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 16) 7 (part layout writable (core.gpr 4 - 16) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 16) _ (part layout writable (core.gpr 4 - 16) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_140 cpu) (at_724 gate) (S.jmp layout profile cpu 18446744073709551279 omega omega) plain refl (
+      (rest_runs _ (zeroed 7 high omega)))))
+
+  pub entry_8 : Entry (Named 8) 2 1074791392
+  unfolding update
+  entry_8 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_141 cpu) (at_736 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 8 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 8 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_142 cpu) (at_738 gate) (S.jmp layout profile cpu 18446744073709551265 omega omega) plain refl (
+      (rest_runs _ (named 8 high omega))))
+
+  pub entry_9 : Entry (Zero 9) 3 1074791408
+  unfolding update
+  entry_9 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 2 count} (L.decodes_124 cpu) (at_752 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 0 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 0 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_143 cpu) (at_754 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 16} 9 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 16) 9 (part layout writable (core.gpr 4 - 16) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 16) _ (part layout writable (core.gpr 4 - 16) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_144 cpu) (at_756 gate) (S.jmp layout profile cpu 18446744073709551247 omega omega) plain refl (
+      (rest_runs _ (zeroed 9 high omega)))))
+
+  pub entry_10 : Entry (Named 10) 2 1074791424
+  unfolding update
+  entry_10 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_145 cpu) (at_768 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 10 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 10 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_146 cpu) (at_770 gate) (S.jmp layout profile cpu 18446744073709551233 omega omega) plain refl (
+      (rest_runs _ (named 10 high omega))))
+
+  pub entry_11 : Entry (Named 11) 2 1074791440
+  unfolding update
+  entry_11 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_147 cpu) (at_784 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 11 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 11 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_148 cpu) (at_786 gate) (S.jmp layout profile cpu 18446744073709551217 omega omega) plain refl (
+      (rest_runs _ (named 11 high omega))))
+
+  pub entry_12 : Entry (Named 12) 2 1074791456
+  unfolding update
+  entry_12 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_149 cpu) (at_800 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 12 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 12 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_150 cpu) (at_802 gate) (S.jmp layout profile cpu 18446744073709551201 omega omega) plain refl (
+      (rest_runs _ (named 12 high omega))))
+
+  pub entry_13 : Entry (Named 13) 2 1074791472
+  unfolding update
+  entry_13 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_151 cpu) (at_816 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 13 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 13 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_152 cpu) (at_818 gate) (S.jmp layout profile cpu 18446744073709551185 omega omega) plain refl (
+      (rest_runs _ (named 13 high omega))))
+
+  pub entry_14 : Entry (Named 14) 2 1074791488
+  unfolding update
+  entry_14 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_153 cpu) (at_832 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 14 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 14 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_154 cpu) (at_834 gate) (S.jmp layout profile cpu 18446744073709551169 omega omega) plain refl (
+      (rest_runs _ (named 14 high omega))))
+
+  pub entry_15 : Entry (Zero 15) 3 1074791504
+  unfolding update
+  entry_15 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 2 count} (L.decodes_124 cpu) (at_848 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 0 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 0 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_155 cpu) (at_850 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 16} 15 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 16) 15 (part layout writable (core.gpr 4 - 16) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 16) _ (part layout writable (core.gpr 4 - 16) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_156 cpu) (at_852 gate) (S.jmp layout profile cpu 18446744073709551151 omega omega) plain refl (
+      (rest_runs _ (zeroed 15 high omega)))))
+
+  pub entry_16 : Entry (Zero 16) 3 1074791520
+  unfolding update
+  entry_16 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 2 count} (L.decodes_124 cpu) (at_864 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 0 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 0 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_157 cpu) (at_866 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 16} 16 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 16) 16 (part layout writable (core.gpr 4 - 16) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 16) _ (part layout writable (core.gpr 4 - 16) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_158 cpu) (at_868 gate) (S.jmp layout profile cpu 18446744073709551135 omega omega) plain refl (
+      (rest_runs _ (zeroed 16 high omega)))))
+
+  pub entry_17 : Entry (Named 17) 2 1074791536
+  unfolding update
+  entry_17 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_159 cpu) (at_880 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 17 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 17 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_160 cpu) (at_882 gate) (S.jmp layout profile cpu 18446744073709551121 omega omega) plain refl (
+      (rest_runs _ (named 17 high omega))))
+
+  pub entry_18 : Entry (Zero 18) 3 1074791552
+  unfolding update
+  entry_18 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 2 count} (L.decodes_124 cpu) (at_896 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 0 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 0 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_161 cpu) (at_898 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 16} 18 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 16) 18 (part layout writable (core.gpr 4 - 16) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 16) _ (part layout writable (core.gpr 4 - 16) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_162 cpu) (at_900 gate) (S.jmp layout profile cpu 18446744073709551103 omega omega) plain refl (
+      (rest_runs _ (zeroed 18 high omega)))))
+
+  pub entry_19 : Entry (Zero 19) 3 1074791568
+  unfolding update
+  entry_19 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 2 count} (L.decodes_124 cpu) (at_912 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 0 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 0 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_163 cpu) (at_914 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 16} 19 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 16) 19 (part layout writable (core.gpr 4 - 16) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 16) _ (part layout writable (core.gpr 4 - 16) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_164 cpu) (at_916 gate) (S.jmp layout profile cpu 18446744073709551087 omega omega) plain refl (
+      (rest_runs _ (zeroed 19 high omega)))))
+
+  pub entry_20 : Entry (Zero 20) 3 1074791584
+  unfolding update
+  entry_20 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 2 count} (L.decodes_124 cpu) (at_928 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 0 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 0 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_165 cpu) (at_930 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 16} 20 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 16) 20 (part layout writable (core.gpr 4 - 16) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 16) _ (part layout writable (core.gpr 4 - 16) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_166 cpu) (at_932 gate) (S.jmp layout profile cpu 18446744073709551071 omega omega) plain refl (
+      (rest_runs _ (zeroed 20 high omega)))))
+
+  pub entry_21 : Entry (Named 21) 2 1074791600
+  unfolding update
+  entry_21 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_167 cpu) (at_944 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 21 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 21 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_168 cpu) (at_946 gate) (S.jmp layout profile cpu 18446744073709551057 omega omega) plain refl (
+      (rest_runs _ (named 21 high omega))))
+
+  pub entry_22 : Entry (Zero 22) 3 1074791616
+  unfolding update
+  entry_22 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 2 count} (L.decodes_124 cpu) (at_960 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 0 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 0 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_169 cpu) (at_962 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 16} 22 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 16) 22 (part layout writable (core.gpr 4 - 16) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 16) _ (part layout writable (core.gpr 4 - 16) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_170 cpu) (at_964 gate) (S.jmp layout profile cpu 18446744073709551039 omega omega) plain refl (
+      (rest_runs _ (zeroed 22 high omega)))))
+
+  pub entry_23 : Entry (Zero 23) 3 1074791632
+  unfolding update
+  entry_23 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 2 count} (L.decodes_124 cpu) (at_976 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 0 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 0 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_171 cpu) (at_978 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 16} 23 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 16) 23 (part layout writable (core.gpr 4 - 16) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 16) _ (part layout writable (core.gpr 4 - 16) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_172 cpu) (at_980 gate) (S.jmp layout profile cpu 18446744073709551023 omega omega) plain refl (
+      (rest_runs _ (zeroed 23 high omega)))))
+
+  pub entry_24 : Entry (Zero 24) 3 1074791648
+  unfolding update
+  entry_24 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 2 count} (L.decodes_124 cpu) (at_992 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 0 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 0 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_173 cpu) (at_994 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 16} 24 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 16) 24 (part layout writable (core.gpr 4 - 16) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 16) _ (part layout writable (core.gpr 4 - 16) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_174 cpu) (at_996 gate) (S.jmp layout profile cpu 18446744073709551007 omega omega) plain refl (
+      (rest_runs _ (zeroed 24 high omega)))))
+
+  pub entry_25 : Entry (Zero 25) 3 1074791664
+  unfolding update
+  entry_25 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 2 count} (L.decodes_124 cpu) (at_1008 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 0 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 0 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_175 cpu) (at_1010 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 16} 25 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 16) 25 (part layout writable (core.gpr 4 - 16) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 16) _ (part layout writable (core.gpr 4 - 16) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_176 cpu) (at_1012 gate) (S.jmp layout profile cpu 18446744073709550991 omega omega) plain refl (
+      (rest_runs _ (zeroed 25 high omega)))))
+
+  pub entry_26 : Entry (Zero 26) 3 1074791680
+  unfolding update
+  entry_26 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 2 count} (L.decodes_124 cpu) (at_1024 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 0 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 0 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_177 cpu) (at_1026 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 16} 26 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 16) 26 (part layout writable (core.gpr 4 - 16) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 16) _ (part layout writable (core.gpr 4 - 16) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_178 cpu) (at_1028 gate) (S.jmp layout profile cpu 18446744073709550975 omega omega) plain refl (
+      (rest_runs _ (zeroed 26 high omega)))))
+
+  pub entry_27 : Entry (Zero 27) 3 1074791696
+  unfolding update
+  entry_27 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 2 count} (L.decodes_124 cpu) (at_1040 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 0 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 0 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_40 cpu) (at_1042 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 16} 27 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 16) 27 (part layout writable (core.gpr 4 - 16) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 16) _ (part layout writable (core.gpr 4 - 16) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_179 cpu) (at_1044 gate) (S.jmp layout profile cpu 18446744073709550959 omega omega) plain refl (
+      (rest_runs _ (zeroed 27 high omega)))))
+
+  pub entry_28 : Entry (Zero 28) 3 1074791712
+  unfolding update
+  entry_28 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 2 count} (L.decodes_124 cpu) (at_1056 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 0 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 0 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_180 cpu) (at_1058 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 16} 28 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 16) 28 (part layout writable (core.gpr 4 - 16) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 16) _ (part layout writable (core.gpr 4 - 16) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_181 cpu) (at_1060 gate) (S.jmp layout profile cpu 18446744073709550943 omega omega) plain refl (
+      (rest_runs _ (zeroed 28 high omega)))))
+
+  pub entry_29 : Entry (Named 29) 2 1074791728
+  unfolding update
+  entry_29 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_182 cpu) (at_1072 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 29 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 29 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_183 cpu) (at_1074 gate) (S.jmp layout profile cpu 18446744073709550929 omega omega) plain refl (
+      (rest_runs _ (named 29 high omega))))
+
+  pub entry_30 : Entry (Named 30) 2 1074791744
+  unfolding update
+  entry_30 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_184 cpu) (at_1088 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 30 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 30 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_185 cpu) (at_1090 gate) (S.jmp layout profile cpu 18446744073709550913 omega omega) plain refl (
+      (rest_runs _ (named 30 high omega))))
+
+  pub entry_31 : Entry (Zero 31) 3 1074791760
+  unfolding update
+  entry_31 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 2 count} (L.decodes_124 cpu) (at_1104 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 0 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 0 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_186 cpu) (at_1106 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 16} 31 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 16) 31 (part layout writable (core.gpr 4 - 16) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 16) _ (part layout writable (core.gpr 4 - 16) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_187 cpu) (at_1108 gate) (S.jmp layout profile cpu 18446744073709550895 omega omega) plain refl (
+      (rest_runs _ (zeroed 31 high omega)))))
+
+  pub entry_32 : Entry (Zero 32) 3 1074791776
+  unfolding update
+  entry_32 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 2 count} (L.decodes_124 cpu) (at_1120 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 0 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 0 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_188 cpu) (at_1122 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 16} 32 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 16) 32 (part layout writable (core.gpr 4 - 16) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 16) _ (part layout writable (core.gpr 4 - 16) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_189 cpu) (at_1124 gate) (S.jmp layout profile cpu 18446744073709550879 omega omega) plain refl (
+      (rest_runs _ (zeroed 32 high omega)))))
+
+  pub entry_33 : Entry (Zero 33) 3 1074791792
+  unfolding update
+  entry_33 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 2 count} (L.decodes_124 cpu) (at_1136 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 0 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 0 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_190 cpu) (at_1138 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 16} 33 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 16) 33 (part layout writable (core.gpr 4 - 16) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 16) _ (part layout writable (core.gpr 4 - 16) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_191 cpu) (at_1140 gate) (S.jmp layout profile cpu 18446744073709550863 omega omega) plain refl (
+      (rest_runs _ (zeroed 33 high omega)))))
+
+  pub entry_34 : Entry (Zero 34) 3 1074791808
+  unfolding update
+  entry_34 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 2 count} (L.decodes_124 cpu) (at_1152 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 0 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 0 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_192 cpu) (at_1154 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 16} 34 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 16) 34 (part layout writable (core.gpr 4 - 16) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 16) _ (part layout writable (core.gpr 4 - 16) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_193 cpu) (at_1156 gate) (S.jmp layout profile cpu 18446744073709550847 omega omega) plain refl (
+      (rest_runs _ (zeroed 34 high omega)))))
+
+  pub entry_35 : Entry (Zero 35) 3 1074791824
+  unfolding update
+  entry_35 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 2 count} (L.decodes_124 cpu) (at_1168 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 0 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 0 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_46 cpu) (at_1170 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 16} 35 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 16) 35 (part layout writable (core.gpr 4 - 16) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 16) _ (part layout writable (core.gpr 4 - 16) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_194 cpu) (at_1172 gate) (S.jmp layout profile cpu 18446744073709550831 omega omega) plain refl (
+      (rest_runs _ (zeroed 35 high omega)))))
+
+  pub entry_36 : Entry (Zero 36) 3 1074791840
+  unfolding update
+  entry_36 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 2 count} (L.decodes_124 cpu) (at_1184 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 0 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 0 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_195 cpu) (at_1186 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 16} 36 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 16) 36 (part layout writable (core.gpr 4 - 16) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 16) _ (part layout writable (core.gpr 4 - 16) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_196 cpu) (at_1188 gate) (S.jmp layout profile cpu 18446744073709550815 omega omega) plain refl (
+      (rest_runs _ (zeroed 36 high omega)))))
+
+  pub entry_37 : Entry (Zero 37) 3 1074791856
+  unfolding update
+  entry_37 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 2 count} (L.decodes_124 cpu) (at_1200 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 0 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 0 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_197 cpu) (at_1202 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 16} 37 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 16) 37 (part layout writable (core.gpr 4 - 16) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 16) _ (part layout writable (core.gpr 4 - 16) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_198 cpu) (at_1204 gate) (S.jmp layout profile cpu 18446744073709550799 omega omega) plain refl (
+      (rest_runs _ (zeroed 37 high omega)))))
+
+  pub entry_38 : Entry (Zero 38) 3 1074791872
+  unfolding update
+  entry_38 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 2 count} (L.decodes_124 cpu) (at_1216 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 0 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 0 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_199 cpu) (at_1218 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 16} 38 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 16) 38 (part layout writable (core.gpr 4 - 16) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 16) _ (part layout writable (core.gpr 4 - 16) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_200 cpu) (at_1220 gate) (S.jmp layout profile cpu 18446744073709550783 omega omega) plain refl (
+      (rest_runs _ (zeroed 38 high omega)))))
+
+  pub entry_39 : Entry (Zero 39) 3 1074791888
+  unfolding update
+  entry_39 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 2 count} (L.decodes_124 cpu) (at_1232 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 0 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 0 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_201 cpu) (at_1234 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 16} 39 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 16) 39 (part layout writable (core.gpr 4 - 16) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 16) _ (part layout writable (core.gpr 4 - 16) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_202 cpu) (at_1236 gate) (S.jmp layout profile cpu 18446744073709550767 omega omega) plain refl (
+      (rest_runs _ (zeroed 39 high omega)))))
+
+  pub entry_40 : Entry (Zero 40) 3 1074791904
+  unfolding update
+  entry_40 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 2 count} (L.decodes_124 cpu) (at_1248 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 0 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 0 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_203 cpu) (at_1250 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 16} 40 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 16) 40 (part layout writable (core.gpr 4 - 16) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 16) _ (part layout writable (core.gpr 4 - 16) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_204 cpu) (at_1252 gate) (S.jmp layout profile cpu 18446744073709550751 omega omega) plain refl (
+      (rest_runs _ (zeroed 40 high omega)))))
+
+  pub entry_41 : Entry (Zero 41) 3 1074791920
+  unfolding update
+  entry_41 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 2 count} (L.decodes_124 cpu) (at_1264 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 0 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 0 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_205 cpu) (at_1266 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 16} 41 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 16) 41 (part layout writable (core.gpr 4 - 16) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 16) _ (part layout writable (core.gpr 4 - 16) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_206 cpu) (at_1268 gate) (S.jmp layout profile cpu 18446744073709550735 omega omega) plain refl (
+      (rest_runs _ (zeroed 41 high omega)))))
+
+  pub entry_42 : Entry (Zero 42) 3 1074791936
+  unfolding update
+  entry_42 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 2 count} (L.decodes_124 cpu) (at_1280 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 0 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 0 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_207 cpu) (at_1282 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 16} 42 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 16) 42 (part layout writable (core.gpr 4 - 16) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 16) _ (part layout writable (core.gpr 4 - 16) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_208 cpu) (at_1284 gate) (S.jmp layout profile cpu 18446744073709550719 omega omega) plain refl (
+      (rest_runs _ (zeroed 42 high omega)))))
+
+  pub entry_43 : Entry (Zero 43) 3 1074791952
+  unfolding update
+  entry_43 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 2 count} (L.decodes_124 cpu) (at_1296 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 0 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 0 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_209 cpu) (at_1298 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 16} 43 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 16) 43 (part layout writable (core.gpr 4 - 16) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 16) _ (part layout writable (core.gpr 4 - 16) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_210 cpu) (at_1300 gate) (S.jmp layout profile cpu 18446744073709550703 omega omega) plain refl (
+      (rest_runs _ (zeroed 43 high omega)))))
+
+  pub entry_44 : Entry (Zero 44) 3 1074791968
+  unfolding update
+  entry_44 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 2 count} (L.decodes_124 cpu) (at_1312 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 0 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 0 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_211 cpu) (at_1314 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 16} 44 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 16) 44 (part layout writable (core.gpr 4 - 16) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 16) _ (part layout writable (core.gpr 4 - 16) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_212 cpu) (at_1316 gate) (S.jmp layout profile cpu 18446744073709550687 omega omega) plain refl (
+      (rest_runs _ (zeroed 44 high omega)))))
+
+  pub entry_45 : Entry (Zero 45) 3 1074791984
+  unfolding update
+  entry_45 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 2 count} (L.decodes_124 cpu) (at_1328 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 0 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 0 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_213 cpu) (at_1330 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 16} 45 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 16) 45 (part layout writable (core.gpr 4 - 16) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 16) _ (part layout writable (core.gpr 4 - 16) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_214 cpu) (at_1332 gate) (S.jmp layout profile cpu 18446744073709550671 omega omega) plain refl (
+      (rest_runs _ (zeroed 45 high omega)))))
+
+  pub entry_46 : Entry (Zero 46) 3 1074792000
+  unfolding update
+  entry_46 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 2 count} (L.decodes_124 cpu) (at_1344 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 0 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 0 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_215 cpu) (at_1346 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 16} 46 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 16) 46 (part layout writable (core.gpr 4 - 16) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 16) _ (part layout writable (core.gpr 4 - 16) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_216 cpu) (at_1348 gate) (S.jmp layout profile cpu 18446744073709550655 omega omega) plain refl (
+      (rest_runs _ (zeroed 46 high omega)))))
+
+  pub entry_47 : Entry (Zero 47) 3 1074792016
+  unfolding update
+  entry_47 rest core count plain same_perm high low writable rest_runs =
+      go layout profile cpu text Then {count = more 2 count} (L.decodes_124 cpu) (at_1360 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 8} 0 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 8) 0 (part layout writable (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout writable (core.gpr 4 - 8) 8 omega omega)) (
+      go layout profile cpu text Then {count = more 1 count} (L.decodes_217 cpu) (at_1362 gate) (S.push_imm layout profile cpu {top = core.gpr 4 - 16} 47 (omega (high, low)) (stores layout same_perm 8 (core.gpr 4 - 16) 47 (part layout writable (core.gpr 4 - 16) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 16) _ (part layout writable (core.gpr 4 - 16) 8 omega omega)) (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_218 cpu) (at_1364 gate) (S.jmp layout profile cpu 18446744073709550639 omega omega) plain refl (
+      (rest_runs _ (zeroed 47 high omega)))))
+

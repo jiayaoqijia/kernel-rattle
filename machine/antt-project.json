@@ -1,0 +1,15 @@
+{
+  "name": "Ring0",
+  "mounts": {
+    "RattleLanguage": "../logic/semantics/language",
+    "RattleLemmas": "../compiler/lemmas",
+    "RattleLists": "../compiler/base/lists",
+    "RattleX86Decoding": "../compiler/backend/refinement/model/decoding",
+    "RattleX86Arithmetic": "../compiler/backend/refinement/model/arithmetic",
+    "RattleX86Words": "../compiler/backend/refinement/model/words",
+    "X86": "../compiler/backend/refinement/model/source/x86",
+    "native": "../antt/lib/native",
+    "std": "../antt/lib"
+  },
+  "native-extensions": ["nat", "char", "string"]
+}
