@@ -8,9 +8,9 @@ from RattleLemmas.Memory use load_bytes, store_bytes, update
 from RattleLemmas.Processor use Core, load, set_flags, set_gpr, set_mem, store
 from Ring0.Stub.Gate use Gate, at_0, at_7, at_13, at_20, at_26, at_30, at_36, at_43, at_49, at_56, at_62, at_67, at_69, at_74,
     at_76, at_81, at_83, at_88, at_90, at_96, at_99, at_102, at_108, at_109, at_110, at_112, at_114, at_116, at_118,
-    at_126, at_134, at_142, at_150, at_168, at_173, at_179, at_185, at_187, at_190, at_192, at_195, at_202, at_207, at_212,
-    at_213, at_215, at_221, at_224, at_228, at_232, at_236, at_240, at_244, at_248, at_252, at_256, at_260, at_264, at_268,
-    at_272, at_276
+    at_126, at_134, at_142, at_150, at_158, at_163, at_168, at_173, at_179, at_185, at_187, at_190, at_192, at_195, at_202,
+    at_207, at_212, at_213, at_215, at_221, at_224, at_228, at_232, at_236, at_240, at_244, at_248, at_252, at_256, at_260,
+    at_264, at_268, at_272, at_276
 use Ring0.Stub.Listing as L
 from Ring0.Stub.Memory use Readable, Writable, loads, part, reads, stores, word, keeps_code, loads_as
 from Ring0.Stub.Row use Row, calm, go, more
@@ -25,7 +25,7 @@ from X86.Config.Profile use Profile
 from X86.Init use Bool, false, true, ◌#◌, ◌≡◌
 from X86.State.Mode use Regs-runsPlainly
 from X86.State.Regs use Regs
-from RattleLemmas.Proofs.Memory use load_bytes-lt, load_bytes-store_bytes, load_bytes-store_bytes_apart, store_bytes_outside
+from RattleLemmas.Proofs.Memory use load_bytes-lt, load_bytes-store_bytes, load_bytes-store_bytes_apart, store_bytes-lt, store_bytes_outside
 from native.Bits use bit_or-lt-two-pow
 from native.Bool use eqb, ltb
 from std.Bool use cond
@@ -36,6 +36,130 @@ from std.Path use ap, refl, sym, ◌∙◌
 -- The flags with which a program goes on: of its own only those that arithmetic sets and the direction, and it can be interrupted.
 abbrev pub entry_flags : ℕ → ℕ
 entry_flags flags = bit_or (bit_and (flags % 2 ^ 32) 0xcd5 % 2 ^ 32) 0x202
+
+-- If the turn is a new one, the timer starts again. That changes no register that matters later.
+pub record Timed (before after : Core stub) : Type 0 where
+  pub same_mem : after.mem ≡ before.mem
+  pub same_perm : after.perm ≡ before.perm
+  pub same_gpr : (n : ℕ) → eqb n 0 ≡ false → after.gpr n ≡ before.gpr n
+
+abbrev pub timer_steps : (old : ℕ) → ℕ
+timer_steps old = cond (eqb old 0) 1 7
+
+abbrev pub timed_steps : (old count : ℕ) → ℕ
+timed_steps old count = suc (more (timer_steps old) count)
+
+-- Where the program's tables and its vector registers lie.
+pub record Aimed (before after : Core stub) : Type 0 where
+  pub same_mem : after.mem ≡ before.mem
+  pub same_perm : after.perm ≡ before.perm
+  pub root : after.gpr 6 ≡ 0x44000000 + before.gpr 1 * 0x203000
+  pub area : after.gpr 1 ≡ 0x40206000 + before.gpr 1 * 1024
+  pub same_gpr : (n : ℕ) → eqb n 0 ≡ false → eqb n 1 ≡ false → eqb n 6 ≡ false → after.gpr n ≡ before.gpr n
+
+-- What the kernel leaves for the way back: its own registers on its stack, and four notes.
+pub record Left (sp frame area : ℕ) (gpr : ℕ → ℕ) (memory : ℕ → ℕ) : Type 0 where
+  pub rbx : word memory (sp - 8) ≡ gpr 3
+  pub rbp : word memory (sp - 16) ≡ gpr 5
+  pub r12 : word memory (sp - 24) ≡ gpr 12
+  pub r13 : word memory (sp - 32) ≡ gpr 13
+  pub r14 : word memory (sp - 40) ≡ gpr 14
+  pub r15 : word memory (sp - 48) ≡ gpr 15
+  pub stack : word memory 0x4020e468 ≡ sp - 48
+  pub trap_stack : word memory 0x4020e404 ≡ sp - 48
+  pub frame_note : word memory 0x4020e478 ≡ frame
+  pub area_note : word memory 0x4020e480 ≡ area
+  pub flag : load_bytes memory 1 0x4020e488 ≡ 1
+
+abbrev put_away : (sp frame area : ℕ) (gpr memory : ℕ → ℕ) → ℕ → ℕ
+put_away sp frame area gpr memory = store_bytes (store_bytes (store_bytes (store_bytes (store_bytes (store_bytes (store_bytes (store_bytes (store_bytes (store_bytes (store_bytes memory 8 (sp - 8) (gpr 3)) 8 (sp - 16) (gpr 5)) 8 (sp - 24) (gpr 12)) 8 (sp - 32) (gpr 13)) 8 (sp - 40) (gpr 14)) 8 (sp - 48) (gpr 15)) 8 0x4020e468 (sp - 48)) 8 0x4020e404 (sp - 48)) 8 0x4020e478 frame) 8 0x4020e480 area) 1 0x4020e488 1
+
+-- After the kernel has put its registers away.
+pub record Saved (before after : Core stub) : Type 0 where
+  pub same_perm : after.perm ≡ before.perm
+  pub sp : after.gpr 4 ≡ before.gpr 4 - 48
+  pub same_gpr : (n : ℕ) → eqb n 4 ≡ false → after.gpr n ≡ before.gpr n
+  pub left : Left (before.gpr 4) (before.gpr 7) (before.gpr 1) before.gpr after.mem
+  pub are_bytes : ((address : ℕ) → before.mem address < 256) → (address : ℕ) → after.mem address < 256
+  pub elsewhere : (address : ℕ)
+      → (address < before.gpr 4 - 48) ⊎ (before.gpr 4 ≤ address)
+      → (address < 0x4020e404) ⊎ (0x4020e489 ≤ address)
+      → after.mem address ≡ before.mem address
+
+-- The five words that `iretq` takes.
+pub record Ready (before after : Core stub) : Type 0 where
+  pub same_vec : after.vec ≡ before.vec
+  pub same_high : after.high ≡ before.high
+  pub same_perm : after.perm ≡ before.perm
+  pub sp : after.gpr 4 ≡ before.gpr 4 - 40
+  pub same_frame : after.gpr 7 ≡ before.gpr 7
+  pub rip : word after.mem (before.gpr 4 - 40) ≡ word before.mem (before.gpr 7 + 128)
+  pub code : word after.mem (before.gpr 4 - 32) ≡ 0x23
+  pub flags : word after.mem (before.gpr 4 - 24) ≡ entry_flags (word before.mem (before.gpr 7 + 136))
+  pub stack : word after.mem (before.gpr 4 - 16) ≡ word before.mem (before.gpr 7 + 56)
+  pub data_ : word after.mem (before.gpr 4 - 8) ≡ 0x1b
+  pub elsewhere : (address : ℕ) → (address < before.gpr 4 - 40) ⊎ (before.gpr 4 ≤ address) → after.mem address ≡ before.mem address
+
+abbrev five_words : (top frame : ℕ) (memory : ℕ → ℕ) → ℕ → ℕ
+five_words top frame memory =
+    store_bytes (store_bytes (store_bytes (store_bytes (store_bytes memory 8 (top - 8) 0x1b)
+      8 (top - 16) (word memory (frame + 56)))
+      8 (top - 24) (entry_flags (word memory (frame + 136))))
+      8 (top - 32) 0x23)
+      8 (top - 40) (word memory (frame + 128))
+
+-- Every general register but the stack's is the program's own.
+pub record Loaded (before after : Core stub) : Type 0 where
+  pub same_vec : after.vec ≡ before.vec
+  pub same_high : after.high ≡ before.high
+  pub same_mem : after.mem ≡ before.mem
+  pub same_perm : after.perm ≡ before.perm
+  pub sp : after.gpr 4 ≡ before.gpr 4
+  pub rax : after.gpr 0 ≡ word before.mem (before.gpr 7 + 0)
+  pub rbx : after.gpr 3 ≡ word before.mem (before.gpr 7 + 8)
+  pub rcx : after.gpr 1 ≡ word before.mem (before.gpr 7 + 16)
+  pub rdx : after.gpr 2 ≡ word before.mem (before.gpr 7 + 24)
+  pub rsi : after.gpr 6 ≡ word before.mem (before.gpr 7 + 32)
+  pub rbp : after.gpr 5 ≡ word before.mem (before.gpr 7 + 48)
+  pub r8 : after.gpr 8 ≡ word before.mem (before.gpr 7 + 64)
+  pub r9 : after.gpr 9 ≡ word before.mem (before.gpr 7 + 72)
+  pub r10 : after.gpr 10 ≡ word before.mem (before.gpr 7 + 80)
+  pub r11 : after.gpr 11 ≡ word before.mem (before.gpr 7 + 88)
+  pub r12 : after.gpr 12 ≡ word before.mem (before.gpr 7 + 96)
+  pub r13 : after.gpr 13 ≡ word before.mem (before.gpr 7 + 104)
+  pub r14 : after.gpr 14 ≡ word before.mem (before.gpr 7 + 112)
+  pub r15 : after.gpr 15 ≡ word before.mem (before.gpr 7 + 120)
+  pub rdi : after.gpr 7 ≡ word before.mem (before.gpr 7 + 40)
+
+-- The base of `fs` is the program's, and the tables are its own.
+pub record Switched (before after : Core stub) : Type 0 where
+  pub same_vec : after.vec ≡ before.vec
+  pub same_high : after.high ≡ before.high
+  pub same_mem : after.mem ≡ before.mem
+  pub same_perm : after.perm ≡ before.perm
+  pub same_gpr : (n : ℕ) → eqb n 0 ≡ false → eqb n 1 ≡ false → eqb n 2 ≡ false → after.gpr n ≡ before.gpr n
+
+pub record Halved (before after : Core stub) : Type 0 where
+  pub same_mem : after.mem ≡ before.mem
+  pub same_perm : after.perm ≡ before.perm
+  pub low_half : after.gpr 0 ≡ 7
+  pub high_half : after.gpr 2 ≡ 0
+  pub same_gpr : (n : ℕ) → eqb n 0 ≡ false → eqb n 2 ≡ false → after.gpr n ≡ before.gpr n
+
+mod _ (layout : Layout) where
+  -- The kernel's stack and notes, and that they lie apart.
+  pub record Room (sp : ℕ) : Type 0 where
+    pub high : 8192 ≤ sp
+    pub low : sp < 2 ^ 47
+    pub stack : Writable layout (sp - 96) 96
+    pub notes : Writable layout 0x40205000 0x9489
+    pub apart : (sp ≤ 0x40205000) ⊎ (0x4020e489 ≤ sp - 96)
+
+  -- The program's registers, as the kernel has them, lie apart from what the way in writes.
+  pub record Frame (frame top : ℕ) : Type 0 where
+    pub low : frame + 176 < 2 ^ 47
+    pub readable : Readable layout frame 176
+    pub apart : (frame + 176 ≤ top - 40) ⊎ (top ≤ frame)
 
 mod _ {layout : Layout} {profile : Profile} {cpu : CpuModel} {text : ℕ → ℕ} {Then : Regs → Contents → Type 0}
     (gate : Gate layout text) where
@@ -61,15 +185,6 @@ mod _ {layout : Layout} {profile : Profile} {cpu : CpuModel} {text : ℕ → ℕ
       calm layout profile cpu text Then {count = more 1 count} (L.decodes_8 cpu) (at_49 gate) (S.cmp_imm64 layout profile cpu 0x3f000000 S.is_r9) plain refl (
       calm layout profile cpu text Then {count = more 0 count} (L.decodes_9 cpu) (at_56 gate) (S.jne_not_taken layout profile cpu 1314 (rw space refl)) plain refl (
       rest_runs _))))))))))
-
-  -- If the turn is a new one, the timer starts again. That changes no register that matters later.
-  pub record Timed (before after : Core stub) : Type 0 where
-    pub same_mem : after.mem ≡ before.mem
-    pub same_perm : after.perm ≡ before.perm
-    pub same_gpr : (n : ℕ) → eqb n 0 ≡ false → after.gpr n ≡ before.gpr n
-
-  abbrev pub timer_steps : (old : ℕ) → ℕ
-  timer_steps old = cond (eqb old 0) 1 7
 
   pub timer : {rest : Regs} {core : Core stub} {count : ℕ}
       → Regs-runsPlainly rest ≡ true
@@ -107,14 +222,6 @@ mod _ {layout : Layout} {profile : Profile} {cpu : CpuModel} {text : ℕ → ℕ
         calm layout profile cpu text Then {count = more 0 count} (L.decodes_15 cpu) (at_88 gate) (S.out_imm8 layout profile cpu 64 level) plain refl (
         (rest_runs _ (record { same_mem = refl; same_perm = refl; same_gpr = others }))))))))))
 
-  -- Where the program's tables and its vector registers lie.
-  pub record Aimed (before after : Core stub) : Type 0 where
-    pub same_mem : after.mem ≡ before.mem
-    pub same_perm : after.perm ≡ before.perm
-    pub root : after.gpr 6 ≡ 0x44000000 + before.gpr 1 * 0x203000
-    pub area : after.gpr 1 ≡ 0x40206000 + before.gpr 1 * 1024
-    pub same_gpr : (n : ℕ) → eqb n 0 ≡ false → eqb n 1 ≡ false → eqb n 6 ≡ false → after.gpr n ≡ before.gpr n
-
   pub aims : {rest : Regs} {core : Core stub} {count : ℕ}
       → Regs-runsPlainly rest ≡ true
       → core.gpr 6 ≡ 0x44000000
@@ -135,40 +242,15 @@ mod _ {layout : Layout} {profile : Profile} {cpu : CpuModel} {text : ℕ → ℕ
         same_gpr = λ n a b c. rw (a, b, c) refl;
       }))))))
 
-  -- What the kernel leaves for the way back: its own registers on its stack, and four notes.
-  pub record Left (sp frame area : ℕ) (gpr : ℕ → ℕ) (memory : ℕ → ℕ) : Type 0 where
-    pub rbx : word memory (sp - 8) ≡ gpr 3
-    pub rbp : word memory (sp - 16) ≡ gpr 5
-    pub r12 : word memory (sp - 24) ≡ gpr 12
-    pub r13 : word memory (sp - 32) ≡ gpr 13
-    pub r14 : word memory (sp - 40) ≡ gpr 14
-    pub r15 : word memory (sp - 48) ≡ gpr 15
-    pub stack : word memory 0x4020e468 ≡ sp - 48
-    pub trap_stack : word memory 0x4020e404 ≡ sp - 48
-    pub frame_note : word memory 0x4020e478 ≡ frame
-    pub area_note : word memory 0x4020e480 ≡ area
-    pub flag : load_bytes memory 1 0x4020e488 ≡ 1
-
-  -- The kernel's stack and notes, and that they lie apart.
-  pub record Room (sp : ℕ) : Type 0 where
-    pub high : 4096 ≤ sp
-    pub low : sp < 2 ^ 47
-    pub stack : Writable layout (sp - 96) 96
-    pub notes : Writable layout 0x40205000 0x9489
-    pub apart : (sp ≤ 0x40205000) ⊎ (0x4020e489 ≤ sp - 96)
-
-  abbrev put_away : (sp frame area : ℕ) (gpr memory : ℕ → ℕ) → ℕ → ℕ
-  put_away sp frame area gpr memory = store_bytes (store_bytes (store_bytes (store_bytes (store_bytes (store_bytes (store_bytes (store_bytes (store_bytes (store_bytes (store_bytes memory 8 (sp - 8) (gpr 3)) 8 (sp - 16) (gpr 5)) 8 (sp - 24) (gpr 12)) 8 (sp - 32) (gpr 13)) 8 (sp - 40) (gpr 14)) 8 (sp - 48) (gpr 15)) 8 0x4020e468 (sp - 48)) 8 0x4020e404 (sp - 48)) 8 0x4020e478 frame) 8 0x4020e480 area) 1 0x4020e488 1
-
-  left_there : (sp frame area : ℕ) (gpr memory : ℕ → ℕ) → Room sp → ((n : ℕ) → n < 16 → gpr n < 2 ^ 64) → frame < 2 ^ 64 → area < 2 ^ 64
+  left_there : (sp frame area : ℕ) (gpr memory : ℕ → ℕ) → Room layout sp → ((n : ℕ) → n < 16 → eqb n 0 ≡ false → gpr n < 2 ^ 64) → frame < 2 ^ 64 → area < 2 ^ 64
       → Left sp frame area gpr (put_away sp frame area gpr memory)
   left_there sp frame area gpr memory room fits frame_fits area_fits = record {
-    rbx = grind only (load_bytes-store_bytes, load_bytes-store_bytes_apart, room.high, room.low, room.apart, fits 3 omega);
-    rbp = grind only (load_bytes-store_bytes, load_bytes-store_bytes_apart, room.high, room.low, room.apart, fits 5 omega);
-    r12 = grind only (load_bytes-store_bytes, load_bytes-store_bytes_apart, room.high, room.low, room.apart, fits 12 omega);
-    r13 = grind only (load_bytes-store_bytes, load_bytes-store_bytes_apart, room.high, room.low, room.apart, fits 13 omega);
-    r14 = grind only (load_bytes-store_bytes, load_bytes-store_bytes_apart, room.high, room.low, room.apart, fits 14 omega);
-    r15 = grind only (load_bytes-store_bytes, load_bytes-store_bytes_apart, room.high, room.low, room.apart, fits 15 omega);
+    rbx = grind only (load_bytes-store_bytes, load_bytes-store_bytes_apart, room.high, room.low, room.apart, fits 3 omega refl);
+    rbp = grind only (load_bytes-store_bytes, load_bytes-store_bytes_apart, room.high, room.low, room.apart, fits 5 omega refl);
+    r12 = grind only (load_bytes-store_bytes, load_bytes-store_bytes_apart, room.high, room.low, room.apart, fits 12 omega refl);
+    r13 = grind only (load_bytes-store_bytes, load_bytes-store_bytes_apart, room.high, room.low, room.apart, fits 13 omega refl);
+    r14 = grind only (load_bytes-store_bytes, load_bytes-store_bytes_apart, room.high, room.low, room.apart, fits 14 omega refl);
+    r15 = grind only (load_bytes-store_bytes, load_bytes-store_bytes_apart, room.high, room.low, room.apart, fits 15 omega refl);
     stack = grind only (load_bytes-store_bytes, load_bytes-store_bytes_apart, room.high, room.low, room.apart);
     trap_stack = grind only (load_bytes-store_bytes, load_bytes-store_bytes_apart, room.high, room.low, room.apart);
     frame_note = grind only (load_bytes-store_bytes, load_bytes-store_bytes_apart, room.high, room.low, room.apart, frame_fits);
@@ -176,34 +258,27 @@ mod _ {layout : Layout} {profile : Profile} {cpu : CpuModel} {text : ℕ → ℕ
     flag = grind only (load_bytes-store_bytes, load_bytes-store_bytes_apart, room.high, room.low, room.apart);
   }
 
-  elsewhere_same : (sp frame area : ℕ) (gpr memory : ℕ → ℕ) → Room sp → (address : ℕ)
+  put_away_bytes : (sp frame area : ℕ) (gpr memory : ℕ → ℕ) → ((address : ℕ) → memory address < 256)
+      → (address : ℕ) → put_away sp frame area gpr memory address < 256
+  put_away_bytes sp frame area gpr memory are_bytes = store_bytes-lt _ _ _ _ (store_bytes-lt _ _ _ _ (store_bytes-lt _ _ _ _ (store_bytes-lt _ _ _ _ (store_bytes-lt _ _ _ _ (store_bytes-lt _ _ _ _ (store_bytes-lt _ _ _ _ (store_bytes-lt _ _ _ _ (store_bytes-lt _ _ _ _ (store_bytes-lt _ _ _ _ (store_bytes-lt _ _ _ _ are_bytes))))))))))
+
+  elsewhere_same : (sp frame area : ℕ) (gpr memory : ℕ → ℕ) → Room layout sp → (address : ℕ)
       → (address < sp - 48) ⊎ (sp ≤ address)
       → (address < 0x4020e404) ⊎ (0x4020e489 ≤ address)
       → put_away sp frame area gpr memory address ≡ memory address
   elsewhere_same sp frame area gpr memory room address stack notes =
       grind only (store_bytes_outside, room.high, room.low, stack, notes)
 
-  -- After the kernel has put its registers away.
-  pub record Saved (before after : Core stub) : Type 0 where
-    pub same_perm : after.perm ≡ before.perm
-    pub sp : after.gpr 4 ≡ before.gpr 4 - 48
-    pub same_gpr : (n : ℕ) → eqb n 4 ≡ false → after.gpr n ≡ before.gpr n
-    pub left : Left (before.gpr 4) (before.gpr 7) (before.gpr 1) before.gpr after.mem
-    pub elsewhere : (address : ℕ)
-        → (address < before.gpr 4 - 48) ⊎ (before.gpr 4 ≤ address)
-        → (address < 0x4020e404) ⊎ (0x4020e489 ≤ address)
-        → after.mem address ≡ before.mem address
-
   pub saves : {rest : Regs} {core : Core stub} {count : ℕ}
       → Regs-runsPlainly rest ≡ true
       → core.perm ≡ layout.permissions
-      → ((n : ℕ) → n < 16 → core.gpr n < 2 ^ 64)
-      → Room (core.gpr 4)
+      → ((n : ℕ) → n < 16 → eqb n 0 ≡ false → core.gpr n < 2 ^ 64)
+      → Room layout (core.gpr 4)
       → ((after : Core stub) → Saved core after → Row layout profile cpu text Then count rest after 0x4010019e)
       → Row layout profile cpu text Then (more 11 count) rest core 0x4010016c
   unfolding update
   saves {rest} {core} {count} plain same_perm fits room rest_runs =
-      let bounds : (4096 ≤ core.gpr 4) × (core.gpr 4 < 2 ^ 47) = (room.high, room.low) in
+      let bounds : (4096 ≤ core.gpr 4) × (core.gpr 4 < 2 ^ 47) = (omega room.high, room.low) in
       go layout profile cpu text Then {count = more 10 count} (L.decodes_21 cpu) (at_108 gate) (S.push_reg layout profile cpu {top = core.gpr 4 - 8} S.is_rbx (omega bounds) (stores layout same_perm 8 (core.gpr 4 - 8) (core.gpr 3) (part layout room.stack (core.gpr 4 - 8) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 8) _ (part layout room.stack (core.gpr 4 - 8) 8 omega omega)) (
       go layout profile cpu text Then {count = more 9 count} (L.decodes_22 cpu) (at_109 gate) (S.push_reg layout profile cpu {top = core.gpr 4 - 16} S.is_rbp (omega bounds) (stores layout same_perm 8 (core.gpr 4 - 16) (core.gpr 5) (part layout room.stack (core.gpr 4 - 16) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 16) _ (part layout room.stack (core.gpr 4 - 16) 8 omega omega)) (
       go layout profile cpu text Then {count = more 8 count} (L.decodes_23 cpu) (at_110 gate) (S.push_reg layout profile cpu {top = core.gpr 4 - 24} S.is_r12 (omega bounds) (stores layout same_perm 8 (core.gpr 4 - 24) (core.gpr 12) (part layout room.stack (core.gpr 4 - 24) 8 omega omega))) plain (keeps_code layout _ 8 (core.gpr 4 - 24) _ (part layout room.stack (core.gpr 4 - 24) 8 omega omega)) (
@@ -219,35 +294,10 @@ mod _ {layout : Layout} {profile : Profile} {cpu : CpuModel} {text : ℕ → ℕ
         same_perm = refl;
         sp = refl;
         same_gpr = λ n a. rw a refl;
-        left = left_there (core.gpr 4) (core.gpr 7) (core.gpr 1) core.gpr core.mem room fits (fits 7 omega) (fits 1 omega);
+        left = left_there (core.gpr 4) (core.gpr 7) (core.gpr 1) core.gpr core.mem room fits (fits 7 omega refl) (fits 1 omega refl);
+        are_bytes = put_away_bytes (core.gpr 4) (core.gpr 7) (core.gpr 1) core.gpr core.mem;
         elsewhere = elsewhere_same (core.gpr 4) (core.gpr 7) (core.gpr 1) core.gpr core.mem room;
       })))))))))))))
-
-  -- The program's registers, as the kernel has them, lie apart from what the way in writes.
-  pub record Frame (frame top : ℕ) : Type 0 where
-    pub low : frame + 176 < 2 ^ 47
-    pub readable : Readable layout frame 176
-    pub apart : (frame + 176 ≤ top - 40) ⊎ (top ≤ frame)
-
-  -- The five words that `iretq` takes.
-  pub record Ready (before after : Core stub) : Type 0 where
-    pub same_perm : after.perm ≡ before.perm
-    pub sp : after.gpr 4 ≡ before.gpr 4 - 40
-    pub same_frame : after.gpr 7 ≡ before.gpr 7
-    pub rip : word after.mem (before.gpr 4 - 40) ≡ word before.mem (before.gpr 7 + 128)
-    pub code : word after.mem (before.gpr 4 - 32) ≡ 0x23
-    pub flags : word after.mem (before.gpr 4 - 24) ≡ entry_flags (word before.mem (before.gpr 7 + 136))
-    pub stack : word after.mem (before.gpr 4 - 16) ≡ word before.mem (before.gpr 7 + 56)
-    pub data_ : word after.mem (before.gpr 4 - 8) ≡ 0x1b
-    pub elsewhere : (address : ℕ) → (address < before.gpr 4 - 40) ⊎ (before.gpr 4 ≤ address) → after.mem address ≡ before.mem address
-
-  abbrev five_words : (top frame : ℕ) (memory : ℕ → ℕ) → ℕ → ℕ
-  five_words top frame memory =
-      store_bytes (store_bytes (store_bytes (store_bytes (store_bytes memory 8 (top - 8) 0x1b)
-        8 (top - 16) (word memory (frame + 56)))
-        8 (top - 24) (entry_flags (word memory (frame + 136))))
-        8 (top - 32) 0x23)
-        8 (top - 40) (word memory (frame + 128))
 
   flags_fit : (flags : ℕ) → entry_flags flags < 2 ^ 64
   flags_fit flags =
@@ -278,7 +328,7 @@ mod _ {layout : Layout} {profile : Profile} {cpu : CpuModel} {text : ℕ → ℕ
       → 4096 ≤ core.gpr 4
       → core.gpr 4 < 2 ^ 47
       → Writable layout (core.gpr 4 - 40) 40
-      → Frame (core.gpr 7) (core.gpr 4)
+      → Frame layout (core.gpr 7) (core.gpr 4)
       → ((address : ℕ) → core.mem address < 256)
       → ((after : Core stub) → Ready core after → Row layout profile cpu text Then count rest after 0x401001dd)
       → Row layout profile cpu text Then (more 8 count) rest core 0x401001be
@@ -307,6 +357,8 @@ mod _ {layout : Layout} {profile : Profile} {cpu : CpuModel} {text : ℕ → ℕ
       go layout profile cpu text Then {count = more 1 count} (L.decodes_46 cpu) (at_213 gate) (S.push_imm layout profile cpu {top = top - 32} 0x23 (omega (high, low)) (stores layout same_perm 8 (top - 32) _ (part layout writable (top - 32) 8 omega omega))) plain (keeps_code layout _ 8 (top - 32) _ (part layout writable (top - 32) 8 omega omega)) (
       go layout profile cpu text Then {count = more 0 count} (L.decodes_47 cpu) (at_215 gate) (S.push_mem layout profile cpu {top = top - 40} (S.is_off IsFlat.ds 128 S.is_rdi) (loads_as layout {core = set_mem core (store_bytes (store_bytes (store_bytes (store_bytes core.mem 8 (top - 8) 0x1b) 8 (top - 16) (word core.mem (frame + 56))) 8 (top - 24) (entry_flags (word core.mem (frame + 136)))) 8 (top - 32) 0x23)} same_perm 8 (frame + 128) (omega far) (frame_word 128 omega) three) (omega (high, low)) (stores layout same_perm 8 (top - 40) _ (part layout writable (top - 40) 8 omega omega))) plain (keeps_code layout _ 8 (top - 40) _ (part layout writable (top - 40) 8 omega omega)) (
       (rest_runs _ (record {
+        same_vec = refl;
+        same_high = refl;
         same_perm = refl;
         sp = refl;
         same_frame = refl;
@@ -317,27 +369,6 @@ mod _ {layout : Layout} {profile : Profile} {cpu : CpuModel} {text : ℕ → ℕ
         data_ = made.4;
         elsewhere = five_elsewhere top frame core.mem high;
       }))))))))))
-
-  -- Every general register but the stack's is the program's own.
-  pub record Loaded (before after : Core stub) : Type 0 where
-    pub same_mem : after.mem ≡ before.mem
-    pub same_perm : after.perm ≡ before.perm
-    pub sp : after.gpr 4 ≡ before.gpr 4
-    pub rax : after.gpr 0 ≡ word before.mem (before.gpr 7 + 0)
-    pub rbx : after.gpr 3 ≡ word before.mem (before.gpr 7 + 8)
-    pub rcx : after.gpr 1 ≡ word before.mem (before.gpr 7 + 16)
-    pub rdx : after.gpr 2 ≡ word before.mem (before.gpr 7 + 24)
-    pub rsi : after.gpr 6 ≡ word before.mem (before.gpr 7 + 32)
-    pub rbp : after.gpr 5 ≡ word before.mem (before.gpr 7 + 48)
-    pub r8 : after.gpr 8 ≡ word before.mem (before.gpr 7 + 64)
-    pub r9 : after.gpr 9 ≡ word before.mem (before.gpr 7 + 72)
-    pub r10 : after.gpr 10 ≡ word before.mem (before.gpr 7 + 80)
-    pub r11 : after.gpr 11 ≡ word before.mem (before.gpr 7 + 88)
-    pub r12 : after.gpr 12 ≡ word before.mem (before.gpr 7 + 96)
-    pub r13 : after.gpr 13 ≡ word before.mem (before.gpr 7 + 104)
-    pub r14 : after.gpr 14 ≡ word before.mem (before.gpr 7 + 112)
-    pub r15 : after.gpr 15 ≡ word before.mem (before.gpr 7 + 120)
-    pub rdi : after.gpr 7 ≡ word before.mem (before.gpr 7 + 40)
 
   pub registers : {rest : Regs} {core : Core stub} {count : ℕ}
       → Regs-runsPlainly rest ≡ true
@@ -367,6 +398,8 @@ mod _ {layout : Layout} {profile : Profile} {cpu : CpuModel} {text : ℕ → ℕ
       calm layout profile cpu text Then {count = more 1 count} (L.decodes_61 cpu) (at_272 gate) (S.mov_load64 layout profile cpu S.is_r15 (S.is_off IsFlat.ds 120 S.is_rdi) (has 120 omega)) plain refl (
       calm layout profile cpu text Then {count = more 0 count} (L.decodes_62 cpu) (at_276 gate) (S.mov_load64 layout profile cpu S.is_rdi (S.is_off IsFlat.ds 40 S.is_rdi) (has 40 omega)) plain refl (
       (rest_runs _ (record {
+        same_vec = refl;
+        same_high = refl;
         same_mem = refl;
         same_perm = refl;
         sp = refl;
@@ -386,12 +419,6 @@ mod _ {layout : Layout} {profile : Profile} {cpu : CpuModel} {text : ℕ → ℕ
         r15 = refl;
         rdi = refl;
       })))))))))))))))))
-
-  -- The base of `fs` is the program's, and the tables are its own.
-  pub record Switched (before after : Core stub) : Type 0 where
-    pub same_mem : after.mem ≡ before.mem
-    pub same_perm : after.perm ≡ before.perm
-    pub same_gpr : (n : ℕ) → eqb n 0 ≡ false → eqb n 1 ≡ false → eqb n 2 ≡ false → after.gpr n ≡ before.gpr n
 
   halves : (memory : ℕ → ℕ) (address : ℕ) → load_bytes memory 4 (address + 4) * 2 ^ 32 + load_bytes memory 4 address ≡ word memory address
   unfolding load_bytes
@@ -430,4 +457,14 @@ mod _ {layout : Layout} {profile : Profile} {cpu : CpuModel} {text : ℕ → ℕ
       calm layout profile cpu text Then {count = more 2 count} (L.decodes_37 cpu) (at_179 gate) (S.mov_load32 layout profile cpu S.is_rdx (S.is_off IsFlat.ds 172 S.is_rdi) (loads_as layout {core = core} same_perm 4 (frame + 172) (omega far) (half 172 omega) refl)) plain refl (
       calm layout profile cpu text Then {count = more 1 count} (L.decodes_38 cpu) (at_185 gate) (Y.set_fs_base base system refl joined low) (plain_base) refl (
       calm layout profile cpu text Then {count = more 0 count} (L.decodes_39 cpu) (at_187 gate) (Y.load_root_from_rsi root (Y.fs_base_system (ofNat 64 base) system) has_root aligned (omega small) (Y.is_physical cpu root small)) (Y.root_plain root ∙ plain_base) refl (
-      (rest_runs _ (record { same_mem = refl; same_perm = refl; same_gpr = λ n a b c. rw (a, b, c) refl })))))))
+      (rest_runs _ (record { same_vec = refl; same_high = refl; same_mem = refl; same_perm = refl; same_gpr = λ n a b c. rw (a, b, c) refl })))))))
+
+  pub arms : {rest : Regs} {core : Core stub} {count : ℕ}
+      → Regs-runsPlainly rest ≡ true
+      → ((after : Core stub) → Halved core after → Row layout profile cpu text Then count rest after 0x401001a5)
+      → Row layout profile cpu text Then (more 2 count) rest core 0x4010019e
+  unfolding update
+  arms {rest} {core} {count} plain rest_runs =
+      calm layout profile cpu text Then {count = more 1 count} (L.decodes_32 cpu) (at_158 gate) (S.mov_imm32 layout profile cpu 7 S.is_rax) plain refl (
+      calm layout profile cpu text Then {count = more 0 count} (L.decodes_33 cpu) (at_163 gate) (S.xor_self32 layout profile cpu S.is_rdx) plain refl (
+      (rest_runs _ (record { same_mem = refl; same_perm = refl; low_half = refl; high_half = refl; same_gpr = λ n a b. rw (a, b) refl }))))

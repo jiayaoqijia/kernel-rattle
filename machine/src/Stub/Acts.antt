@@ -1,0 +1,254 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- `Wp` for a processor that starts in any state, also in a program's: no request goes wrong, nothing faults, nothing is stuck.
+
+from Prim.Native.Nat use ℕ
+from Ring0.Execution.Environment use Post
+from Ring0.Execution.Proofs.Trees use
+    TreeWp-anyUpTo, TreeWp-attempt, TreeWp-bind, TreeWp-request, TreeWp-ret, TreeWp_weaken,
+    TreeWp_weaken_both
+from Ring0.Execution.Trees use Allows, IsAnswer, Space, TreeWp, memory_after
+from Ring0.Execution.User use Yields
+from X86.Base.Address use Contents
+from X86.Config.Choice use Choice
+from X86.Config.Config use CpuModel
+from X86.Config.Quirk use Quirk, liftedBy
+from X86.Init use Bool, Option, false, inr, none, refl, some, true, if◌then◌else◌, ◌≡◌, ◌⊎◌
+from X86.Machine.Memory use Fence
+use X86.Machine.Prog
+from X86.Machine.Prog use Prog
+from X86.Machine.Request use Req, Req-Ans
+use X86.Sem.Access
+use X86.Sem.Sem
+from X86.Sem.Sem use Sem, ◌>>=◌
+from X86.State.Interrupt use Exception
+from X86.State.Regs use Regs
+
+pub record Acts (space : Space) (context : Sem.Env) {A : Type 0} (action : Sem A) (regs : Regs)
+    (memory : Contents) (Then : Post A) : Type 0 where
+  pub out : TreeWp space (λ _ _. ⊥) (action context regs) memory λ result. Then result.0 result.1
+
+mod _ {space : Space} {context : Sem.Env} {regs : Regs} {memory : Contents} where
+  mod _ {A : Type 0} {Then : Post A} where
+    pub Acts_weaken : {action : Sem A} {Old : Post A}
+        → Acts space context action regs memory Old
+        → ((result : A) (after : Regs) (last : Contents)
+            → Old result after last
+            → Then result after last)
+        → Acts space context action regs memory Then
+    Acts_weaken holds implies = record { out = TreeWp_weaken holds.out λ it. implies it.0 it.1 }
+
+    pub Acts-Yields : {action : Sem A} {result : A}
+        → Yields context regs action result
+        → Then result regs memory
+        → Acts space context action regs memory Then
+    Acts-Yields yields rest = record { out = rw yields.out (TreeWp-ret rest) }
+
+    pub Acts-pure : {result : A}
+        → Then result regs memory
+        → Acts space context (Sem.pure result) regs memory Then
+    unfolding Sem.pure
+    Acts-pure rest = record { out = TreeWp-ret rest }
+
+    pub Acts-bind : {B : Type 0} {first : Sem B} {second : B → Sem A}
+        → Acts space context first regs memory
+            (λ result after last. Acts space context (second result) after last Then)
+        → Acts space context (◌>>=◌ first second) regs memory Then
+    unfolding ◌>>=◌
+    Acts-bind holds = record { out = TreeWp-bind (TreeWp_weaken holds.out λ _ _ rest. rest.out) }
+
+    pub Acts-if : (test : Bool) {yes no : Sem A}
+        → (test ≡ true → Acts space context yes regs memory Then)
+        → (test ≡ false → Acts space context no regs memory Then)
+        → Acts space context (if test then yes else no) regs memory Then
+    Acts-if true on_true _ = on_true refl
+    Acts-if false _ on_false = on_false refl
+
+    pub Acts-yes : {test : Bool} {yes no : Sem A}
+        → test ≡ true
+        → Acts space context yes regs memory Then
+        → Acts space context (if test then yes else no) regs memory Then
+    Acts-yes {test} holds rest =
+        Acts-if test (λ _. rest) λ fails. absurd (grind_qf only (holds, fails))
+
+    pub Acts-no : {test : Bool} {yes no : Sem A}
+        → test ≡ false
+        → Acts space context no regs memory Then
+        → Acts space context (if test then yes else no) regs memory Then
+    Acts-no {test} fails rest =
+        Acts-if test (λ holds. absurd (grind_qf only (holds, fails))) λ _. rest
+
+    pub Acts-lift : {tree : Prog A}
+        → TreeWp space (λ _ _. ⊥) tree memory (λ result. Then result regs)
+        → Acts space context (Sem.lift tree) regs memory Then
+    unfolding Sem.lift
+    Acts-lift holds = record { out = TreeWp-bind (TreeWp_weaken holds λ _ _ rest. TreeWp-ret rest) }
+
+  mod _ where
+    unfolding Sem.regs Sem.cpu Sem.startRegs Sem.detach
+
+    pub Acts-regs :
+        {Then : Post Regs} → Then regs regs memory → Acts space context Sem.regs regs memory Then
+    Acts-regs = Acts-Yields (record { out = refl })
+
+    pub Acts-startRegs : {Then : Post Regs}
+        → Then context.start regs memory
+        → Acts space context Sem.startRegs regs memory Then
+    Acts-startRegs = Acts-Yields (record { out = refl })
+
+    pub Acts-cpu : {Then : Post CpuModel}
+        → Then context.cpu regs memory
+        → Acts space context Sem.cpu regs memory Then
+    Acts-cpu = Acts-Yields (record { out = refl })
+
+    pub Acts-detach : {A : Type 0} (action : Sem A) {Then : Post (Prog A)}
+        → Then (Prog.bind (action context regs) λ it. Prog.ret it.0) regs memory
+        → Acts space context (Sem.detach action) regs memory Then
+    Acts-detach _ = Acts-Yields (record { out = refl })
+
+  -- ## Asking the machine
+
+  pub Acts-ask : (request : Req) {Then : Post (Req-Ans request)}
+      → Allows space request
+      → ((answer : Req-Ans request)
+          → IsAnswer space memory request answer
+          → Then answer regs (memory_after request memory))
+      → Acts space context (Sem.ask request) regs memory Then
+  unfolding Sem.ask
+  Acts-ask request allowed rest = Acts-lift (TreeWp-request request allowed rest)
+
+  mod _ {Then : Post Bool} where
+    pub Acts-anyBool :
+        ((answer : Bool) → Then answer regs memory)
+        → Acts space context Sem.anyBool regs memory Then
+    unfolding Sem.anyBool Prog.anyBool
+    Acts-anyBool rest = Acts-lift (TreeWp-bind (TreeWp-anyUpTo 1 λ _ _. TreeWp-ret (rest _)))
+
+    pub Acts-shows : (choice : Choice)
+        → ((answer : Bool) → Then answer regs memory)
+        → Acts space context (Sem.shows choice) regs memory Then
+    unfolding Sem.shows Sem.ask Prog.shows
+    Acts-shows choice rest = Acts-ask (Req.choice choice) tt λ answer _. rest answer
+
+    pub Acts-showsIf : (choice : Choice) (matters : Bool)
+        → ((answer : Bool) → Then answer regs memory)
+        → Acts space context (Sem.showsIf choice matters) regs memory Then
+    unfolding Sem.showsIf
+    Acts-showsIf choice matters rest =
+        Acts-if matters (λ _. Acts-shows choice rest) λ _. Acts-pure (rest _)
+
+  mod _ {Then : Post Bool} where
+    pub Acts-usually : (choice : Choice) (usual : Bool)
+        → ((answer : Bool) → Then answer regs memory)
+        → Acts space context (Sem.usually choice usual) regs memory Then
+    unfolding Sem.usually
+    Acts-usually choice _ rest = Acts-bind (Acts-shows choice λ _. Acts-pure (rest _))
+
+    pub Acts-quirk : (quirk : Quirk)
+        → ((answer : Bool) → Then answer regs memory)
+        → Acts space context (Sem.quirk quirk) regs memory Then
+    unfolding Sem.quirk
+    Acts-quirk quirk rest = by_lifting (liftedBy quirk) refl
+      where
+        by_lifting : (choice : Option Choice)
+            → liftedBy quirk ≡ choice
+            → Acts space context (Sem.quirk quirk) regs memory Then
+        by_lifting none found = rw found (Acts-bind (Acts-cpu (Acts-pure (rest _))))
+        by_lifting (some choice) found =
+            rw found (Acts-bind (Acts-cpu (Acts-usually choice _ rest)))
+
+mod _ {space : Space} {context : Sem.Env} {regs : Regs} {memory : Contents} {Then : Post Unit} where
+  pub Acts-void : {A : Type 0} {action : Sem A}
+      → Acts space context action regs memory (λ _. Then tt)
+      → Acts space context (Sem.void action) regs memory Then
+  unfolding Sem.void
+  Acts-void holds = Acts-bind (Acts_weaken holds λ _ _ _. Acts-pure)
+
+  pub Acts-when : (test : Bool) {action : Sem Unit}
+      → (test ≡ true → Acts space context action regs memory Then)
+      → (test ≡ false → Then tt regs memory)
+      → Acts space context (Sem.when test action) regs memory Then
+  unfolding Sem.when
+  Acts-when test runs skips = Acts-if test runs λ fails. Acts-pure (skips fails)
+
+  -- What is under a test that fails is left out.
+  pub Acts-skip : {test : Bool} {action : Sem Unit}
+      → test ≡ false
+      → Then tt regs memory
+      → Acts space context (Sem.when test action) regs memory Then
+  Acts-skip {test} fails rest =
+      Acts-when test (λ holds. absurd (grind_qf only (fails, holds))) λ _. rest
+
+  mod _ {action : Sem Unit} (runs : Acts space context action regs memory Then)
+      (skips : Then tt regs memory) where
+    unfolding Sem.maybe Sem.whenShown Sem.unlessShown
+
+    pub Acts-when_either :
+        (test : Bool) → Acts space context (Sem.when test action) regs memory Then
+    Acts-when_either test = Acts-when test (λ _. runs) λ _. skips
+
+    pub Acts-maybe : Acts space context (Sem.maybe action) regs memory Then
+    Acts-maybe = Acts-bind (Acts-anyBool Acts-when_either)
+
+    pub Acts-whenShown :
+        (choice : Choice) → Acts space context (Sem.whenShown choice action) regs memory Then
+    Acts-whenShown choice = Acts-bind (Acts-shows choice Acts-when_either)
+
+    pub Acts-unlessShown :
+        (choice : Choice) → Acts space context (Sem.unlessShown choice action) regs memory Then
+    Acts-unlessShown choice = Acts-bind (Acts-shows choice λ _. Acts-when_either _)
+
+  pub Acts-fence : (fence : Fence)
+      → Then tt regs memory
+      → Acts space context (Access.fence fence) regs memory Then
+  unfolding Access.fence
+  Acts-fence fence rest = Acts-ask (Req.fence fence) tt λ _ _. rest
+
+  pub Acts-modifyRegs : {change : Regs → Regs}
+      → Then tt (change regs) memory
+      → Acts space context (Sem.modifyRegs change) regs memory Then
+  unfolding Sem.modifyRegs
+  Acts-modifyRegs rest = record { out = TreeWp-ret rest }
+
+  pub Acts-persist : {change : Regs → Regs}
+      → space.IsHarmless change
+      → Then tt (change regs) memory
+      → Acts space context (Sem.persist change) regs memory Then
+  unfolding Sem.persist
+  Acts-persist {change} is_harmless rest =
+      Acts-bind (Acts-ask (Req.persist change) is_harmless λ _ _. Acts-modifyRegs rest)
+
+mod _ {space : Space} {context : Sem.Env} {regs : Regs} {memory : Contents} {A : Type 0}
+    {action : Sem A} where
+  -- What the action does to the registers is dropped.
+  pub Acts-scratch : {Then : Post A}
+      → Acts space context action regs memory (λ result _. Then result regs)
+      → Acts space context (Sem.scratch action) regs memory Then
+  unfolding Sem.scratch
+  Acts-scratch holds = Acts-bind (
+      Acts-detach action
+        (Acts-lift (TreeWp-bind (TreeWp_weaken holds.out λ _ _ rest. TreeWp-ret rest))))
+
+  pub Acts-attempt : {Then : Post (Exception ⊎ A)}
+      → Acts space context action regs memory (λ result _. Then (inr result) regs)
+      → Acts space context (Sem.attempt action) regs memory Then
+  unfolding Sem.attempt
+  Acts-attempt returns = Acts-bind (
+      Acts-detach action (
+        Acts-lift (
+          TreeWp-attempt _ (
+            TreeWp-bind (
+              TreeWp_weaken_both returns.out (λ _ _ never. absurd never)
+                λ _ _ rest. TreeWp-ret rest)))))
+
+-- As nothing faults, the handler never runs.
+pub Acts-onFault :
+    {space : Space} {context : Sem.Env} {regs : Regs} {memory : Contents} {A : Type 0}
+    {action : Sem A} {handler : Exception → Sem A} {Then : Post A}
+    → Acts space context action regs memory Then
+    → Acts space context (Sem.onFault action handler) regs memory Then
+unfolding Sem.onFault
+Acts-onFault returns = Acts-bind (Acts-attempt (Acts-bind (
+      Acts_weaken returns λ _ _ _ rest.
+        Acts-bind (Acts-regs (Acts-pure (Acts-bind (Acts-modifyRegs (Acts-pure rest))))))))

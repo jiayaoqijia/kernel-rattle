@@ -1,0 +1,201 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- On its way to a handler the processor finds the gate, the code segment and the stack.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleLemmas.Memory use load_bytes
+from RattleX86Words.Proofs.Words use toNat-ofNat_of_lt, toNat-zext_wider
+from Ring0.Execution.Environment use Environment, HasBytes, Permits
+from Ring0.Execution.Proofs.Places use Permits_part
+from Ring0.Execution.Sharing use read_only
+from Ring0.Stub.Arrive use Settings, code_selector, kernel_code
+from Ring0.Stub.Entry use
+    code_descriptor, code_entry, code_flags, code_segment, gate_high, gate_low, gate_present,
+    gate_type, lower, upper
+from Ring0.Stub.Found use Alone
+from Ring0.Stub.Keeps use
+    Keeps-inTurn, Keeps-pure, Keeps-yes, Keeps_after, Keeps_past, Keeps_regs, Keeps_weaken, Learns,
+    Learns-showsIf_false
+from Ring0.Stub.SystemReads use Learns-SystemTable-read
+from X86.Base.Address use Contents
+use X86.Base.Bits
+from X86.Base.Bits use Bits, ofNat, toNat
+from X86.Base.Size use Size16To32, eqSize16To32
+from X86.Delivery.Gate use Delivery-admitGate
+from X86.Delivery.LongDelivery use Delivery-gateHalf, Delivery-readGate
+from X86.Delivery.Tss use Regs-taskUnloaded, longModeStack, longModeTask
+from X86.Init use Bool, [], eqBits, false, true, !◌, ◌!=◌, ◌&&◌, ◌==◌, ◌||◌, ◌∷◌
+use X86.Sem.SegmentLoad
+from X86.Sem.SegmentLoad use SystemTable-read
+use X86.Sem.Sem
+use X86.State.Descriptor
+from X86.State.Interrupt use
+    ErrorCode, Exception, Interrupt, isSoftware as Interrupt-isSoftware, vector as Interrupt-vector
+from X86.State.Regs use Regs
+from X86.State.Segment use
+    Segment, Selector-isNull, SystemTable, TableRegister, TableRegister-table, Tss
+from X86.State.Translation use AccessKind
+use X86.Std.List
+from std.Path use refl, ◌≡◌
+
+-- The kernel's tables hold, for this vector, a gate to `target`, the kernel's code segment, and the kernel's stack.
+pub record Tables (env : Environment) (bytes : ℕ → ℕ) (idtr gdtr : TableRegister) (tr : Tss)
+    (vector target stack : ℕ) : Type 0 where
+  pub gate_inside : 16 * vector + 16 ≤ toNat idtr.limit + 1
+  pub gate_readable : Permits env AccessKind.read (toNat idtr.base + 16 * vector) 16
+  pub gate_starts : load_bytes bytes 8 (toNat idtr.base + 16 * vector) ≡ gate_low target
+  pub gate_ends : load_bytes bytes 8 (toNat idtr.base + (16 * vector + 8)) ≡ gate_high target
+  pub segment_inside : 16 ≤ toNat gdtr.limit + 1
+  pub segment_readable : Permits env AccessKind.read (toNat gdtr.base + 8) 8
+  pub segment_is : load_bytes bytes 8 (toNat gdtr.base + 8) ≡ code_entry
+  pub task_loaded : Selector-isNull tr.selector ≡ false
+  pub task_wide : tr.size ≡ Size16To32.b32
+  pub stack_inside : 12 ≤ toNat tr.table.limit + 1
+  pub stack_readable : Permits env AccessKind.read (toNat tr.table.base + 4) 8
+  pub stack_is : load_bytes bytes 8 (toNat tr.table.base + 4) ≡ stack
+
+mod _ {env : Environment} (alone : Alone env) {context : Sem.Env} {now : Contents} {bytes : ℕ → ℕ}
+    (has_bytes : HasBytes env bytes now) {regs : Regs} (settings : Settings regs)
+    {vector target stack : ℕ}
+    (tables : Tables env bytes regs.idtr regs.gdtr regs.tr vector target stack)
+    (low : target < 2 ^ 47) where
+  read_at : (table : SystemTable) (offset : ℕ) (outside : Exception) {value : ℕ}
+      → offset + 8 ≤ toNat table.limit + 1
+      → Permits env AccessKind.read (toNat table.base + offset) 8
+      → load_bytes bytes 8 (toNat table.base + offset) ≡ value
+      → Learns env read_only context regs
+          (SystemTable-read table 64 offset outside)
+          now
+          (◌≡ ofNat 64 value)
+  read_at table offset outside inside readable is_value = rw is_value at (
+      Learns-SystemTable-read {regs = regs} settings alone {context = context} has_bytes table
+        offset outside inside readable)
+
+  limit_is : (table : TableRegister) → toNat (TableRegister-table table).limit ≡ toNat table.limit
+  unfolding TableRegister-table
+  limit_is table = toNat-zext_wider 32 table.limit omega
+
+  mod _ (e : Interrupt) (has_vector : toNat (Interrupt-vector e) ≡ vector)
+      (not_software : Interrupt-isSoftware e ≡ false) where
+    Learns-gateHalf_low :
+        Learns env read_only context regs (Delivery-gateHalf e 0) now (◌≡ lower target low)
+    unfolding Delivery-gateHalf TableRegister-table
+    Learns-gateHalf_low =
+        let start : 16 * vector + 8 * 0 ≡ 16 * vector = omega in
+        Keeps_regs (
+          rw (has_vector, start)
+            (Keeps_after
+              (read_at (TableRegister-table regs.idtr) (16 * vector) _
+                (omega (limit_is regs.idtr, tables.gate_inside))
+                (Permits_part tables.gate_readable _ 8 omega omega) tables.gate_starts)
+              λ _ found. Keeps-pure λ _ _. rw found refl))
+
+    pub Learns-gateHalf_high :
+        Learns env read_only context regs (Delivery-gateHalf e 1) now (◌≡ upper target low)
+    unfolding Delivery-gateHalf TableRegister-table
+    Learns-gateHalf_high = Keeps_regs (
+        rw has_vector (
+          Keeps_after
+            (read_at (TableRegister-table regs.idtr) (16 * vector + 8) _
+              (omega (limit_is regs.idtr, tables.gate_inside))
+              (Permits_part tables.gate_readable _ 8 omega omega) tables.gate_ends)
+            λ _ found. Keeps-pure λ _ _. rw found refl))
+
+    is_handled : (regs : Regs)
+        → (! (
+              List.any
+                [ Descriptor.interruptGate, Descriptor.trapGate ]
+                (Descriptor.hasType (lower target low) regs)
+              || Descriptor.isTaskGate (lower target low) regs)
+            || (Interrupt-isSoftware e && Bits.ult (Descriptor.dpl (lower target low)) regs.cpl))
+          ≡ false
+    unfolding Descriptor.hasType Descriptor.interruptGate X86.Std.BitVec.toNat X86.Std.BitVec.ofNat
+    is_handled _ = rw (gate_type target low, not_software) refl
+
+    Learns-admitGate : (code : ErrorCode)
+        → Learns env read_only context regs
+            (Delivery-admitGate e code (lower target low))
+            now
+            (◌≡ lower target low)
+    unfolding Delivery-admitGate Sem.raiseIf
+    Learns-admitGate _ = Keeps_regs (
+        Keeps_past (is_handled regs)
+          (Keeps_past (rw (gate_present target low) refl) (Keeps-pure λ _ _. refl)))
+
+    pub Learns-readGate :
+        Learns env read_only context regs
+          (Delivery-readGate e)
+          now
+          (◌≡ (lower target low, upper target low))
+    unfolding Delivery-readGate
+    Learns-readGate =
+        Keeps_weaken
+          (Keeps-inTurn alone.never {First = λ found _. found ≡ lower target low}
+            {Second = λ found _. found ≡ upper target low} _
+            (Keeps_after Learns-gateHalf_low λ _ found. rw found (Learns-admitGate _))
+            Learns-gateHalf_high)
+          λ _ _ _ found. rw (found.0, found.1) refl
+
+  equals_itself : (value : Bits 64) → (value != value) ≡ false
+  equals_itself _ = grind
+
+  not_null : Selector-isNull code_selector ≡ false
+  unfolding Selector-isNull X86.Std.BitVec.toNat X86.Std.BitVec.ofNat
+  not_null = refl
+
+  -- The code segment is marked as used already, so nothing is written.
+  pub Learns-loadSegment :
+      (external : Bool) (valid : Segment → Bool) (absent : ErrorCode → Exception)
+      → valid kernel_code ≡ true
+      → Learns env read_only context regs
+          (SegmentLoad.loadSegment code_selector external valid absent)
+          now
+          (◌≡ kernel_code)
+  unfolding SegmentLoad.loadSegment SegmentLoad.readDescriptor SegmentLoad.admitSegment
+      TableRegister-table Descriptor.Selector-table Sem.raiseIf
+  Learns-loadSegment external valid absent is_valid =
+      Keeps_after {Fact = ◌≡ code_descriptor}
+        (let index_is : toNat code_selector.index + 0 ≡ 1 = omega (toNat-ofNat_of_lt 13 1 omega) in
+          rw index_is (
+            Keeps_regs (
+              Keeps_past not_null (
+                Keeps_past refl (
+                  Keeps_after (Learns-showsIf_false _ refl) λ _ no_wrap. rw no_wrap (
+                    Keeps_after
+                      (read_at (TableRegister-table regs.gdtr) 8 _
+                        (omega (limit_is regs.gdtr, tables.segment_inside)) tables.segment_readable
+                        tables.segment_is)
+                      λ _ found. Keeps-pure λ _ _. rw found refl))))))
+        λ _ found. rw found (
+          Keeps_after {Fact = ◌≡ kernel_code}
+            (Keeps_past (rw (code_flags.0, code_segment, is_valid) refl)
+              (Keeps_past (rw code_flags.1 refl) (Keeps-pure λ _ _. code_segment)))
+            λ _ is_code. rw is_code (
+              Keeps_after (Learns-showsIf_false _ (rw code_flags.2 refl)) λ _ no_spares.
+                rw no_spares (
+                  Keeps_after {Fact = ◌≡ code_descriptor.bits}
+                    (Keeps-yes code_flags.2 (Keeps-pure λ _ _. refl))
+                    λ _ same. rw same (
+                      Keeps_after (Learns-showsIf_false _ (equals_itself code_descriptor.bits))
+                        λ _ unchanged. rw unchanged (Keeps-pure λ _ _. refl)))))
+
+  wide : (size : Size16To32) → size ≡ Size16To32.b32 → (size == Size16To32.b16) ≡ false
+  wide _ is_wide = rw is_wide refl
+
+  is_loaded : Regs-taskUnloaded regs ≡ false
+  unfolding Regs-taskUnloaded
+  is_loaded = rw tables.task_loaded refl
+
+  -- The stack for level 0.
+  pub Learns-longModeStack : (external : Bool)
+      → Learns env read_only context regs (longModeStack 4 external) now (◌≡ ofNat 64 stack)
+  unfolding longModeStack longModeTask
+  Learns-longModeStack external = Keeps_regs (
+      Keeps_after {Fact = ◌≡ regs.tr.table}
+        (Keeps_regs (Keeps_regs (
+            Keeps_past (rw (wide regs.tr.size tables.task_wide, is_loaded) refl)
+              (Keeps-pure λ _ _. refl))))
+        λ _ found.
+          rw found
+            (read_at regs.tr.table 4 _ tables.stack_inside tables.stack_readable tables.stack_is))

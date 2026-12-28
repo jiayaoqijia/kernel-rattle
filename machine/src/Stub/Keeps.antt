@@ -1,0 +1,374 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Actions that leave the registers alone, and whose requests may mix with those of others in any order.
+
+from Prim.Native.Nat use suc
+from Ring0.Execution.Environment use Environment, IsPaging, Post
+from Ring0.Execution.Proofs.Sharing use
+    Becomes_refl, Becomes_trans, Finds-anyBool, Finds-shows, SharedWp-attempt, SharedWp-bind,
+    SharedWp-par, SharedWp_later, SharedWp_weaken
+from Ring0.Execution.Proofs.Trees use TreeWp-ask, TreeWp-ret, TreeWp_weaken_both
+from Ring0.Execution.Proofs.Yields use bind_of_Yields
+from Ring0.Execution.Sharing use
+    Becomes, FromNowOn, PagesOr, Rely, SharedWp, asks, pages, read_only, returns
+from Ring0.Execution.Trees use TreeWp
+from Ring0.Execution.User use Yields
+from Ring0.Stub.Acts use Acts
+from X86.Base.Address use Contents
+from X86.Config.Choice use Choice
+from X86.Config.Config use CpuModel
+from X86.Config.Quirk use Quirk, liftedBy
+from X86.Init use Bool, Option, false, inl, inr, none, refl, some, true, if◌then◌else◌, ◌≡◌, ◌⊎◌
+use X86.Machine.Prog
+from X86.Machine.Prog use Prog
+from X86.Sem.Order use inTurn, inTurnUnder, loadLate
+use X86.Sem.Sem
+from X86.Sem.Sem use Sem, ◌>>=◌
+from X86.State.Interrupt use Exception
+from X86.State.Regs use Regs
+use X86.Std.Option
+use X86.Std.Sum
+
+-- Nothing ever finds a page out.
+abbrev pub NeverPages : Environment → Type 0
+NeverPages env = (fault : Exception) (memory : Contents) → IsPaging env memory fault → ⊥
+
+pub record Keeps (env : Environment) (rely : Rely) (context : Sem.Env) (regs : Regs) {A : Type 0}
+    (action : Sem A) (now : Contents) (Then : A → Contents → Type 0) : Type 0 where
+  pub out :
+      SharedWp env rely
+        (λ result last. (result.1 ≡ regs) × Then result.0 last)
+        (action context regs)
+        now
+
+-- For an action of which only the result matters.
+abbrev pub Learns :
+    Environment → Rely → Sem.Env → Regs → {A : Type 0} → Sem A → Contents → (A → Type 0) → Type 0
+Learns env rely context regs action now Fact =
+    Keeps env rely context regs action now λ result _. Fact result
+
+mod _ {env : Environment} {rely : Rely} {context : Sem.Env} {regs : Regs} where
+  mod _ {A : Type 0} {Then : A → Contents → Type 0} where
+    pub Keeps_later : {action : Sem A} {now later : Contents}
+        → Keeps env rely context regs action now Then
+        → Becomes rely now later
+        → Keeps env rely context regs action later Then
+    Keeps_later keeps step = record { out = SharedWp_later keeps.out step }
+
+    pub Keeps_weaken : {action : Sem A} {Old : A → Contents → Type 0} {now : Contents}
+        → Keeps env rely context regs action now Old
+        → ((result : A) → FromNowOn rely now λ last. Old result last → Then result last)
+        → Keeps env rely context regs action now Then
+    Keeps_weaken keeps implies = record {
+      out =
+          SharedWp_weaken keeps.out
+            λ result last step held. (held.0, implies result.0 last step held.1);
+    }
+
+    pub Keeps-pure : {result : A} {now : Contents}
+        → FromNowOn rely now (Then result)
+        → Keeps env rely context regs (Sem.pure result) now Then
+    unfolding Sem.pure
+    Keeps-pure holds = record { out = returns λ last step. (refl, holds last step) }
+
+    pub Keeps-lift : {tree : Prog A} {now : Contents}
+        → SharedWp env rely Then tree now
+        → Keeps env rely context regs (Sem.lift tree) now Then
+    unfolding Sem.lift
+    Keeps-lift holds = record {
+      out = SharedWp-bind holds λ _ _ _ lasts. returns λ last step. (refl, lasts last step);
+    }
+
+    pub Keeps-bind :
+        {B : Type 0} {Between : B → Contents → Type 0} {first : Sem B} {second : B → Sem A}
+        {now : Contents}
+        → Keeps env rely context regs first now Between
+        → ((result : B)
+            → FromNowOn rely now λ later.
+              FromNowOn rely later (Between result)
+              → Keeps env rely context regs (second result) later Then)
+        → Keeps env rely context regs (◌>>=◌ first second) now Then
+    unfolding ◌>>=◌
+    Keeps-bind {second} {now} keeps goes_on = record {
+      out = SharedWp-bind keeps.out λ result later step lasts.
+          let same = (lasts later (Becomes_refl later)).0 in
+          rw same (goes_on result.0 later step λ last more. (lasts last more).1).out;
+    }
+
+    -- What is learned stays true.
+    pub Keeps_after :
+        {B : Type 0} {Fact : B → Type 0} {first : Sem B} {second : B → Sem A} {now : Contents}
+        → Learns env rely context regs first now Fact
+        → ((result : B) → Fact result → Keeps env rely context regs (second result) now Then)
+        → Keeps env rely context regs (◌>>=◌ first second) now Then
+    Keeps_after learns goes_on = Keeps-bind learns λ result later step lasts.
+        Keeps_later (goes_on result (lasts later (Becomes_refl later))) step
+
+    pub Keeps_Yields :
+        {B : Type 0} {result : B} {first : Sem B} {second : B → Sem A} {now : Contents}
+        → Yields context regs first result
+        → Keeps env rely context regs (second result) now Then
+        → Keeps env rely context regs (◌>>=◌ first second) now Then
+    Keeps_Yields {second} yields keeps = record {
+      out = rw (bind_of_Yields yields second) keeps.out;
+    }
+
+    pub Keeps-if : (test : Bool) {yes no : Sem A} {now : Contents}
+        → (test ≡ true → Keeps env rely context regs yes now Then)
+        → (test ≡ false → Keeps env rely context regs no now Then)
+        → Keeps env rely context regs (if test then yes else no) now Then
+    Keeps-if true on_true _ = on_true refl
+    Keeps-if false _ on_false = on_false refl
+
+    pub Keeps-yes : {test : Bool} {yes no : Sem A} {now : Contents}
+        → test ≡ true
+        → Keeps env rely context regs yes now Then
+        → Keeps env rely context regs (if test then yes else no) now Then
+    Keeps-yes {test} holds rest =
+        Keeps-if test (λ _. rest) λ fails. absurd (grind_qf only (holds, fails))
+
+    pub Keeps-no : {test : Bool} {yes no : Sem A} {now : Contents}
+        → test ≡ false
+        → Keeps env rely context regs no now Then
+        → Keeps env rely context regs (if test then yes else no) now Then
+    Keeps-no {test} fails rest =
+        Keeps-if test (λ holds. absurd (grind_qf only (holds, fails))) λ _. rest
+
+  mod _ {now : Contents} where
+    unfolding Sem.regs Sem.cpu Sem.startRegs
+
+    pub Learns-regs : Learns env rely context regs Sem.regs now (◌≡ regs)
+    Learns-regs = record { out = returns λ _ _. (refl, refl) }
+
+    pub Learns-startRegs : Learns env rely context regs Sem.startRegs now (◌≡ context.start)
+    Learns-startRegs = record { out = returns λ _ _. (refl, refl) }
+
+    pub Learns-cpu : Learns env rely context regs Sem.cpu now (◌≡ context.cpu)
+    Learns-cpu = record { out = returns λ _ _. (refl, refl) }
+
+    mod _ {A : Type 0} {Then : A → Contents → Type 0} where
+      pub Keeps_regs : {second : Regs → Sem A}
+          → Keeps env rely context regs (second regs) now Then
+          → Keeps env rely context regs (◌>>=◌ Sem.regs second) now Then
+      Keeps_regs rest = Keeps_after Learns-regs λ _ same. rw same rest
+
+      pub Keeps_cpu : {second : CpuModel → Sem A}
+          → Keeps env rely context regs (second context.cpu) now Then
+          → Keeps env rely context regs (◌>>=◌ Sem.cpu second) now Then
+      Keeps_cpu rest = Keeps_after Learns-cpu λ _ same. rw same rest
+
+      pub Keeps_startRegs : {second : Regs → Sem A}
+          → Keeps env rely context regs (second context.start) now Then
+          → Keeps env rely context regs (◌>>=◌ Sem.startRegs second) now Then
+      Keeps_startRegs rest = Keeps_after Learns-startRegs λ _ same. rw same rest
+
+  mod _ {now : Contents} where
+    pub Learns-shows :
+        (choice : Choice) → Learns env rely context regs (Sem.shows choice) now λ _. Unit
+    unfolding Sem.shows
+    Learns-shows choice = Keeps-lift (Finds-shows choice)
+
+    pub Learns-anyBool : Learns env rely context regs Sem.anyBool now λ _. Unit
+    unfolding Sem.anyBool
+    Learns-anyBool = Keeps-lift Finds-anyBool
+
+    pub Learns-showsIf : (choice : Choice) (matters : Bool)
+        → Learns env rely context regs (Sem.showsIf choice matters) now λ _. Unit
+    unfolding Sem.showsIf
+    Learns-showsIf choice matters =
+        Keeps-if matters (λ _. Learns-shows choice) λ _. Keeps-pure λ _ _. tt
+
+    pub Learns-showsIf_false : (choice : Choice) {matters : Bool}
+        → matters ≡ false
+        → Learns env rely context regs (Sem.showsIf choice matters) now (◌≡ false)
+    unfolding Sem.showsIf
+    Learns-showsIf_false choice fails = Keeps-no fails (Keeps-pure λ _ _. refl)
+
+    pub Learns-usually : (choice : Choice) (usual : Bool)
+        → Learns env rely context regs (Sem.usually choice usual) now λ _. Unit
+    unfolding Sem.usually
+    Learns-usually choice _ = Keeps_after (Learns-shows choice) λ _ _. Keeps-pure λ _ _. tt
+
+    pub Learns-quirk :
+        (quirk : Quirk) → Learns env rely context regs (Sem.quirk quirk) now λ _. Unit
+    unfolding Sem.quirk
+    Learns-quirk quirk = by_lifting (liftedBy quirk) refl
+      where
+        by_lifting : (choice : Option Choice)
+            → liftedBy quirk ≡ choice
+            → Learns env rely context regs (Sem.quirk quirk) now λ _. Unit
+        by_lifting none found = rw found (Keeps_after Learns-cpu λ _ _. Keeps-pure λ _ _. tt)
+        by_lifting (some choice) found =
+            rw found (Keeps_after Learns-cpu λ _ _. Learns-usually choice _)
+
+    mod _ {Then : Unit → Contents → Type 0} where
+      pub Keeps-skip : {test : Bool} {action : Sem Unit}
+          → test ≡ false
+          → FromNowOn rely now (Then tt)
+          → Keeps env rely context regs (Sem.when test action) now Then
+      unfolding Sem.when
+      Keeps-skip fails rest = Keeps-no fails (Keeps-pure rest)
+
+    -- What is under a test that fails is left out.
+    pub Keeps_past :
+        {A : Type 0} {Then : A → Contents → Type 0} {test : Bool} {action : Sem Unit} {rest : Sem A}
+        → test ≡ false
+        → Keeps env rely context regs rest now Then
+        → Keeps env rely context regs (◌>>=◌ (Sem.when test action) λ _. rest) now Then
+    Keeps_past fails keeps =
+        Keeps_after {Fact = λ _. Unit} (Keeps-skip fails λ _ _. tt) λ _ _. keeps
+
+  -- ## Trees on their own
+
+  mod _ {A : Type 0} {Then : A → Contents → Type 0} {action : Sem A} {now : Contents} where
+    pub SharedWp-detached :
+        Keeps env rely context regs action now Then
+        → SharedWp env rely Then (Prog.bind (action context regs) λ it. Prog.ret it.0) now
+    SharedWp-detached keeps =
+        SharedWp-bind keeps.out λ _ _ _ lasts. returns λ last step. (lasts last step).1
+
+  pub Keeps_detach :
+      {A B : Type 0} {Then : B → Contents → Type 0} {action : Sem A} {second : Prog A → Sem B}
+      {now : Contents}
+      → Keeps env rely context regs
+          (second (Prog.bind (action context regs) λ it. Prog.ret it.0))
+          now Then
+      → Keeps env rely context regs (◌>>=◌ (Sem.detach action) second) now Then
+  unfolding Sem.detach ◌>>=◌ Prog.bind
+  Keeps_detach rest = record { out = rest.out }
+
+  mod _ {A B : Type 0} {First : A → Contents → Type 0} {Second : B → Contents → Type 0}
+      {first : Sem A} {second : Sem B} {now : Contents} where
+    pub Keeps-parUnder : (order : Choice)
+        → Keeps env rely context regs first now First
+        → Keeps env rely context regs second now Second
+        → Keeps env rely context regs
+            (Sem.parUnder order first second)
+            now
+            λ both last. First both.0 last × Second both.1 last
+    unfolding Sem.parUnder
+    Keeps-parUnder order one other = Keeps_detach (Keeps_detach (Keeps-lift
+          (SharedWp-par order (SharedWp-detached one) (SharedWp-detached other))))
+
+  mod _ (never : NeverPages env) {A : Type 0} {Then : A → Contents → Type 0} {action : Sem A}
+      {now : Contents} (keeps : Keeps env rely context regs action now Then) where
+    pub Keeps-attempted : Keeps env rely context regs (Sem.attempt action) now (PagesOr env Then)
+    unfolding Sem.attempt
+    Keeps-attempted = Keeps_detach (Keeps-lift (SharedWp-attempt (SharedWp-detached keeps)))
+
+    pub Keeps-attempt : {B : Type 0} {Last : B → Contents → Type 0} {second : Exception ⊎ A → Sem B}
+        → ((result : A)
+            → FromNowOn rely now λ later.
+              FromNowOn rely later (Then result)
+              → Keeps env rely context regs (second (inr result)) later Last)
+        → Keeps env rely context regs (◌>>=◌ (Sem.attempt action) second) now Last
+    Keeps-attempt goes_on = Keeps-bind Keeps-attempted (elim [
+      | inl fault ↦ λ later _ lasts. absurd (never fault later (lasts later (Becomes_refl later)))
+      | inr result ↦ goes_on result
+    ])
+
+  -- As nothing faults, the handler never runs.
+  mod _ (never : NeverPages env) {A : Type 0} {action : Sem A} {now : Contents} where
+    pub Keeps-onFault : {Then : A → Contents → Type 0} {handler : Exception → Sem A}
+        → Keeps env rely context regs action now Then
+        → Keeps env rely context regs (Sem.onFault action handler) now Then
+    unfolding Sem.onFault
+    Keeps-onFault {Then} keeps =
+        Keeps-attempt never {Then = λ both last. (both.1 ≡ regs) × Then both.0 last}
+          (Keeps-bind keeps
+            λ _ _ _ lasts. Keeps_regs (Keeps-pure λ last step. (refl, lasts last step)))
+          λ both later step lasts.
+            let same = (lasts later (Becomes_refl later)).0 in
+            Keeps-bind {Between = λ _ _. Unit} (record { out = modified both.1 later same })
+              λ _ last more _. Keeps-pure λ end most. (lasts end (Becomes_trans more most)).1
+      where
+        modified : (new : Regs) (later : Contents)
+            → new ≡ regs
+            → SharedWp env rely
+                (λ result _. (result.1 ≡ regs) × Unit)
+                (Sem.modifyRegs (λ _. new) context regs)
+                later
+        modified new later same = unfold Sem.modifyRegs in returns λ _ _. (same, tt)
+
+  mod _ (never : NeverPages env) {A B : Type 0} {First : A → Contents → Type 0}
+      {Second : B → Contents → Type 0} {first : Sem A} {second : Sem B} {now : Contents} where
+    pub Keeps-inTurn : (faults : Choice)
+        → Keeps env rely context regs first now First
+        → Keeps env rely context regs second now Second
+        → Keeps env rely context regs
+            (inTurn faults first second)
+            now
+            λ both last. First both.0 last × Second both.1 last
+    unfolding inTurn inTurnUnder
+    Keeps-inTurn faults one other = Keeps_after (Learns-shows faults) (elim [
+      | true ↦ λ _. Keeps-parUnder _ one other
+      | false ↦ λ _.
+          Keeps-bind (Keeps-parUnder _ one (Keeps-attempted never other))
+            λ both. first_only both.0 both.1
+    ])
+      where
+        first_only : (one : A) (other : Exception ⊎ B)
+            → FromNowOn rely now λ later.
+              FromNowOn rely later (λ last. First one last × PagesOr env Second other last)
+              → Keeps env rely context regs
+                  (elim other as (λ _. Sem (A × B)) [
+                    | inl fault ↦ Sem.raise fault
+                    | inr it ↦ Sem.pure (one, it)
+                  ])
+                  later
+                  λ both last. First both.0 last × Second both.1 last
+        first_only _ (inl fault) later _ lasts =
+            absurd (never fault later (lasts later (Becomes_refl later)).1)
+        first_only _ (inr _) _ _ lasts = Keeps-pure lasts
+
+  -- A load that may be made again finds the same.
+  pub Learns-loadLate :
+      NeverPages env
+      → {A : Type 0} {early : A} {action : Sem A} {now : Contents}
+      → Learns env rely context regs action now (◌≡ early)
+      → Learns env rely context regs (loadLate early action) now (◌≡ early)
+  unfolding loadLate
+  Learns-loadLate never learns = Keeps_after (Learns-shows _) λ again _.
+      Keeps-if again
+        (λ _.
+          Keeps-attempt never learns
+            λ _ later _ same. Keeps-pure λ _ _. same later (Becomes_refl later))
+        λ _. Keeps-pure λ _ _. refl
+
+-- ## Alone
+
+mod _ {env : Environment} (never : NeverPages env) {rely : Rely} where
+  TreeWp-Shared : {A : Type 0} {Then : A → Contents → Type 0} {tree : Prog A} {now : Contents}
+      → SharedWp env rely Then tree now
+      → TreeWp env.space (λ _ _. ⊥) tree now λ result last. Then result last × Becomes rely now last
+  TreeWp-Shared {now} (returns holds) = TreeWp-ret (holds now (Becomes_refl now), Becomes_refl now)
+  TreeWp-Shared {now} (pages holds) = absurd (never _ now (holds now (Becomes_refl now)))
+  TreeWp-Shared {now} (asks allowed guarantee rest) = TreeWp-ask allowed λ answer fits.
+      TreeWp_weaken_both (TreeWp-Shared (rest now (Becomes_refl now) answer fits))
+        (λ _ _ fault. fault) λ _ _ done. (done.0, Becomes_trans (guarantee now) done.1)
+
+  pub Acts-Keeps :
+      {context : Sem.Env} {regs : Regs} {A : Type 0} {Then : A → Contents → Type 0} {action : Sem A}
+      {now : Contents} {Last : Post A}
+      → Keeps env rely context regs action now Then
+      → ((result : A) (last : Contents)
+          → Then result last
+          → Becomes rely now last
+          → Last result regs last)
+      → Acts env.space context action regs now Last
+  Acts-Keeps keeps rest = record {
+    out =
+        TreeWp_weaken_both (TreeWp-Shared keeps.out) (λ _ _ fault. fault)
+          λ result last done. rw done.0.0 (rest result.0 last done.0.1 done.1);
+  }
+
+pub Acts-Learns : {env : Environment}
+    → NeverPages env
+    → {context : Sem.Env} {regs : Regs} {A : Type 0} {Fact : A → Type 0} {action : Sem A}
+      {now : Contents} {Last : Post A}
+    → Learns env read_only context regs action now Fact
+    → ((result : A) → Fact result → Last result regs now)
+    → Acts env.space context action regs now Last
+Acts-Learns never learns rest =
+    Acts-Keeps never learns λ result _ holds unchanged. rw (← unchanged.out) (rest result holds)

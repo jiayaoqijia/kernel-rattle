@@ -1,5 +1,6 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
+-- Changed by the kernel-rattle Authors: these are the rules for code at privilege level 0, and Rattle has them for user code.
 
 -- One instruction may run several trees at once, and interleave their requests. So each tree is
 -- proved as if the others could change memory between any two of its own requests.

@@ -1,0 +1,334 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The model's action that saves the frame: it looks up where each word goes and stores them, in one of three ways.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleLemmas.Proofs.Memory use store_bytes_outside
+from RattleLists.Cases use by_test
+from RattleX86Words.Proofs.Words use toNat-add-ofNat_of_lt
+from Ring0.Execution.Environment use Environment, HasBytes, Permits
+from Ring0.Execution.Pieces use Covers, Span, also, in_range, nothing
+from Ring0.Execution.Proofs.Places use Permits_ends_low, Permits_part
+from Ring0.Execution.Proofs.Stores use toNat-lane-store_bytes
+from Ring0.Execution.Proofs.Tearing use Covers-append, Covers-map, Covers_congr
+from Ring0.Execution.Sharing use Becomes, Rely
+from Ring0.Stub.Arrive use Settings, no_shadow_stack, no_shadow_stack_enabled
+from Ring0.Stub.Found use Alone
+from Ring0.Stub.Frame use IsMove, IsWord, SharedWp-transfer, Stored, filling, with_words
+from Ring0.Stub.Keeps use
+    Keeps, Keeps-bind, Keeps-if, Keeps-lift, Keeps-no, Keeps-onFault, Keeps-parUnder, Keeps-pure,
+    Keeps-skip, Keeps_after, Keeps_cpu, Keeps_past, Keeps_regs, Keeps_weaken, Learns,
+    Learns-anyBool, Learns-quirk, Learns-shows, Learns-showsIf_false, NeverPages
+from Ring0.Stub.Mixing use Keeps-forM, Keeps-parAllUnder
+from Ring0.Stub.SystemReads use Learns-locateLinear
+from X86.Base.Address use Contents
+from X86.Base.Bits use Bits, lane, ofNat, toNat
+from X86.Base.Size use Size, Size32Up
+from X86.Delivery.Gate use Delivery-mayMarkExternal, Delivery-saveFrames, Delivery-writeWords
+from X86.Init use Bool, List, Option, [], false, inr, none, some, ◌&&◌, ◌++◌, ◌==◌, ◌∷◌, ◌⊎◌
+from X86.Machine.Memory use StoreKind
+use X86.Sem.Access
+from X86.Sem.Access use storeFrame
+use X86.Sem.Physical
+from X86.Sem.Physical use DataMove, MoveOrder
+use X86.Sem.Sem
+from X86.Sem.Sem use Sem
+use X86.Sem.ShadowFrame
+from X86.State.Interrupt use Interrupt
+from X86.State.Mode use Regs-inV86Mode, Regs-shadowActive, Regs-shadowEnabled
+from X86.State.Regs use Regs
+from X86.State.Translation use Access-isShadow, Access-isUser, AccessKind, Privilege, eqPrivilege
+from X86.Std.BitVec use add
+use X86.Std.List
+from X86.Std.List use map, ofOption, reverse, zipIdx
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+mod _ {env : Environment} (goal : ℕ → ℕ) {address size : ℕ}
+    (permitted : Permits env AccessKind.write address size) (aligned : address % 8 ≡ 0)
+    {context : Sem.Env} {regs : Regs} where
+  abbrev fills : Rely
+  fills = filling {env = env} goal permitted aligned
+
+  abbrev Reached : (wanted : ℕ → Bool) → Contents → Type 0
+  Reached = Stored {env = env} goal permitted aligned
+
+  abbrev ReachedSpan : Span size → Contents → Type 0
+  ReachedSpan span = Reached (in_range span.first span.count)
+
+  -- What all items reach together.
+  together : {A : Type 0} {last : Contents} {items : List A} {wanted : ℕ → Bool}
+      → Covers size (λ _ span. ReachedSpan span last) items wanted
+      → Reached wanted last
+  together (nothing not_any) index _ listed = absurd (grind_qf only (not_any index, listed))
+  together (also span reached rest union) index inside listed =
+      by_test (in_range span.first span.count index) (reached index inside)
+        λ elsewhere. together rest index inside (grind_qf only (listed, elsewhere, union index))
+
+  abbrev FindsMove : Sem (DataMove 64) → Span size → Type 0
+  FindsMove action span =
+      (now : Contents)
+      → Learns env fills context regs action now
+          λ move. IsMove {env = env} goal permitted aligned move span
+
+  abbrev DoesPart : Sem Unit → Span size → Type 0
+  DoesPart action span =
+      (now : Contents) → Keeps env fills context regs action now λ _. ReachedSpan span
+
+  Keeps-transfer :
+      (order : MoveOrder) {moves : List (DataMove 64)} {wanted : ℕ → Bool} (now : Contents)
+      → Covers size (IsMove {env = env} goal permitted aligned) moves wanted
+      → Keeps env fills context regs
+          (Access.transfer Physical.ordinary StoreKind.plain order moves)
+          now
+          λ _. Reached wanted
+  unfolding Access.transfer
+  Keeps-transfer order now covers =
+      Keeps_cpu (Keeps-lift (SharedWp-transfer goal permitted aligned _ order covers now))
+
+  mod _ {moves : List (Sem (DataMove 64))} {wanted : ℕ → Bool}
+      (covers : Covers size FindsMove moves wanted) {guard : Sem Unit}
+      (passes : (now : Contents) → Learns env fills context regs guard now λ _. Unit) where
+    abbrev store_one : Sem (DataMove 64) → Sem Unit
+    store_one find =
+        Sem.◌>>=◌ find
+          λ move. Access.transfer Physical.ordinary StoreKind.plain MoveOrder.inOrder [ move ]
+
+    -- With each move the store that it stands for, and at the end the guard.
+    all_parts : Covers size DoesPart (map store_one moves ++ [ guard ]) wanted
+    all_parts =
+        let one_by_one : Covers size DoesPart (map store_one moves) wanted =
+          Covers-map store_one covers λ _ span finds now. Keeps_after (finds now) λ _ is_move.
+            Keeps-transfer MoveOrder.inOrder now
+              (also {others = λ _. false} span is_move (nothing λ _. refl) λ _. grind_qf only tt) in
+        let last : Covers size DoesPart [ guard ] (λ _. false) =
+          also {others = λ _. false} (record { first = 0; count = 0; is_inside = omega })
+            (λ now. Keeps_weaken (passes now) λ _ _ _ _ _ _ never. absurd (grind_qf only never))
+            (nothing λ _. refl) λ _. grind_qf only tt in
+        Covers_congr (Covers-append one_by_one last) λ _. grind_qf only tt
+
+    Keeps-storeFrame : (in_order : Bool) (now : Contents)
+        → Keeps env fills context regs (storeFrame in_order moves guard) now λ _. Reached wanted
+    unfolding storeFrame Sem.void Sem.parAll Sem.par
+    Keeps-storeFrame in_order now =
+        Keeps-if in_order
+          (λ _.
+            Keeps_weaken (Keeps-forM (λ span. ReachedSpan span) (λ part. part) all_parts now)
+              λ _ _ _ all. together all)
+          λ _. Keeps_after (Learns-shows _) λ partly _.
+            Keeps-if partly
+              (λ _.
+                Keeps-bind (Keeps-parAllUnder (λ _ span. ReachedSpan span) _ all_parts now)
+                  λ _ _ _ all. Keeps-pure λ last step. together (all last step))
+              λ _.
+                Keeps_after
+                  {Fact = λ found.
+                    Covers size (IsMove {env = env} goal permitted aligned) found.1 wanted}
+                  (Keeps_weaken
+                    (Keeps-parUnder _ (passes now) (
+                      Keeps-parAllUnder
+                        (λ move span _. IsMove {env = env} goal permitted aligned move span) _
+                        covers now))
+                    λ _ _ _ found. found.1)
+                  λ _ found. Keeps_after (Learns-shows _) λ _ _. Keeps-transfer _ now found
+
+  -- ## The words
+
+  pub Keeps-writeWords :
+      (settings : Settings regs) (alone : Alone env) (words : List (Bits 64)) (top : Bits 64)
+      {privilege : Sem Privilege} {refused guard : Sem Unit}
+      → toNat top ≡ address
+      → Covers size
+          (λ (word : Bits 64 × ℕ) span.
+            (span.first ≡ 8 * word.1) × IsWord {env = env} goal permitted aligned word.0 span)
+          (reverse (zipIdx words))
+          (in_range 0 size)
+      → ((now : Contents)
+          → Learns env fills context regs privilege now λ it. (it == Privilege.user) ≡ false)
+      → ((now : Contents) → Learns env fills context regs guard now λ _. Unit)
+      → (now : Contents)
+      → Keeps env fills context regs
+          (Delivery-writeWords privilege refused top words guard)
+          now
+          λ _. Reached (in_range 0 size)
+  unfolding Delivery-writeWords Access-isUser Access-isShadow
+  Keeps-writeWords settings alone words top is_at covers may_write passes now =
+      Keeps_after (Learns-shows _) λ in_order _.
+        Keeps-storeFrame
+          (Covers-map _ covers λ word span is_word later.
+            let inside : span.first + 8 ≤ size = omega (is_word.1.eight_bytes, span.is_inside) in
+            let ends = Permits_ends_low permitted omega in
+            let is_slot : toNat (add top (ofNat 64 (8 * word.1))) ≡ address + span.first =
+              omega (toNat-add-ofNat_of_lt top (8 * word.1) omega, is_word.0) in
+            Keeps_after
+              (Keeps_regs (
+                Keeps_after (may_write later) λ kind not_user.
+                  Learns-locateLinear settings alone
+                    (record { kind = AccessKind.write; privilege = kind; width = Size32Up.b64 })
+                    (add top (ofNat 64 (8 * word.1))) 8 _ is_slot not_user refl refl (omega, omega)
+                    (Permits_part permitted (address + span.first) 8 omega omega)))
+              λ _ found. Keeps-pure λ _ _. rw found (word.0, refl, is_word.1))
+          passes in_order now
+
+-- ## The words in memory
+
+-- Each word lies at its place.
+pub words_at : (bytes : ℕ → ℕ) (address : ℕ) (words : List (Bits 64)) (number : ℕ) (word : Bits 64)
+    → List.get? words number ≡ some word
+    → (index : ℕ) → index < 8
+    → with_words bytes address words (address + 8 * number + index) ≡ toNat (lane word 8 index)
+unfolding with_words
+words_at bytes address [] _ _ never _ _ = absurd (grind_qf only never)
+words_at bytes address (first ∷ rest) zero word is_first index inside =
+    let start : address + 0 + index ≡ address + index = omega in
+    let same : first ≡ word = cc is_first in
+    rw (start, ← same)
+      (sym
+        (toNat-lane-store_bytes (with_words bytes (address + 8) rest) 8 address first index inside))
+words_at bytes address (first ∷ rest) (suc number) word is_there index inside =
+    let there : address + 8 * suc number + index ≡ address + 8 + 8 * number + index = omega in
+    store_bytes_outside _ 8 address (toNat first) _ (inr omega)
+    ∙ ap (with_words bytes (address + 8) rest) there
+    ∙ words_at bytes (address + 8) rest number word is_there index inside
+
+-- What lies outside the frame is as before.
+pub words_outside : (bytes : ℕ → ℕ) (address : ℕ) (words : List (Bits 64)) (place : ℕ)
+    → (place < address) ⊎ (address + 8 * List.length words ≤ place)
+    → with_words bytes address words place ≡ bytes place
+unfolding with_words
+words_outside _ _ [] _ _ = refl
+words_outside bytes address (word ∷ rest) place outside =
+    store_bytes_outside _ 8 address (toNat word) place (grind_qf only outside)
+    ∙ words_outside bytes (address + 8) rest place (grind_qf only outside)
+
+mod _ {env : Environment} (bytes : ℕ → ℕ) {address : ℕ} (words : List (Bits 64)) {size : ℕ}
+    (permitted : Permits env AccessKind.write address size) (aligned : address % 8 ≡ 0) where
+  abbrev pub Saves : (Bits 64 × ℕ) → Span size → Type 0
+  Saves word span =
+      (span.first ≡ 8 * word.1)
+      × IsWord {env = env} (with_words bytes address words) permitted aligned word.0 span
+
+  -- The words up to number `number`, the last first.
+  up_to : (number : ℕ) (word : Bits 64) {rest : List (Bits 64 × ℕ)}
+      → List.get? words number ≡ some word
+      → 8 * suc number ≤ size
+      → Covers size Saves rest (in_range 0 (8 * number))
+      → Covers size Saves ((word, number) ∷ rest) (in_range 0 (8 * suc number))
+  up_to number word is_there inside covers =
+      also (record { first = 8 * number; count = 8; is_inside = omega }) (refl,
+          record {
+            eight_bytes = refl;
+            on_word = omega;
+            is_goal =
+                λ index small. sym (words_at bytes address words number word is_there index small);
+          })
+        covers λ _. grind_qf only tt
+
+  no_words : Covers size Saves [] (in_range 0 (8 * 0))
+  no_words = nothing λ _. grind_qf only tt
+
+pub covers_five :
+    {env : Environment} (bytes : ℕ → ℕ) {address : ℕ} (a b c d e : Bits 64)
+    (permitted : Permits env AccessKind.write address 40) (aligned : address % 8 ≡ 0)
+    → let words = [ a, b, c, d, e ] in
+      Covers 40 (Saves bytes words permitted aligned) (reverse (zipIdx words)) (in_range 0 40)
+covers_five bytes a b c d e permitted aligned =
+    up_to bytes [ a, b, c, d, e ] permitted aligned 4 e refl omega (
+      up_to bytes [ a, b, c, d, e ] permitted aligned 3 d refl omega (
+        up_to bytes [ a, b, c, d, e ] permitted aligned 2 c refl omega (
+          up_to bytes [ a, b, c, d, e ] permitted aligned 1 b refl omega (
+            up_to bytes [ a, b, c, d, e ] permitted aligned 0 a refl omega
+              (no_words bytes _ permitted aligned)))))
+
+pub covers_six :
+    {env : Environment} (bytes : ℕ → ℕ) {address : ℕ} (a b c d e f : Bits 64)
+    (permitted : Permits env AccessKind.write address 48) (aligned : address % 8 ≡ 0)
+    → let words = [ a, b, c, d, e, f ] in
+      Covers 48 (Saves bytes words permitted aligned) (reverse (zipIdx words)) (in_range 0 48)
+covers_six bytes a b c d e f permitted aligned =
+    up_to bytes [ a, b, c, d, e, f ] permitted aligned 5 f refl omega (
+      up_to bytes [ a, b, c, d, e, f ] permitted aligned 4 e refl omega (
+        up_to bytes [ a, b, c, d, e, f ] permitted aligned 3 d refl omega (
+          up_to bytes [ a, b, c, d, e, f ] permitted aligned 2 c refl omega (
+            up_to bytes [ a, b, c, d, e, f ] permitted aligned 1 b refl omega (
+              up_to bytes [ a, b, c, d, e, f ] permitted aligned 0 a refl omega
+                (no_words bytes _ permitted aligned))))))
+
+-- Once all words are stored, memory is as it was with the frame in it.
+pub filled :
+    {env : Environment} {bytes : ℕ → ℕ} {address : ℕ} (words : List (Bits 64))
+    (permitted : Permits env AccessKind.write address (8 * List.length words))
+    (aligned : address % 8 ≡ 0) {old new : Contents}
+    → HasBytes env bytes old
+    → Becomes (filling {env = env} (with_words bytes address words) permitted aligned) old new
+    → Stored {env = env}
+        (with_words bytes address words)
+        permitted aligned
+        (in_range 0 (8 * List.length words))
+        new
+    → HasBytes env (with_words bytes address words) new
+filled {bytes} {address} words _ _ had_bytes step stored = record {
+  out = λ it is_mapped.
+      by_test (in_range address (8 * List.length words) it)
+        (λ inside.
+          let same : address + (it - address) ≡ it = grind_qf only inside in
+          rw same at (stored (it - address) (grind_qf only inside) (grind_qf only inside)))
+        λ outside. step.out.1 it is_mapped (
+          had_bytes.out it is_mapped
+          ∙ sym (words_outside bytes address words it (grind_qf only outside)));
+}
+
+-- ## Without a shadow stack
+
+mod _ {env : Environment} (never : NeverPages env) {rely : Rely} {context : Sem.Env} {regs : Regs}
+    (no_cet : regs.cr4.cet ≡ false) {old : Regs} (old_no_cet : old.cr4.cet ≡ false) where
+  Keeps-enterShadow : (size : Size) (now : Contents)
+      → Learns env rely context regs (ShadowFrame.enterShadow old size none) now λ _. Unit
+  unfolding ShadowFrame.enterShadow ShadowFrame.leavesUser ShadowFrame.hadShadow
+  Keeps-enterShadow size now =
+      let none_in_v86 : (Regs-shadowEnabled old && Regs-inV86Mode old) ≡ false =
+        rw (no_shadow_stack_enabled old old_no_cet) refl in
+      Keeps_regs (
+        Keeps_after {Fact = λ _. Unit}
+          (Keeps_regs (
+            Keeps_after (Learns-quirk _)
+              λ _ _. Keeps-if _ (λ _. Learns-anyBool) λ _. Keeps-pure λ _ _. tt))
+          λ saves _.
+            Keeps_after {Fact = ◌≡ false}
+              (Keeps-no none_in_v86 (Keeps-pure λ _ _. no_shadow_stack old old_no_cet))
+              λ _ none_before.
+                rw none_before
+                  (Keeps_past refl (Keeps-skip (no_shadow_stack regs no_cet) λ _ _. tt)))
+
+  -- Then only the frame is saved.
+  pub Keeps-saveFrames :
+      (e : Interrupt) (size : Size) {dedicated : Sem (Option (Bits 64))} {push : Sem Unit}
+      {Then : Unit → Contents → Type 0} (now : Contents)
+      → Keeps env rely context regs push now Then
+      → Keeps env rely context regs (Delivery-saveFrames e old size dedicated push) now Then
+  unfolding Delivery-saveFrames Delivery-mayMarkExternal
+  Keeps-saveFrames e size now pushes =
+      let no_shadow = no_shadow_stack regs no_cet in
+      let not_mixed : (regs.efer.lma && Regs-shadowActive regs) ≡ false = grind_qf only no_shadow in
+      Keeps_regs (
+        Keeps_past (grind_qf only no_shadow) (
+          Keeps_after (Learns-showsIf_false _ no_shadow) λ _ not_first. rw not_first (
+            Keeps-no not_mixed (
+              Keeps-bind pushes λ _ later step lasts.
+                Keeps_weaken (Keeps-onFault never (Keeps-enterShadow size later))
+                  λ _ last more _. lasts last more))))
+
+-- The frame of either length, stored in turn or not.
+pub covers_frame :
+    {env : Environment} (bytes : ℕ → ℕ) {address : ℕ} (code : Option (Bits 64))
+    (a b c d e : Bits 64)
+    → let words = ofOption code ++ [ a, b, c, d, e ] in
+      (permitted : Permits env AccessKind.write address (8 * List.length words))
+      (aligned : address % 8 ≡ 0)
+      → Covers
+          (8 * List.length words)
+          (Saves bytes words permitted aligned)
+          (reverse (zipIdx words))
+          (in_range 0 (8 * List.length words))
+covers_frame bytes none a b c d e = covers_five bytes a b c d e
+covers_frame bytes (some code) a b c d e = covers_six bytes code a b c d e

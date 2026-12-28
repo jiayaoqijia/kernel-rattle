@@ -1,0 +1,332 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the assembly at the kernel's border does, from its first instruction to its last.
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleLemmas.Memory use load_bytes
+from RattleLemmas.Processor use Core, load
+from Ring0.Execution.Environment use HasBytes
+from Ring0.Execution.Proofs.Rules use Wp_weaken
+from Ring0.Execution.User use IsKernelState, fixed_part
+use Ring0.Stub.Enter as E
+from Ring0.Stub.Gate use Gate, at_280
+use Ring0.Stub.Iret as I
+use Ring0.Stub.Listing as L
+from Ring0.Stub.Memory use Readable, Writable, loads_as, part, reads, word
+from Ring0.Stub.Row use Row, more
+from Ring0.Stub.Step use Here, env_of, leap, rebase
+use Ring0.Stub.System as Y
+from Ring0.Stub.World use Layout, Runs, kernel_space, stub
+from X86.Base.Address use Contents
+from X86.Base.Bits use Bits, ofNat, toNat
+use X86.Base.Table
+from X86.Config.Config use CpuModel
+from X86.Config.Profile use Profile
+from X86.Init use Bool, false, true, if◌then◌else◌, ◌#◌, ◌≡◌
+from X86.State.Mode use Regs-runsPlainly
+from Ring0.Instructions.Proofs.Registers use Gpr-ofNumber_injective, IsRegister-rsp
+use X86.State.Segment
+from X86.State.Regs use Gpr, Gpr-ofNumber, Regs
+from RattleLemmas.Proofs.Memory use load_bytes_alike
+from native.Bits use bit_and-le_right
+from RattleLemmas.Proofs.Tests use eq_of_eqb
+from X86.Proofs.Basics use by_cases
+from native.Bool use eqb
+from native.Nat use mod-eq_of_lt
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use none, some
+from std.Path use ap, refl, sym, ◌∙◌
+
+not_stack : (n : ℕ) → n < 16 → eqb n 4 ≡ false → Gpr-ofNumber n ≢ Gpr.rsp
+not_stack n few other same =
+    let is_four : n ≡ 4 = Gpr-ofNumber_injective n 4 few omega (same ∙ IsRegister-rsp.same) in
+    absurd (grind only (is_four, other))
+
+-- What the rule says of a register's 512 or 256 bits, for the lower 256.
+low_part : (a b : ℕ) (wide : Bool)
+    → a % 2 ^ (if wide then 512 else 256) ≡ b % 2 ^ (if wide then 512 else 256)
+    → a % 2 ^ 256 ≡ b % 2 ^ 256
+low_part _ _ false same = same
+low_part a b true same = omega same
+
+mod _ (layout : Layout) where
+  -- The kernel's table of segments, where the processor reads it, apart from the stack that the way in writes.
+  pub record Segments (table top size : ℕ) (memory : ℕ → ℕ) : Type 0 where
+    pub readable : Readable layout (table + 0x18) 16
+    pub apart : (table + 0x28 ≤ top - size) ⊎ (top ≤ table + 0x18)
+    pub stack : word memory (table + 0x18) ≡ I.stack_entry
+    pub code : word memory (table + 0x20) ≡ I.code_entry
+
+mod _ {layout : Layout} {profile : Profile} {cpu : CpuModel} {text : ℕ → ℕ} (gate : Gate layout text) where
+  -- The program goes on: at level 3, with these registers, and memory as `bytes` says.
+  pub record Goes (rest : Regs) (core : Core stub) (rip flags saved : ℕ) (now : Regs) (last : Contents) : Type 0 where
+    pub before : Regs
+    pub same_before : fixed_part before ≡ fixed_part rest
+    pub inside : I.InProgram before rip flags saved now
+    pub gpr : (n : ℕ) → n < 16 → eqb n 4 ≡ false → toNat (Table.get now.gpr (Gpr-ofNumber n)) ≡ core.gpr n
+    pub vec : (n : ℕ) → n < 16 → toNat (Table.get now.vec (ofNat 5 n)) % 2 ^ 256 ≡ (core.vec n + 2 ^ 128 * core.high n) % 2 ^ 256
+    pub starts : IsKernelState rest
+    pub mem : HasBytes (env_of layout profile cpu rest starts) core.mem last
+
+  -- The last instruction.
+  pub enters_last : {Then : Regs → Contents → Type 0} {rest : Regs} {core : Core stub} {rip flags saved : ℕ}
+      → I.Ready rest
+      → rip < 2 ^ 47
+      → I.ProgramFlags flags
+      → load core 8 (core.gpr 4) ≡ some rip
+      → load core 8 (core.gpr 4 + 8) ≡ some 0x23
+      → load core 8 (core.gpr 4 + 16) ≡ some flags
+      → load core 8 (core.gpr 4 + 24) ≡ some saved
+      → load core 8 (core.gpr 4 + 32) ≡ some 0x1b
+      → load core 8 (toNat rest.gdtr.base + 0x18) ≡ some I.stack_entry
+      → load core 8 (toNat rest.gdtr.base + 0x20) ≡ some I.code_entry
+      → ((now : Regs) (last : Contents) → Goes rest core rip flags saved now last → Then now last)
+      → Row layout profile cpu text Then 1 rest core 0x40100218
+  unfolding env_of fixed_part
+  enters_last {Then} {rest} {core} ready low known to_rip to_cs to_flags to_stack to_ss stack_there code_there goes_on regs memory here =
+      leap layout profile cpu {count = 0} {Then = Then} here (L.decodes_63 cpu) (at_280 gate) λ starts next same fetched.
+        let same_regs : fixed_part regs ≡ fixed_part rest = here.represents.same_fixed in
+        let same_table : regs.gdtr ≡ rest.gdtr = ap (λ (it : Regs). it.gdtr) same_regs in
+        Wp_weaken (I.iret_enters layout profile cpu starts (rebase layout profile cpu here.kernel.state starts (sym same_regs) fetched)
+            (I.Ready_of_fixed regs same_regs ready) low known to_rip to_cs to_flags to_stack to_ss (rw same_table stack_there) (rw same_table code_there))
+          λ _ now last (inside, unchanged). (inside.no_single_step, goes_on now last (record {
+            before = _;
+            same_before = same;
+            inside = inside;
+            gpr = λ n few other. rw (inside.same_gpr (Gpr-ofNumber n) (not_stack n few other)) (here.represents.gpr n few);
+            vec = λ n few. rw inside.same_vec (low_part _ _ rest.xcr0.zmmHi256 (here.represents.vec n (omega few)));
+            starts = here.kernel.state;
+            mem = rw unchanged here.represents.mem;
+          }))
+
+  outside : {frame top at : ℕ} → (frame + 176 ≤ top - 40) ⊎ (top ≤ frame) → frame ≤ at → at < frame + 176 → (at < top - 40) ⊎ (top ≤ at)
+  outside apart above below = grind only (apart, above, below)
+
+  beyond : {table top at : ℕ} → (table + 0x28 ≤ top - 40) ⊎ (top ≤ table + 0x18) → table + 0x18 ≤ at → at < table + 0x28 → (at < top - 40) ⊎ (top ≤ at)
+  beyond apart above below = grind only (apart, above, below)
+
+  known_flags : (saved : ℕ) → I.ProgramFlags (E.entry_flags saved)
+  known_flags saved =
+      let small : bit_and (saved % 2 ^ 32) 0xcd5 < 2 ^ 32 = omega (bit_and-le_right (saved % 2 ^ 32) 0xcd5) in
+      rw (mod-eq_of_lt small) (I.flags_of_gate (saved % 2 ^ 32))
+
+  ready_after : (rest : Regs) (base : Bits 64) (root : ℕ) → I.Ready rest → I.Ready (Y.with_root (Y.with_fs_base rest base) root)
+  ready_after rest base root ready = record {
+    protected = ready.protected;
+    long = ready.long;
+    wide = ready.wide;
+    at_zero = ready.at_zero;
+    no_fred = ready.no_fred;
+    no_cet = ready.no_cet;
+    no_nesting = ready.no_nesting;
+    no_v86 = ready.no_v86;
+    hidden = record { es = ready.hidden.es; ds = ready.hidden.ds; fs = unfold Segment.readable in ready.hidden.fs; gs = ready.hidden.gs };
+    has_entries = ready.has_entries;
+  }
+
+  -- What the program finds: its registers are those of the frame.
+  pub record Entered (rest : Regs) (memory : ℕ → ℕ) (frame top : ℕ) (vec high : ℕ → ℕ) (now : Regs) (last : Contents) : Type 0 where
+    pub before : Regs
+    pub same_before : fixed_part before ≡ fixed_part rest
+    pub inside : I.InProgram before (word memory (frame + 128)) (E.entry_flags (word memory (frame + 136))) (word memory (frame + 56)) now
+    pub rax : toNat (Table.get now.gpr (Gpr-ofNumber 0)) ≡ word memory (frame + 0)
+    pub rcx : toNat (Table.get now.gpr (Gpr-ofNumber 1)) ≡ word memory (frame + 16)
+    pub rdx : toNat (Table.get now.gpr (Gpr-ofNumber 2)) ≡ word memory (frame + 24)
+    pub rbx : toNat (Table.get now.gpr (Gpr-ofNumber 3)) ≡ word memory (frame + 8)
+    pub rbp : toNat (Table.get now.gpr (Gpr-ofNumber 5)) ≡ word memory (frame + 48)
+    pub rsi : toNat (Table.get now.gpr (Gpr-ofNumber 6)) ≡ word memory (frame + 32)
+    pub rdi : toNat (Table.get now.gpr (Gpr-ofNumber 7)) ≡ word memory (frame + 40)
+    pub r8 : toNat (Table.get now.gpr (Gpr-ofNumber 8)) ≡ word memory (frame + 64)
+    pub r9 : toNat (Table.get now.gpr (Gpr-ofNumber 9)) ≡ word memory (frame + 72)
+    pub r10 : toNat (Table.get now.gpr (Gpr-ofNumber 10)) ≡ word memory (frame + 80)
+    pub r11 : toNat (Table.get now.gpr (Gpr-ofNumber 11)) ≡ word memory (frame + 88)
+    pub r12 : toNat (Table.get now.gpr (Gpr-ofNumber 12)) ≡ word memory (frame + 96)
+    pub r13 : toNat (Table.get now.gpr (Gpr-ofNumber 13)) ≡ word memory (frame + 104)
+    pub r14 : toNat (Table.get now.gpr (Gpr-ofNumber 14)) ≡ word memory (frame + 112)
+    pub r15 : toNat (Table.get now.gpr (Gpr-ofNumber 15)) ≡ word memory (frame + 120)
+    pub vectors : (n : ℕ) → n < 16 → toNat (Table.get now.vec (ofNat 5 n)) % 2 ^ 256 ≡ (vec n + 2 ^ 128 * high n) % 2 ^ 256
+    pub bytes : ℕ → ℕ
+    pub same_bytes : (address : ℕ) → (address < top - 40) ⊎ (top ≤ address) → bytes address ≡ memory address
+    pub starts : IsKernelState rest
+    pub mem : HasBytes (env_of layout profile cpu rest starts) bytes last
+
+  -- From the program's own `fs` base on.
+  pub enters_tail : {Then : Regs → Contents → Type 0} {rest : Regs} {core : Core stub} (root : ℕ)
+      → Y.SystemState rest
+      → I.Ready rest
+      → Regs-runsPlainly rest ≡ true
+      → core.perm ≡ layout.permissions
+      → core.gpr 6 ≡ root
+      → root % 4096 ≡ 0
+      → root < 2 ^ 32
+      → 4096 ≤ core.gpr 4
+      → core.gpr 4 < 2 ^ 47
+      → Writable layout (core.gpr 4 - 40) 40
+      → E.Frame layout (core.gpr 7) (core.gpr 4)
+      → Segments layout (toNat rest.gdtr.base) (core.gpr 4) 40 core.mem
+      → ((address : ℕ) → core.mem address < 256)
+      → word core.mem (core.gpr 7 + 168) < 2 ^ 47
+      → word core.mem (core.gpr 7 + 128) < 2 ^ 47
+      → ((now : Regs) (last : Contents)
+          → Entered (Y.with_root (Y.with_fs_base rest (ofNat 64 (word core.mem (core.gpr 7 + 168)))) root) core.mem (core.gpr 7) (core.gpr 4) core.vec core.high now last
+          → Then now last)
+      → Row layout profile cpu text Then 29 rest core 0x401001a8
+  enters_tail {Then} {rest} {core} root system ready plain same_perm has_root aligned small high low writable known segments are_bytes base_low rip_low goes_on =
+      let top = core.gpr 4 in
+      let frame = core.gpr 7 in
+      let memory = core.mem in
+      let base = ofNat 64 (word memory (frame + 168)) in
+      let plain_after = Y.root_plain {regs = Y.with_fs_base rest base} root ∙ Y.fs_base_plain base ∙ plain in
+      E.switches {Then = Then} gate {count = 24} root system plain same_perm has_root aligned small known.low known.readable are_bytes base_low λ one switched.
+        let top_one : one.gpr 4 ≡ top = switched.same_gpr 4 refl refl refl in
+        let frame_one : one.gpr 7 ≡ frame = switched.same_gpr 7 refl refl refl in
+        E.readies {Then = Then} gate {count = 16} plain_after (switched.same_perm ∙ same_perm) (rw top_one high) (rw top_one low) (rw top_one writable) (rw (top_one, frame_one) known)
+          (rw switched.same_mem are_bytes) λ two prepared.
+          let frame_two : two.gpr 7 ≡ frame = prepared.same_frame ∙ frame_one in
+          let there : (address : ℕ) → (address < top - 40) ⊎ (top ≤ address) → two.mem address ≡ memory address = λ address apart.
+            rw (top_one, switched.same_mem) at prepared.elsewhere address apart in
+          let still : (d : ℕ) → d ≤ 168 → word two.mem (frame + d) ≡ word memory (frame + d) = λ d fits.
+            load_bytes_alike _ _ 8 (frame + d) (frame + d) λ offset inside. there (frame + d + offset) (outside known.apart omega omega) in
+          E.registers {Then = Then} gate {count = 1} plain_after (prepared.same_perm ∙ switched.same_perm ∙ same_perm) (rw frame_two known.low) (rw frame_two known.readable) λ three loaded.
+            let perm : three.perm ≡ layout.permissions = loaded.same_perm ∙ prepared.same_perm ∙ switched.same_perm ∙ same_perm in
+            let sp : three.gpr 4 ≡ top - 40 = loaded.sp ∙ prepared.sp ∙ ap (λ at. at - 40) top_one in
+            let slot : (at : ℕ) → top - 40 ≤ at → at + 8 ≤ top → Readable layout at 8 = λ at above below. reads layout (part layout writable at 8 omega omega) in
+            let table = toNat rest.gdtr.base in
+            let entry : (d : ℕ) → 0x18 ≤ d → d ≤ 0x20 → word three.mem (table + d) ≡ word memory (table + d) = λ d above below.
+              rw loaded.same_mem (load_bytes_alike _ _ 8 (table + d) (table + d) λ offset inside. there (table + d + offset) (beyond segments.apart omega omega)) in
+            let entry_read : (d : ℕ) → 0x18 ≤ d → d ≤ 0x20 → Readable layout (table + d) 8 = λ d above below.
+              record { out = λ a b c. segments.readable.out a omega omega } in
+            enters_last (ready_after rest base root ready) rip_low (known_flags _)
+              (loads_as layout {core = three} perm 8 (top - 40) sp (slot (top - 40) omega omega) (rw loaded.same_mem (rw (top_one, frame_one, switched.same_mem) at prepared.rip)))
+              (loads_as layout {core = three} perm 8 (top - 32) (rw sp omega) (slot (top - 32) omega omega) (rw loaded.same_mem (rw top_one at prepared.code)))
+              (loads_as layout {core = three} perm 8 (top - 24) (rw sp omega) (slot (top - 24) omega omega) (rw loaded.same_mem (rw (top_one, frame_one, switched.same_mem) at prepared.flags)))
+              (loads_as layout {core = three} perm 8 (top - 16) (rw sp omega) (slot (top - 16) omega omega) (rw loaded.same_mem (rw (top_one, frame_one, switched.same_mem) at prepared.stack)))
+              (loads_as layout {core = three} perm 8 (top - 8) (rw sp omega) (slot (top - 8) omega omega) (rw loaded.same_mem (rw top_one at prepared.data_)))
+              (loads_as layout {core = three} perm 8 (table + 0x18) refl (entry_read 0x18 omega omega) (entry 0x18 omega omega ∙ segments.stack))
+              (loads_as layout {core = three} perm 8 (table + 0x20) refl (entry_read 0x20 omega omega) (entry 0x20 omega omega ∙ segments.code))
+              λ now last goes. goes_on now last (record {
+                before = goes.before;
+                same_before = goes.same_before;
+                inside = goes.inside;
+                rax = goes.gpr 0 omega refl ∙ loaded.rax ∙ ap (λ at. word two.mem (at + 0)) frame_two ∙ still 0 omega;
+                rcx = goes.gpr 1 omega refl ∙ loaded.rcx ∙ ap (λ at. word two.mem (at + 16)) frame_two ∙ still 16 omega;
+                rdx = goes.gpr 2 omega refl ∙ loaded.rdx ∙ ap (λ at. word two.mem (at + 24)) frame_two ∙ still 24 omega;
+                rbx = goes.gpr 3 omega refl ∙ loaded.rbx ∙ ap (λ at. word two.mem (at + 8)) frame_two ∙ still 8 omega;
+                rbp = goes.gpr 5 omega refl ∙ loaded.rbp ∙ ap (λ at. word two.mem (at + 48)) frame_two ∙ still 48 omega;
+                rsi = goes.gpr 6 omega refl ∙ loaded.rsi ∙ ap (λ at. word two.mem (at + 32)) frame_two ∙ still 32 omega;
+                rdi = goes.gpr 7 omega refl ∙ loaded.rdi ∙ ap (λ at. word two.mem (at + 40)) frame_two ∙ still 40 omega;
+                r8 = goes.gpr 8 omega refl ∙ loaded.r8 ∙ ap (λ at. word two.mem (at + 64)) frame_two ∙ still 64 omega;
+                r9 = goes.gpr 9 omega refl ∙ loaded.r9 ∙ ap (λ at. word two.mem (at + 72)) frame_two ∙ still 72 omega;
+                r10 = goes.gpr 10 omega refl ∙ loaded.r10 ∙ ap (λ at. word two.mem (at + 80)) frame_two ∙ still 80 omega;
+                r11 = goes.gpr 11 omega refl ∙ loaded.r11 ∙ ap (λ at. word two.mem (at + 88)) frame_two ∙ still 88 omega;
+                r12 = goes.gpr 12 omega refl ∙ loaded.r12 ∙ ap (λ at. word two.mem (at + 96)) frame_two ∙ still 96 omega;
+                r13 = goes.gpr 13 omega refl ∙ loaded.r13 ∙ ap (λ at. word two.mem (at + 104)) frame_two ∙ still 104 omega;
+                r14 = goes.gpr 14 omega refl ∙ loaded.r14 ∙ ap (λ at. word two.mem (at + 112)) frame_two ∙ still 112 omega;
+                r15 = goes.gpr 15 omega refl ∙ loaded.r15 ∙ ap (λ at. word two.mem (at + 120)) frame_two ∙ still 120 omega;
+                vectors = λ n few. rw (loaded.same_vec, loaded.same_high, prepared.same_vec, prepared.same_high, switched.same_vec, switched.same_high) at goes.vec n few;
+                bytes = two.mem;
+                same_bytes = there;
+                starts = goes.starts;
+                mem = rw loaded.same_mem at goes.mem;
+              })
+
+  -- ## The first half of the way in
+
+  -- The kernel has put its registers away, and is about to load the program's vector registers.
+  pub record Armed (who : ℕ) (before after : Core stub) : Type 0 where
+    pub same_perm : after.perm ≡ before.perm
+    pub low_half : after.gpr 0 ≡ 7
+    pub high_half : after.gpr 2 ≡ 0
+    pub area : after.gpr 1 ≡ 0x40206000 + who * 1024
+    pub root : after.gpr 6 ≡ 0x44000000 + who * 0x203000
+    pub frame : after.gpr 7 ≡ before.gpr 7
+    pub sp : after.gpr 4 ≡ before.gpr 4 - 48
+    pub left : E.Left (before.gpr 4) (before.gpr 7) (0x40206000 + who * 1024) before.gpr after.mem
+    pub are_bytes : ((address : ℕ) → before.mem address < 256) → (address : ℕ) → after.mem address < 256
+    pub elsewhere : (address : ℕ)
+        → (address < before.gpr 4 - 48) ⊎ (before.gpr 4 ≤ address)
+        → (address < 0x4020e404) ⊎ (0x4020e489 ≤ address)
+        → after.mem address ≡ before.mem address
+
+  pub enters_head : {Then : Regs → Contents → Type 0} {rest : Regs} {core : Core stub} {count : ℕ}
+      → rest.cpl ≡ 0 # 2
+      → Regs-runsPlainly rest ≡ true
+      → core.perm ≡ layout.permissions
+      → ((n : ℕ) → n < 16 → core.gpr n < 2 ^ 64)
+      → core.gpr 6 ≡ 0x44000000
+      → core.gpr 2 ≡ 0x406000
+      → core.gpr 1 < 16
+      → core.gpr 8 ≡ 0x1000000
+      → core.gpr 9 ≡ 0x3f000000
+      → E.Room layout (core.gpr 4)
+      → Readable layout (core.gpr 4 + 8) 1
+      → ((after : Core stub) → Armed (core.gpr 1) core after → Row layout profile cpu text Then count rest after 0x401001a5)
+      → Row layout profile cpu text Then (more 10 (E.timed_steps (load_bytes core.mem 1 (core.gpr 4 + 8)) (more 17 count))) rest core 0x40100100
+  enters_head {Then} {rest} {core} {count} level plain same_perm fits tables words who user space room flag_readable goes_on =
+      E.checks {Then = Then} gate {count = E.timed_steps (load_bytes core.mem 1 (core.gpr 4 + 8)) (more 17 count)} plain tables words who user space λ flags.
+        E.timer {Then = Then} gate {count = more 17 count} plain level same_perm room.low flag_readable λ one timed.
+          let who_one : one.gpr 1 ≡ core.gpr 1 = timed.same_gpr 1 refl in
+          let sp_one : one.gpr 4 ≡ core.gpr 4 = timed.same_gpr 4 refl in
+          E.aims {Then = Then} gate {count = more 13 count} plain (timed.same_gpr 6 refl ∙ tables) (rw who_one who) λ two aimed.
+            let sp_two : two.gpr 4 ≡ core.gpr 4 = aimed.same_gpr 4 refl refl refl ∙ sp_one in
+            let perm_two : two.perm ≡ layout.permissions = aimed.same_perm ∙ timed.same_perm ∙ same_perm in
+            let other : (n : ℕ) → eqb n 0 ≡ false → eqb n 1 ≡ false → eqb n 6 ≡ false → two.gpr n ≡ core.gpr n = λ n a b c. aimed.same_gpr n a b c ∙ timed.same_gpr n a in
+            let area_two : two.gpr 1 ≡ 0x40206000 + core.gpr 1 * 1024 = aimed.area ∙ ap (λ at. 0x40206000 + at * 1024) who_one in
+            let root_two : two.gpr 6 ≡ 0x44000000 + core.gpr 1 * 0x203000 = aimed.root ∙ ap (λ at. 0x44000000 + at * 0x203000) who_one in
+            let fits_two : (n : ℕ) → n < 16 → eqb n 0 ≡ false → two.gpr n < 2 ^ 64 = λ n few not_zero.
+              by_cases (eqb n 1) (λ is_one. rw (eq_of_eqb n 1 is_one) (rw area_two (omega who)))
+                λ not_one. by_cases (eqb n 6) (λ is_six. rw (eq_of_eqb n 6 is_six) (rw root_two (omega who)))
+                  λ not_six. rw (other n not_zero not_one not_six) (fits n few) in
+            E.saves {Then = Then} gate {count = more 2 count} plain perm_two fits_two (rw sp_two room) λ three saved.
+              E.arms {Then = Then} gate {count = count} plain λ four armed.
+                goes_on four (record {
+                  same_perm = armed.same_perm ∙ saved.same_perm ∙ aimed.same_perm ∙ timed.same_perm;
+                  low_half = armed.low_half;
+                  high_half = armed.high_half;
+                  area = armed.same_gpr 1 refl refl ∙ saved.same_gpr 1 refl ∙ area_two;
+                  root = armed.same_gpr 6 refl refl ∙ saved.same_gpr 6 refl ∙ root_two;
+                  frame = armed.same_gpr 7 refl refl ∙ saved.same_gpr 7 refl ∙ other 7 refl refl refl;
+                  sp = armed.same_gpr 4 refl refl ∙ saved.sp ∙ ap (λ at. at - 48) sp_two;
+                  left = record {
+                    rbx = rw armed.same_mem (rw (sp_two, other 3 refl refl refl) at saved.left.rbx);
+                    rbp = rw armed.same_mem (rw (sp_two, other 5 refl refl refl) at saved.left.rbp);
+                    r12 = rw armed.same_mem (rw (sp_two, other 12 refl refl refl) at saved.left.r12);
+                    r13 = rw armed.same_mem (rw (sp_two, other 13 refl refl refl) at saved.left.r13);
+                    r14 = rw armed.same_mem (rw (sp_two, other 14 refl refl refl) at saved.left.r14);
+                    r15 = rw armed.same_mem (rw (sp_two, other 15 refl refl refl) at saved.left.r15);
+                    stack = rw armed.same_mem (rw sp_two at saved.left.stack);
+                    trap_stack = rw armed.same_mem (rw sp_two at saved.left.trap_stack);
+                    frame_note = rw armed.same_mem (saved.left.frame_note ∙ other 7 refl refl refl);
+                    area_note = rw armed.same_mem (saved.left.area_note ∙ area_two);
+                    flag = rw armed.same_mem saved.left.flag;
+                  };
+                  are_bytes = λ old. rw armed.same_mem (saved.are_bytes (rw (aimed.same_mem, timed.same_mem) old));
+                  elsewhere = λ address stack notes. ap (λ mem. mem address) armed.same_mem ∙ saved.elsewhere address (rw sp_two stack) notes
+                    ∙ ap (λ mem. mem address) (aimed.same_mem ∙ timed.same_mem);
+                })
+
+  -- The same, where the stack and the frame are known by other names.
+  pub enters_tail_at : {Then : Regs → Contents → Type 0} {rest : Regs} {core : Core stub} (root top frame : ℕ)
+      → core.gpr 4 ≡ top
+      → core.gpr 7 ≡ frame
+      → Y.SystemState rest
+      → I.Ready rest
+      → Regs-runsPlainly rest ≡ true
+      → core.perm ≡ layout.permissions
+      → core.gpr 6 ≡ root
+      → root % 4096 ≡ 0
+      → root < 2 ^ 32
+      → 4096 ≤ top
+      → top < 2 ^ 47
+      → Writable layout (top - 40) 40
+      → E.Frame layout frame top
+      → Segments layout (toNat rest.gdtr.base) top 40 core.mem
+      → ((address : ℕ) → core.mem address < 256)
+      → word core.mem (frame + 168) < 2 ^ 47
+      → word core.mem (frame + 128) < 2 ^ 47
+      → ((now : Regs) (last : Contents)
+          → Entered (Y.with_root (Y.with_fs_base rest (ofNat 64 (word core.mem (frame + 168)))) root) core.mem frame top core.vec core.high now last
+          → Then now last)
+      → Row layout profile cpu text Then 29 rest core 0x401001a8
+  enters_tail_at {Then} {rest} {core} root top frame is_top is_frame = rw (← is_top, ← is_frame) (enters_tail {Then = Then} {rest = rest} {core = core} root)

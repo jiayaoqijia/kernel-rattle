@@ -1,0 +1,98 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The entries of the kernel's tables, as the processor reads them.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
+from RattleX86Words.Proofs.Bits use bit_as_number
+from RattleX86Words.Proofs.Words use
+    eq-ofNat, toNat-append, toNat-ofNat_of_lt, toNat-slice, toNat-zext
+from Ring0.Stub.Arrive use Settings, code_selector, kernel_code
+from X86.Base.Bits use bit, ofNat, slice, toNat, zext
+from X86.Init use false, true, ◌#◌
+use X86.State.Descriptor
+from X86.State.Descriptor use Descriptor
+from X86.State.Regs use Regs
+from X86.State.Segment use Selector-ofBits
+from X86.Std.BitVec use ext, toNat_ofNat
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- A 64-bit interrupt gate to `target` through the kernel's code segment 0x08, on the usual stack: its first eight bytes, and
+-- the last eight.
+abbrev pub gate_low : (target : ℕ) → ℕ
+gate_low target =
+    target % 2 ^ 16 + 2 ^ 16 * 0x08 + 2 ^ 32 * 0x8E00 + 2 ^ 48 * (target / 2 ^ 16 % 2 ^ 16)
+
+abbrev pub gate_high : (target : ℕ) → ℕ
+gate_high target = target / 2 ^ 32
+
+-- The kernel's code segment, as `stub.S` has it.
+abbrev pub code_entry : ℕ
+code_entry = 0x00AF9B000000FFFF
+
+mod _ (target : ℕ) (low : target < 2 ^ 47) where
+  abbrev pub lower : Descriptor
+  lower = record { bits = ofNat 64 (gate_low target) }
+
+  abbrev pub upper : Descriptor
+  upper = record { bits = ofNat 64 (gate_high target) }
+
+  lower_is : toNat lower.bits ≡ gate_low target
+  lower_is = toNat-ofNat_of_lt 64 _ omega
+
+  part : (start size value : ℕ)
+      → gate_low target / 2 ^ start % 2 ^ size ≡ value
+      → slice lower.bits start size ≡ ofNat size value
+  part start size value is_value =
+      eq-ofNat _ value (
+        toNat-slice lower.bits start size
+        ∙ ap (λ it. it / 2 ^ start % 2 ^ size) lower_is
+        ∙ is_value)
+
+  selector_of_8 : Selector-ofBits (ofNat 16 8) ≡ code_selector
+  unfolding Selector-ofBits slice bit zext X86.Std.BitVec.ofNat X86.Std.BitVec.setWidth
+      X86.Std.BitVec.getLsbD X86.Std.BitVec.toNat X86.Init.◌>>>◌
+  selector_of_8 = refl
+
+  pub gate_selector : Descriptor.gateSelector lower ≡ code_selector
+  unfolding Descriptor.gateSelector
+  gate_selector = rw (part 16 16 8 omega) selector_of_8
+
+  pub gate_type : Descriptor.type lower ≡ 14 # 5
+  unfolding Descriptor.type
+  gate_type = part 40 5 14 omega
+
+  pub gate_stack : slice lower.bits 32 3 ≡ 0 # 3
+  gate_stack = part 32 3 0 omega
+
+  pub gate_present : Descriptor.present lower ≡ true
+  unfolding Descriptor.present
+  gate_present =
+      let digit : toNat lower.bits / 2 ^ 47 % 2 ≡ 1 = omega lower_is in
+      grind_qf only (bit_as_number lower.bits 47, digit)
+
+  pub gate_target :
+      {regs : Regs} → Settings regs → Descriptor.gateTarget lower regs upper ≡ ofNat 64 target
+  unfolding Descriptor.gateTarget Descriptor.gateSize
+  gate_target settings =
+      rw settings.long (ext _ _ (simp (toNat-zext, toNat-append, toNat-slice, toNat_ofNat) omega))
+
+abbrev pub code_descriptor : Descriptor
+code_descriptor = record { bits = ofNat 64 code_entry }
+
+pub code_segment : Descriptor.segment code_descriptor code_selector ≡ kernel_code
+unfolding Descriptor.segment X86.State.Segment.flatCode64 X86.State.Segment.flat
+    X86.Std.BitVec.ofNat zext X86.Base.Bits.allOnes Descriptor.limit Descriptor.kind Descriptor.dpl
+    X86.State.Segment.accessedBit Descriptor.spareBits X86.State.Segment.granularBit
+    X86.Std.BitVec.setWidth X86.Std.BitVec.allOnes bit slice X86.Init.◌&&&◌ X86.Std.BitVec.toNat
+    X86.Std.BitVec.getLsbD X86.Std.BitVec.append X86.Init.◌>>>◌ Descriptor.codeSize X86.Init.◌|||◌
+    X86.State.Segment.availableBit
+code_segment = refl
+
+pub code_flags :
+    (Descriptor.isSystem code_descriptor ≡ false)
+    × (Descriptor.present code_descriptor ≡ true)
+    × (Descriptor.accessed code_descriptor ≡ true)
+unfolding Descriptor.isSystem Descriptor.present Descriptor.accessed bit X86.Std.BitVec.getLsbD
+    X86.Std.BitVec.toNat X86.Init.◌>>>◌ X86.Std.BitVec.ofNat
+code_flags = (refl, refl, refl)

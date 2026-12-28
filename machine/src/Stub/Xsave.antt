@@ -1,0 +1,292 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- `xsave [rcx]` for x87, SSE and AVX state: its many small stores, in any order, write the fields and the header.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌/◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleLemmas.Proofs.Tests use by_order, le_of_not-ltb, lt_of_ltb
+from RattleLists.Cases use by_test
+from Ring0.Execution.Environment use Environment, HasBytes, IsMapped, Permits, places_of
+from Ring0.Execution.Proofs.Places use Permits-IsMapped, Permits_part
+from Ring0.Execution.Sharing use Rely
+from Ring0.Stub.Areas use Found-locateField, Found-locatePart, HasArea, at_rcx, to_read
+from Ring0.Stub.Image use Fits, Good, Good-field, Good-header, GoodHeader, UsualPlaces, fields_fit, saved_fields
+from Ring0.Stub.Landing use Found-loadAs, Found-valueParts, Part-storeAs, Splits, WasSet, byte_in, towards
+from Ring0.Stub.Parts use AllOf, Found, Found-anyBits, Found-anyUpTo, Found-mapM, Found-pure, Found-quirk,
+    Found-shows, Found-usually, Found-when, Found-whenShown, Part, Part-if, Part-onFault, Part-parAll, Part-void,
+    Part-weaken, next
+from RattleX86Words.Lists use Every
+from RattleX86Words.Proofs.Bits use bit-and, bit-not, bit-or, bit_beyond, bitwise_rules, same_bits
+from RattleX86Words.Proofs.Lanes use lane-shr
+from RattleX86Words.Proofs.Lists use Every-cons, Every-nil, Every-tail, mem-append_left, mem-append_right
+from X86.Base.Address use Contents, Loc
+from X86.Base.Bits use Bits, bit, lane, ofNat, splice
+from X86.Config.Choice use Choice
+from X86.Config.Choice.Choice use areaChecksFree, partialStoreOnFault
+from X86.Config.Quirk.Quirk use areaProbedUpwards
+from X86.Init use Bool, List, [], eqNat, false, inl, inr, refl, true, if◌then◌else◌, ◌++◌, ◌>>>◌, ◌∷◌, ◌≡◌, ◌&&&◌,
+    ◌|||◌, ~~~◌
+from X86.Insn.ReadWrite use locatePart
+from X86.Insn.Xsave.Area use AreaWrite, AreaWrite-locate, AreaWrite-run, XsaveField-writes, fieldWrites, locateField,
+    valueWrites, writeArea
+from X86.Insn.Xsave.Fields use XsaveField
+from X86.Insn.Xsave.StateInstr use headerWrites
+from X86.Msr.XsaveOffsets use XsaveFormat
+from X86.Machine.Memory use StoreKind
+use X86.Proofs.Unfold
+from X86.Sem.Access use loadAs, storeAs
+from X86.Sem.Physical use Atomicity
+use X86.Sem.Sem
+from X86.Sem.Sem use Sem, ◌>>=◌
+from X86.State.Regs use Regs
+from X86.State.Translation use AccessKind
+from X86.Std.List use flatten, getD, head, map, tail, zip, ◌∈◌
+from native.Bits use test_bit, test_bit_of_lt-two-pow, zero-test_bit
+from native.Bool use ltb
+
+pub Every-append : {A : Type 0} {P : A → Type 0} {xs ys : List A} → Every xs P → Every ys P → Every (xs ++ ys) P
+Every-append {xs = []} _ others = others
+Every-append {xs = x ∷ xs} each others = Every-cons (each x head) (Every-append (Every-tail each) others)
+
+low_bits : (i : ℕ) → i < 3 → bit (ofNat 64 7) i ≡ true
+unfolding X86.Proofs.Unfold.all test_bit
+low_bits zero _ = refl
+low_bits (suc zero) _ = refl
+low_bits (suc (suc zero)) _ = refl
+low_bits (suc (suc (suc _))) few = absurd omega
+
+mod _ {env : Environment} {regs : Regs} {area : ℕ} (has : HasArea env regs AccessKind.write area 1024)
+    (usual : UsualPlaces env.cpu) (source : Regs) (old : ℕ → ℕ) (named : ℕ) {now : Contents} where
+  abbrev pub IsGood : Bool → ℕ → ℕ → Type 0
+  IsGood = Good env.cpu source old area named
+
+  abbrev pub rely : Rely
+  rely = towards env IsGood
+
+  -- After a write each of its bytes is good.
+  abbrev pub Written : AreaWrite → Contents → Type 0
+  Written write last = (stage : Bool) (index : ℕ) → index < write.bytes
+      → IsGood stage (area + write.offset + index) (byte_in env last (area + write.offset + index))
+
+  pub record IsWrite (write : AreaWrite) : Type 0 where
+    pub starts : write.offset < 1024
+    pub ends : write.offset + write.bytes ≤ 1024
+    pub lands : Part env rely (write.perform (places_of env (area + write.offset) write.bytes)) regs now λ _. Written write
+
+  -- The writes reach all bytes of the field that are in use.
+  abbrev pub Reaches : List AreaWrite → XsaveField → Type 0
+  Reaches writes field = (index : ℕ) → index < field.used
+      → (write : AreaWrite) × (write ∈ writes) × (write.offset ≤ field.offset + index)
+        × (field.offset + index < write.offset + write.bytes)
+
+  mod _ {field : XsaveField} (listed : field ∈ saved_fields env.cpu) where
+    fit : Fits field
+    fit = fields_fit usual field listed
+
+    mod _ (value : Bits 512)
+        (agrees : (index : ℕ) → index < field.used → lane value 8 index ≡ lane (field.get source) 8 index) where
+      part_write : (first count : ℕ) → first + count ≤ field.bytes → 0 < count
+          → IsWrite (record {
+            offset = field.offset + first;
+            bytes = count;
+            perform = λ loc. storeAs Atomicity.bytewise StoreKind.plain loc (value >>> (8 * first));
+          })
+      part_write first count inside some_bytes =
+          let ends : field.offset + first + count ≤ 1024 = omega fit.beside_header in
+          record {
+            starts = omega;
+            ends = ends;
+            lands = Part-storeAs IsGood (Permits_part has.permitted (area + (field.offset + first)) count omega omega)
+              (value >>> (8 * first))
+              (λ index in_part stage.
+                let same : area + (field.offset + first) + index ≡ area + (field.offset + (first + index)) = omega in
+                rw (same, lane-shr) (Good-field usual source old area named listed value agrees (first + index) omega stage))
+              _;
+          }
+
+      split_writes : (bytes : ℕ) → field.used ≤ bytes → bytes ≤ field.bytes → (parts : List (ℕ × ℕ)) → Splits bytes parts
+          → let writes = map
+                (λ (p : ℕ × ℕ). let write : AreaWrite = record {
+                  offset = field.offset + p.0;
+                  bytes = p.1;
+                  perform = λ loc. storeAs Atomicity.bytewise StoreKind.plain loc (value >>> (8 * p.0));
+                } in write) parts in
+            Every writes IsWrite × Reaches writes field
+      split_writes bytes enough inside _ (inl same) = rw same (
+          Every-cons (part_write 0 bytes omega (omega fit.some_used)) (Every-nil _),
+          λ index in_use. (_, head, omega, omega))
+      split_writes bytes enough inside _ (inr (first, some, few, same)) = rw same (
+          Every-cons (part_write 0 first omega some) (Every-cons (part_write first (bytes - first) omega omega) (Every-nil _)),
+          λ index in_use. by_test (ltb index first)
+            (λ low. let is_low = lt_of_ltb index first low in (_, head, omega, omega))
+            λ high. let is_high = le_of_not-ltb index first high in (_, tail head, omega, omega))
+
+      Found-valueWrites : {other : Rely} (bytes : ℕ) → field.used ≤ bytes → bytes ≤ field.bytes
+          → Found env other (valueWrites field.offset bytes value) regs now λ writes.
+              Every writes IsWrite × Reaches writes field
+      unfolding valueWrites
+      Found-valueWrites bytes enough inside =
+          next (Found-valueParts bytes (omega fit.some_used)) λ parts is_split.
+            Found-pure (split_writes bytes enough inside parts is_split)
+
+    padded : (padding : Bits 48) (index : ℕ) → index < field.used
+        → lane (splice (field.get source) (8 * field.used) padding) 8 index ≡ lane (field.get source) 8 index
+    padded padding index in_use = same_bits _ _ λ i small. simp bitwise_rules (grind (bit_beyond (field.get source) (8 * index + i)))
+
+    Found-writes : {other : Rely} (padding_free : Bool)
+        → Found env other (XsaveField-writes source padding_free field) regs now λ writes. Every writes IsWrite × Reaches writes field
+    unfolding XsaveField-writes Sem.anyOf
+    Found-writes padding_free =
+        Part-if _
+          (λ _. next {Fact = λ bytes. field.used ≤ bytes × bytes ≤ field.bytes}
+            (next (Found-anyUpTo 1) λ choice few. Found-pure (either choice few)) λ bytes fits.
+              next (Found-anyBits 48) λ padding _. Found-valueWrites _ (padded padding) bytes fits.0 fits.1)
+          λ _. Found-valueWrites _ (λ _ _. refl) field.bytes fit.used_first omega
+      where
+        either : (choice : ℕ) → choice ≤ 1
+            → let bytes = getD [ field.bytes ] choice field.used in field.used ≤ bytes × bytes ≤ field.bytes
+        either zero _ = (fit.used_first, omega)
+        either (suc zero) _ = (omega, fit.used_first)
+        either (suc (suc _)) few = absurd omega
+
+  gathered : (fields : List XsaveField) (found : List (List AreaWrite)) (last : Contents)
+      → AllOf (λ field writes _. Every writes IsWrite × Reaches writes field) fields found last
+      → Every (flatten found) IsWrite × Every fields (Reaches (flatten found))
+  gathered [] [] _ _ = (Every-nil _, Every-nil _)
+  gathered (field ∷ fields) (writes ∷ found) last ((are_writes, reaches), others) =
+      let (all_writes, all_reach) = gathered fields found last others in
+      (Every-append are_writes all_writes,
+        Every-cons
+          (λ index in_use. let (write, listed, starts, ends) = reaches index in_use in (write, mem-append_left _ listed, starts, ends))
+          λ other listed index in_use.
+            let (write, is_there, starts, ends) = all_reach other listed index in_use in (write, mem-append_right writes is_there, starts, ends))
+  gathered [] (_ ∷ _) _ never = absurd never
+  gathered (_ ∷ _) [] _ never = absurd never
+
+  pub Found-fieldWrites : {other : Rely} →
+      Found env other (fieldWrites source (saved_fields env.cpu)) regs now λ writes.
+        Every writes IsWrite × Every (saved_fields env.cpu) (Reaches writes)
+  unfolding fieldWrites
+  Found-fieldWrites =
+      next (Found-shows _) λ padding_free _.
+        next (Found-mapM (saved_fields env.cpu) λ field listed. Found-writes listed padding_free) λ found each.
+          Found-pure (gathered (saved_fields env.cpu) found now each)
+
+  -- ## The header
+
+  -- Before the first store all is as it was.
+  pub starts_good : HasBytes env old now → (address : ℕ) → IsMapped env address → IsGood false address (byte_in env now address)
+  unfolding Good
+  starts_good has_bytes address is_mapped = rw (has_bytes.out address is_mapped) (
+      λ _. refl,
+      λ header. (λ same. rw same header.first, λ above below. rw (← (let there : area + (address - area) ≡ address = omega in there))
+        (header.rest (address - area) omega omega)))
+
+  mod _ (has_bytes : HasBytes env old now) (small : named < 8) where
+    clears : (word : Bits 64) → ((i : ℕ) → i < 64 → 3 ≤ i → bit word i ≡ false)
+        → (word &&& ~~~ (ofNat 64 7)) ||| ofNat 64 named ≡ ofNat 64 named
+    clears word high = same_bits _ _ λ i inside.
+        by_order i 3 (λ low. simp (bit-or, bit-and, bit-not) (grind_qf (low_bits i low))) λ is_high. simp bitwise_rules (grind_qf (high i inside is_high))
+
+    first_word : Permits env AccessKind.write (area + 512) 8
+    first_word = Permits_part has.permitted (area + 512) 8 omega omega
+
+    seen_high : GoodHeader (λ place. old (area + place)) → (i : ℕ) → 3 ≤ i
+        → WasSet {env = env} {rely = rely} {now = now} first_word i → ⊥
+    unfolding Good
+    seen_high header i is_high (inside, later, step, was_set) =
+        let is_mapped = Permits-IsMapped first_word (i / 8) inside in
+        let is_good = (step.out false _ is_mapped (starts_good has_bytes _ is_mapped)).1 header in
+        by_order (i / 8) 1
+          (λ first. absurd (grind_qf only (was_set, test_bit_of_lt-two-pow 3 _ (i % 8) (is_good.0 omega) omega)))
+          λ later_byte. absurd (grind_qf only (was_set, is_good.1 omega omega, zero-test_bit (i % 8)))
+
+    first_write : IsWrite (record { offset = 512; bytes = 0; perform = λ _. ◌>>=◌ (Sem.quirk areaProbedUpwards) λ q. ◌>>=◌ (Sem.usually areaChecksFree q) λ t.
+        Sem.when t (Sem.whenShown partialStoreOnFault (Sem.void (locatePart at_rcx 512 8 AccessKind.read))) })
+    first_write = record {
+      starts = omega;
+      ends = omega;
+      lands = Part-weaken (next (Found-quirk _) λ _ _. next (Found-usually _ _) λ _ _. Found-when _ λ _.
+          Found-whenShown (Part-void (Part-weaken (Found-locatePart (to_read has) 512 8 omega omega) λ _ _ _. tt)) _)
+        λ _ _ _ _ _ never. absurd omega;
+    }
+
+    abbrev header_word : (used : Bits 64) → Loc → Sem Unit
+    header_word used loc = ◌>>=◌ (Sem.shows partialStoreOnFault) λ again.
+        ◌>>=◌ (if again then ◌>>=◌ (locatePart at_rcx 512 8 AccessKind.read) (loadAs Atomicity.bytewise 64) else loadAs Atomicity.bytewise 64 loc)
+          λ word. storeAs Atomicity.bytewise StoreKind.plain loc ((word &&& ~~~ (ofNat 64 7)) ||| used)
+
+    abbrev FoundHigh : Bits 64 → Type 0
+    FoundHigh word = (i : ℕ) → i < 64 → bit word i ≡ true → WasSet {env = env} {rely = rely} {now = now} first_word i
+
+    loads : Found env rely (loadAs Atomicity.bytewise 64 (places_of env (area + 512) 8)) regs now FoundHigh
+    loads = Found-loadAs first_word 64 Atomicity.bytewise
+
+    second_write : IsWrite (record { offset = 512; bytes = 8; perform = header_word (ofNat 64 named) })
+    second_write = record {
+      starts = omega;
+      ends = omega;
+      lands = next (Found-shows _) λ again _.
+        next {Fact = λ word. GoodHeader (λ place. old (area + place)) → (i : ℕ) → i < 64 → 3 ≤ i → bit word i ≡ false}
+          (Part-weaken
+            (Part-if again (λ _. next (Found-locatePart (to_read has) 512 8 omega omega) λ _ same. rw same loads) λ _. loads)
+            λ word _ seen header i inside is_high.
+              by_test (bit word i) (λ is_set. absurd (seen_high header i is_high (seen i inside is_set))) λ is_clear. is_clear)
+          λ word high.
+            Part-storeAs IsGood first_word _
+              (λ index inside stage.
+                let same : area + 512 + index ≡ area + (512 + index) = omega in
+                rw same (Good-header usual source old area named _ small (λ header. clears word (high header)) index inside stage))
+              _;
+    }
+
+    pub Found-headerWrites : {other : Rely} → Found env other (headerWrites at_rcx (ofNat 64 7) (ofNat 64 named) XsaveFormat.standard) regs now λ writes.
+        Every writes IsWrite × ((write : AreaWrite) × (write ∈ writes) × (write.offset ≡ 512) × (write.bytes ≡ 8))
+    unfolding headerWrites X86.Msr.XsaveOffsets.headerStart
+    Found-headerWrites = Found-pure (Every-cons first_write (Every-cons second_write (Every-nil _)), (_, tail head, refl, refl))
+
+  -- ## All writes together
+
+  mod _ {X : Type 0} {Then : X → Unit → Contents → Type 0} where
+    of_item : (items : List X) (found : List Unit) (last : Contents) → AllOf Then items found last → Every items λ item. Then item tt last
+    of_item [] _ _ _ = Every-nil _
+    of_item (first ∷ rest) (_ ∷ found) last (own, others) = Every-cons own (of_item rest found last others)
+    of_item (_ ∷ _) [] _ never = absurd never
+
+  abbrev AreLocated : List AreaWrite → List Loc → Contents → Type 0
+  AreLocated = AllOf λ write places _. places ≡ places_of env (area + write.offset) write.bytes
+
+  zipped : (writes : List AreaWrite) (locs : List Loc) → AreLocated writes locs now → Every writes IsWrite
+      → Every (zip writes locs) λ (x : AreaWrite × Loc). Part env rely (x.0.perform x.1) regs now λ _. Written x.0
+  zipped [] _ _ _ = Every-nil _
+  zipped (write ∷ writes) (_ ∷ locs) (same, others) are_writes =
+      Every-cons (rw same (are_writes write head).lands) (zipped writes locs others (Every-tail are_writes))
+  zipped (_ ∷ _) [] never _ = absurd never
+
+  unzipped : (writes : List AreaWrite) (locs : List Loc) (last : Contents) → AreLocated writes locs now
+      → Every (zip writes locs) (λ (x : AreaWrite × Loc). Written x.0 last)
+      → Every writes λ write. Written write last
+  unzipped [] _ _ _ _ = Every-nil _
+  unzipped (write ∷ writes) (_ ∷ locs) last (_, others) each =
+      Every-cons (each _ head) (unzipped writes locs last others (Every-tail each))
+  unzipped (_ ∷ _) [] _ never _ = absurd never
+
+  pub Part-writeArea : (order : Choice) (writes : List AreaWrite) → Every writes IsWrite
+      → Part env rely (writeArea order at_rcx writes) regs now λ _ last. Every writes λ write. Written write last
+  unfolding writeArea AreaWrite-run AreaWrite-locate
+  Part-writeArea order writes are_writes =
+      next (Found-shows _) λ partial _.
+        Part-if partial
+          (λ _. Part-void (Part-weaken
+            (Part-parAll (λ write _. Written write) order (AreaWrite-run at_rcx) writes λ write listed.
+              let is_write = are_writes write listed in
+              next (Part-onFault has.never _ (finds write listed)) λ _ same. rw same is_write.lands)
+            λ found last all. of_item writes found last all))
+          λ _. next (Found-mapM writes finds) λ locs located.
+            Part-void (Part-weaken
+              (Part-parAll (λ (x : AreaWrite × Loc) _. Written x.0) order (λ x. x.0.perform x.1) (zip writes locs) (zipped writes locs located are_writes))
+              λ found last all. unzipped writes locs last located (of_item (zip writes locs) found last all))
+    where
+      finds : (write : AreaWrite) → write ∈ writes
+          → Found env rely (locateField at_rcx write.offset write.bytes AccessKind.write) regs now (◌≡ places_of env (area + write.offset) write.bytes)
+      finds write listed = let is_write = are_writes write listed in Found-locateField has write.offset write.bytes is_write.starts is_write.ends

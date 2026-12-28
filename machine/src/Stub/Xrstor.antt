@@ -1,0 +1,725 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- `xrstor [rcx]` for x87, SSE and AVX state: loading the header and each field, however the loads are cut and mixed.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from RattleLemmas.Memory use load_bytes
+from RattleLemmas.Proofs.Tests use by_order
+from Ring0.Execution.Environment use Environment, HasBytes, Post, Wp, place_of
+from Ring0.Execution.Proofs.Loads use Finds-load
+from Ring0.Execution.Proofs.Places use Permits_part
+from Ring0.Execution.Proofs.Rules use Wp-bind, Wp-modifyRegs, Wp-pure
+from Ring0.Execution.Sharing use read_only
+from Ring0.Stub.Areas use Found-locateField, HasArea, at_rcx
+from Ring0.Stub.Image use GoodHeader, UsualPlaces, ValidArea, fields_fit, component_number, fields_agree, half,
+    in_place, in_component, mxcsr_at, one_first_state, saved_fields, view_of
+from Ring0.Stub.Landing use Found-valueParts, Splits, bit_of_loaded, byte_in
+from Ring0.Stub.Parts use AllOf, Found, Found-pure, Found-quirk, Found-raiseIf, Found-shows, Found-showsIf,
+    Found-unlessShown, Found-when, Part-attempt, Part-if, Part-lift, Part-onFault, Part-par, Part-parAll, Part-weaken,
+    Wp-Part, next, next_cpu, next_regs
+from RattleX86Words.Lists use Every
+from RattleX86Words.Proofs.Bits use bit-ofNat, bit-or, bit-shl, bit-zero, same_bits
+from RattleX86Words.Proofs.Words use ofNat-toNat, zext-ofNat
+from RattleX86Words.Proofs.Lists use Every-cons, Every-map, Every-nil, Every-tail, range'_bounds, not-mem-nil
+from X86.Base.Address use Contents
+from X86.Base.Bits use Bits, bit, ofNat, toNat
+from X86.Config.Choice use Choice
+from X86.Config.Choice.Choice use accessesReorder, loadsReorder
+from X86.Init use Bool, List, [], eqBits, eqNat, false, inl, inr, refl, true, if◌then◌else◌, ◌&&◌, ◌++◌, ◌==◌, ◌!=◌,
+    ◌<<<◌, ◌∷◌, ◌≡◌, ◌⊎◌, ◌|||◌
+from X86.Insn.Xsave.Area use XsaveField-load, XsaveField-reset, loadPart, restoreFields
+from X86.Insn.Xsave.Fields use RegUpdate, XsaveComponent, XsaveComponent-tracked, XsaveField-mxcsr, eqXsaveComponent,
+    XsaveComponent-contents, XsaveComponent-fields, XsaveField, XsaveField-ofX87, XsaveField-plain,
+    XsaveField-pointer, XsaveField-stack, XsaveComponent-start, XsaveField-x87Last, XsaveField-x87Words,
+    XsaveField-vectors, parseMxcsr
+from X86.Insn.Xsave.Fields.XsaveComponent use avx, sse, x87
+from X86.Insn.Xsave.StateInstr use XsaveComponent-source, checkHeader, formatWord, headerWord
+from X86.Proofs.Basics use map_mem, mem_of_take
+from RattleX86Words.Proofs.Lists use contains-range', mem-append_left, mem-append_right, mem-flatten, mem_of_contains
+from X86.Sem.Access use loadAs
+from X86.Sem.Physical use Atomicity
+use X86.Proofs.Unfold
+use X86.Sem.Sem
+from X86.Sem.Sem use Sem, ◌>>=◌
+from X86.State.Interrupt use Exception
+from X86.Sem.Order use loadAhead, loadLate, orLoad
+from X86.Sem.Fault use checkXfd
+from X86.Syntax.System use RestoreOp
+from X86.Msr.XsaveOffsets use XsaveFormat
+from Ring0.Stub.Xsave use Every-append
+from Ring0.Stub.Settings use header_says, seven
+from std.Option use Option, none, some
+from X86.Std.Sum use getLeft?, getRight?
+from X86.State.Regs use Regs
+from X86.State.Translation use AccessKind
+from X86.Std.List use filterMap, flatMap, foldl, head, headD, map, range, tail, take, ◌∈◌
+from native.Bits use zero-test_bit
+from Ring0.Stub.Moves use Exists, Moves, StatePart, Same, place, moves_control, moves_low, moves_aside, moves_stack, moves_upper, moves_words, spot
+from Ring0.Stub.Settings use KeepsState, Shown
+use X86.State.Mode
+from Ring0.Stub.Words use control_back, first_bytes, mxcsr_back, status_back, tags_back
+from RattleX86Words.Proofs.Bits use bit-eq-test_bit, bit-lane, bitwise_rules
+from RattleLists.Cases use by_test
+from X86.Base.Bits use lane, slice, zext
+use X86.Base.Table
+from X86.Base.Table use Table
+from X86.Config.Config use CpuModel
+from X86.Init use ◌+++◌
+from X86.Insn.Xsave.Fields use Regs-xsaveInitial, XsaveComponent-number
+from X86.State.Regs use VReg
+use X86.State.X87
+from X86.State.X87 use X87, X87Control-toBits
+from X86.Std.BitVec use add, append
+from std.Path use ap, subst⁻¹, sym, ◌∙◌
+
+load_zeros : (bytes : ℕ → ℕ) (count first : ℕ) → ((i : ℕ) → i < count → bytes (first + i) ≡ 0) → load_bytes bytes count first ≡ 0
+unfolding load_bytes
+load_zeros _ zero _ _ = refl
+load_zeros bytes (suc count) first zeros =
+    let here : bytes first ≡ 0 = rw (let same : first + 0 ≡ first = omega in same) at (zeros 0 omega) in
+    let rest = load_zeros bytes count (suc first)
+      λ i inside. rw (let same : first + suc i ≡ suc first + i = omega in same) at (zeros (suc i) omega) in
+    omega (here, rest)
+
+-- The update changes nothing but the three components.
+abbrev pub Restores : RegUpdate → Type 0
+Restores change = (r : Regs) → change r ≡ record r { x87 = (change r).x87; vec = (change r).vec; mxcsr = (change r).mxcsr }
+
+unshifted : (x : Bits 512) → x <<< (64 * 0) ≡ x
+unshifted x = same_bits _ _ λ i inside. simp bit-shl (grind (bit x i))
+
+zero_shifted : (count : ℕ) → ofNat 512 0 <<< count ≡ ofNat 512 0
+zero_shifted count = same_bits _ _ λ i inside. simp (bit-shl, bit-zero) grind_qf
+
+mod _ {env : Environment} {regs : Regs} {memory : Contents} {area : ℕ} (has : HasArea env regs AccessKind.read area 1024) where
+  abbrev pub image : ℕ → ℕ
+  image = byte_in env memory
+
+  -- What a load of enough bytes of the area gives.
+  abbrev pub loaded : (offset bytes : ℕ) → Bits 512
+  loaded offset bytes = ofNat 512 (load_bytes image bytes (area + offset))
+
+  image_right : HasBytes env image memory
+  image_right = record { out = λ _ _. refl }
+
+  Found-loadPart : (offset bytes : ℕ) → offset < 1024 → offset + bytes ≤ 1024
+      → Found env read_only (loadPart at_rcx offset bytes) regs memory (◌≡ loaded offset bytes)
+  unfolding loadPart loadAs
+  Found-loadPart offset bytes inside fits =
+      next (Part-onFault has.never _ (Found-locateField has offset bytes inside fits)) λ _ same. rw same (
+        next_cpu (Part-lift
+          (Finds-load image_right (Permits_part has.permitted (area + offset) bytes omega omega) env.cpu Atomicity.bytewise 512)))
+
+  -- ## A value in one part or two
+
+  joined : (offset first rest : ℕ)
+      → (ofNat 512 0 ||| (loaded offset first <<< (8 * 0))) ||| (loaded (offset + first) rest <<< (8 * first)) ≡ loaded offset (first + rest)
+  joined offset first rest = same_bits _ _ λ i inside.
+      let low = bit_of_loaded memory (place_of env) first (area + offset) i in
+      let high = bit_of_loaded memory (place_of env) rest (area + (offset + first)) (i - 8 * first) in
+      let all = bit_of_loaded memory (place_of env) (first + rest) (area + offset) i in
+      by_order i (8 * first)
+        (λ below. simp (bit-or, bit-shl, bit-ofNat, bit-zero, low, high, all) (grind (zero-test_bit i)))
+        λ above.
+          let same_byte : area + (offset + first) + (i - 8 * first) / 8 ≡ area + offset + i / 8 = omega in
+          let same_bit : (i - 8 * first) % 8 ≡ i % 8 = omega in
+          simp (bit-or, bit-shl, bit-ofNat, bit-zero, low, rw (same_byte, same_bit) at high, all) (grind (zero-test_bit i))
+
+  whole : (offset bytes : ℕ) → ofNat 512 0 ||| (loaded (offset + 0) bytes <<< (8 * 0)) ≡ loaded offset bytes
+  whole offset bytes = 
+      let same : offset + 0 ≡ offset = omega in rw same (same_bits _ _ λ i inside. simp (bit-or, bit-shl, bit-ofNat, bit-zero) (grind (zero-test_bit i)))
+
+  abbrev one_load : (offset : ℕ) → ℕ × ℕ → Sem (Bits 512)
+  one_load offset p = ◌>>=◌ (loadPart at_rcx (offset + p.0) p.1) λ v. X86.Sem.Sem.pure (v <<< (8 * p.0))
+
+  abbrev IsPart : (offset : ℕ) → ℕ × ℕ → Bits 512 → Contents → Type 0
+  IsPart offset p v _ = v ≡ loaded (offset + p.0) p.1 <<< (8 * p.0)
+
+  abbrev Joins : (offset bytes : ℕ) → List (Bits 512) → Type 0
+  Joins offset bytes values = foldl ◌|||◌ (ofNat 512 0) values ≡ loaded offset bytes
+
+  only_one : (offset bytes : ℕ) (values : List (Bits 512)) (last : Contents)
+      → AllOf (IsPart offset) [ (0, bytes) ] values last → Joins offset bytes values
+  only_one offset bytes [ v ] _ (same, _) = rw same (whole offset bytes)
+  only_one _ _ [] _ never = absurd never
+  only_one _ _ (_ ∷ _ ∷ _) _ (_, never) = absurd never
+
+  two : (offset bytes first : ℕ) → first < bytes → (values : List (Bits 512)) (last : Contents)
+      → AllOf (IsPart offset) [ (0, first), (first, bytes - first) ] values last → Joins offset bytes values
+  two offset bytes first few [ v, w ] _ (is_v, (is_w, _)) =
+      let nothing_more : offset + 0 ≡ offset = omega in
+      let all_there : first + (bytes - first) ≡ bytes = omega in
+      rw (is_v, is_w, nothing_more) (rw all_there at (joined offset first (bytes - first)))
+  two _ _ _ _ [] _ never = absurd never
+  two _ _ _ _ [ _ ] _ (_, never) = absurd never
+  two _ _ _ _ (_ ∷ _ ∷ _ ∷ _) _ (_, (_, never)) = absurd never
+
+  Found-parts : (offset bytes : ℕ) → 0 < bytes → offset + bytes ≤ 1024 → (parts : List (ℕ × ℕ)) → Splits bytes parts
+      → Found env read_only (X86.Sem.Sem.parAll (map (one_load offset) parts)) regs memory (Joins offset bytes)
+  unfolding X86.Sem.Sem.parAll
+  Found-parts offset bytes enough fits = cases
+    where
+      one_part : (first count : ℕ) → first + count ≤ bytes → 0 < count
+          → Found env read_only (one_load offset (first, count)) regs memory (◌≡ loaded (offset + first) count <<< (8 * first))
+      one_part first count inside some_bytes = next (Found-loadPart (offset + first) count omega omega) λ _ same. Found-pure (rw same refl)
+      cases : (parts : List (ℕ × ℕ)) → Splits bytes parts
+          → Found env read_only (X86.Sem.Sem.parAll (map (one_load offset) parts)) regs memory (Joins offset bytes)
+      cases _ (inl same) = rw same (Part-weaken
+          (Part-parAll (IsPart offset) accessesReorder (one_load offset) [ (0, bytes) ]
+            (Every-cons (one_part 0 bytes omega enough) (Every-nil _)))
+          (only_one offset bytes))
+      cases _ (inr (first, some_first, few, same)) = rw same (Part-weaken
+          (Part-parAll (IsPart offset) accessesReorder (one_load offset) [ (0, first), (first, bytes - first) ]
+            (Every-cons (one_part 0 first omega some_first) (Every-cons (one_part first (bytes - first) omega omega) (Every-nil _))))
+          (two offset bytes first few))
+
+  -- ## The header
+
+  mod _ (header : GoodHeader (λ place. image (area + place))) where
+    abbrev named : ℕ
+    named = image (area + 512)
+
+    first_is : loaded 512 8 ≡ ofNat 512 named
+    unfolding load_bytes
+    first_is = 
+        let rest = load_zeros image 7 (suc (area + 512)) λ i inside.
+          rw (let same : area + (513 + i) ≡ suc (area + 512) + i = omega in same) at (header.rest (513 + i) omega omega) in
+        ap (ofNat 512) (omega rest)
+
+    later_are : (k : ℕ) → 0 < k → k < 8 → loaded (512 + 8 * k) 8 ≡ ofNat 512 0
+    later_are k enough few = ap (ofNat 512) (
+        load_zeros image 8 (area + (512 + 8 * k)) λ i inside.
+          rw (let same : area + (512 + 8 * k + i) ≡ area + (512 + 8 * k) + i = omega in same) at (header.rest (512 + 8 * k + i) omega omega))
+
+    pub Found-firstWord : Found env read_only (headerWord at_rcx 0) regs memory (◌≡ ofNat 512 named)
+    unfolding headerWord X86.Msr.XsaveOffsets.headerStart
+    Found-firstWord = next (Found-loadPart 512 8 omega omega) λ _ same. rw (same, first_is) (Found-pure (unshifted _))
+
+    pub Found-laterWord : (k : ℕ) → 0 < k → k < 8 → Found env read_only (headerWord at_rcx k) regs memory (◌≡ ofNat 512 0)
+    unfolding headerWord X86.Msr.XsaveOffsets.headerStart
+    Found-laterWord k enough few =
+        next (Found-loadPart (512 + 8 * k) 8 omega omega) λ _ same. rw (same, later_are k enough few) (Found-pure (zero_shifted (64 * k)))
+
+  Found-load : (field : XsaveField) → 0 < field.bytes → field.offset + field.bytes ≤ 1024 → {Fact : RegUpdate → Type 0}
+      → let bytes = if field.offset == 24 && field.bytes == 8 then 4 else field.bytes in
+        Found env read_only (field.parse (loaded field.offset bytes)) regs memory Fact
+      → Found env read_only (XsaveField-load at_rcx field) regs memory Fact
+  unfolding XsaveField-load X86.Msr.XsaveOffsets.mxcsrStart
+  Found-load field enough fits parses = 
+      next (Found-valueParts _ (some_loaded (field.offset == 24 && field.bytes == 8))) λ parts splits.
+        next (Found-parts field.offset _ (some_loaded (field.offset == 24 && field.bytes == 8))
+            (fits_loaded (field.offset == 24 && field.bytes == 8) (λ is_short. grind_qf only is_short)) parts splits)
+          λ _ same. rw same parses
+    where
+      some_loaded : (short : Bool) → 0 < (if short then 4 else field.bytes)
+      some_loaded true = omega
+      some_loaded false = enough
+      fits_loaded : (short : Bool) → (short ≡ true → 4 ≤ field.bytes) → field.offset + (if short then 4 else field.bytes) ≤ 1024
+      fits_loaded true enough = omega (enough refl)
+      fits_loaded false _ = fits
+
+-- ## What parsing gives
+
+-- The value has the bytes that the field has in these registers.
+abbrev Valued : (source : Regs) (field : XsaveField) (value : Bits 512) → Type 0
+Valued source field value = (index : ℕ) → index < field.used → lane value 8 index ≡ lane (field.get source) 8 index
+
+starts_at_0 : (cpu : CpuModel) → (XsaveComponent-start (view_of cpu) x87 ≡ 0) × (XsaveComponent-start (view_of cpu) sse ≡ 0)
+unfolding XsaveComponent-start XsaveComponent-number X86.Msr.XsaveOffsets.XsaveFormat-offset
+starts_at_0 cpu = (refl, refl)
+
+starts_at_576 : {cpu : CpuModel} → UsualPlaces cpu → XsaveComponent-start (view_of cpu) avx ≡ 576
+unfolding XsaveComponent-start XsaveComponent-number
+starts_at_576 usual = usual.offset
+
+same_register : (target source : Regs) → Shown target source → (i : ℕ)
+    → X86.State.X87.st source.x87 (record { depth = ofNat 3 i }) ≡ Table.get target.x87.reg (spot target i)
+unfolding X86.State.X87.st X86.State.X87.physical
+same_register target source shown i =
+    ap (λ (it : X87). Table.get it.reg (add it.status.top (ofNat 3 i))) shown.x87
+
+saved_words : X87 → Bits 40
+saved_words f = X86.State.X87.shortTags f +++ X86.State.X87.statusWord f +++ X87Control-toBits f.control
+
+cut_in_three : (a : Bits 8) (b c : Bits 16)
+    → let all = append (append a b) c in (lane all 16 0 ≡ c) × (lane all 16 1 ≡ b) × (lane all 8 4 ≡ a)
+cut_in_three a b c =
+    (same_bits _ _ λ i small. simp bitwise_rules grind_qf,
+      same_bits _ _ λ i small. simp bitwise_rules grind_qf,
+      same_bits _ _ λ i small. simp bitwise_rules grind_qf)
+
+words_cut : (f : X87)
+    → (lane (saved_words f) 16 0 ≡ X87Control-toBits f.control) × (lane (saved_words f) 16 1 ≡ X86.State.X87.statusWord f)
+      × (lane (saved_words f) 8 4 ≡ X86.State.X87.shortTags f)
+unfolding saved_words
+words_cut f = cut_in_three (X86.State.X87.shortTags f) (X86.State.X87.statusWord f) (X87Control-toBits f.control)
+
+mod _ {env : Environment} {regs : Regs} {memory : Contents} (usual : UsualPlaces env.cpu) where
+  -- The field isn't MXCSR's, and a value that is parsed is put where it belongs.
+  Parses : XsaveField → Type 0
+  Parses field = (field.offset ≡ 24 → ⊥) × ((value : Bits 512) → Found env read_only (field.parse value) regs memory λ change.
+      Restores change × ((target source : Regs) → Shown target source → Valued source field value → Moves target field change))
+
+  parses_x87 : Every (XsaveComponent-fields (view_of env.cpu) x87) Parses
+  unfolding XsaveComponent-fields XsaveComponent-contents XsaveField-x87Last XsaveField-x87Words XsaveField-ofX87 XsaveField-plain XsaveField-pointer XsaveField-stack Parses saved_words X86.State.X87.physical add
+  parses_x87 =
+      let start = (starts_at_0 env.cpu).0 in
+      Every-map Parses (λ (field : XsaveField). record field { offset = XsaveComponent-start (view_of env.cpu) x87 + field.offset })
+        (XsaveComponent-contents (view_of env.cpu) x87)
+        (Every-cons (λ at. absurd omega, λ value. Found-pure (λ r. refl, λ target source shown valued. 
+            let whole : zext 40 value ≡ saved_words source.x87 = first_bytes (saved_words source.x87) value refl omega valued in
+            let (word, status, tags) = words_cut source.x87 in
+            moves_words _ _ _ omega
+              (rw (whole, word) (control_back source.x87.control ∙ ap (λ (it : X87). it.control) shown.x87))
+              (rw (whole, status) (status_back source.x87 ∙ ap (λ (it : X87). it.status) shown.x87))
+              (rw (whole, tags) (tags_back source.x87 ∙ ap (λ (it : X87). it.inUse) shown.x87))))
+          (Every-cons (λ at. absurd omega, λ value. Found-pure (λ r. refl, λ target _ _ _. moves_aside (λ f. record f { lastOpcode = zext 11 value }) (λ _. refl) (inl omega)))
+            (Every-cons (λ at. absurd omega, λ _. next (Found-showsIf _ _) λ _ _. Found-pure (λ r. refl, λ target _ _ _. moves_aside (λ f. record f { lastIp = _; lastCs = _ }) (λ _. refl) (inr (inl omega))))
+              (Every-cons (λ at. absurd omega, λ _. next (Found-showsIf _ _) λ _ _. Found-pure (λ r. refl, λ target _ _ _. moves_aside (λ f. record f { lastData = _; lastDs = _ }) (λ _. refl) (inr (inr omega))))
+                (Every-map _ XsaveField-stack (range 8) λ i listed. (λ at. absurd omega, λ value. Found-pure (λ r. refl, λ target source shown valued.
+                  moves_stack i (zext 80 value) (range'_bounds 0 8 listed).1 omega
+                    (first_bytes (X86.State.X87.st source.x87 (record { depth = ofNat 3 i })) value refl omega valued ∙ same_register target source shown i))))))))
+
+  parses_sse : Every (XsaveComponent-fields (view_of env.cpu) sse) Parses
+  unfolding XsaveComponent-fields XsaveComponent-contents XsaveField-vectors XsaveField-plain Parses X86.Msr.XsaveOffsets.XsaveFormat-isCompacted X86.State.Mode.lowVectors X86.State.Mode.is64Bit
+  parses_sse =
+      let start = (starts_at_0 env.cpu).1 in
+      Every-map Parses (in_place env.cpu sse) (XsaveComponent-contents (view_of env.cpu) sse) (Every-map _ (half 160 0) (range 16) λ i listed. (λ at. absurd omega, λ value. Found-pure (λ r. refl, λ target source shown valued.
+        moves_low (0 + i) (zext 128 value) (omega (range'_bounds 0 16 listed).1) omega
+          (first_bytes (slice (Table.get source.vec (ofNat 5 (0 + i))) 0 128) value refl omega valued
+            ∙ ap (λ (it : Table VReg (Bits 512)). slice (Table.get it (ofNat 5 (0 + i))) 0 128) shown.vec))))
+
+  parses_avx : Every (XsaveComponent-fields (view_of env.cpu) avx) Parses
+  unfolding XsaveComponent-fields XsaveComponent-contents XsaveField-vectors XsaveField-plain Parses XsaveComponent-start XsaveComponent-number X86.State.Mode.lowVectors X86.State.Mode.is64Bit
+  parses_avx =
+      let start = usual.offset in
+      Every-map Parses (in_place env.cpu avx) (XsaveComponent-contents (view_of env.cpu) avx) (Every-map _ (half 0 128) (range 16) λ i listed. (λ at. absurd omega, λ value. Found-pure (λ r. refl, λ target source shown valued.
+        moves_upper (0 + i) (zext 128 value) (omega (range'_bounds 0 16 listed).1) omega
+          (first_bytes (slice (Table.get source.vec (ofNat 5 (0 + i))) 128 128) value refl omega valued
+            ∙ ap (λ (it : Table VReg (Bits 512)). slice (Table.get it (ofNat 5 (0 + i))) 128 128) shown.vec))))
+
+-- ## Updates in a row
+
+abbrev pub apply_all : List RegUpdate → Regs → Regs
+apply_all [] regs = regs
+apply_all (change ∷ rest) regs = apply_all rest (change regs)
+
+pub AllOf-each : {X A : Type 0} {Then : X → A → Type 0} (Fact : A → Type 0) → ((x : X) (a : A) → Then x a → Fact a)
+    → (items : List X) (found : List A) (last : Contents) → AllOf (λ x a _. Then x a) items found last → Every found Fact
+AllOf-each _ _ [] [] _ _ = Every-nil _
+AllOf-each Fact implies (x ∷ items) (a ∷ found) last (own, others) = Every-cons (implies x a own) (AllOf-each Fact implies items found last others)
+AllOf-each _ _ [] (_ ∷ _) _ never = absurd never
+AllOf-each _ _ (_ ∷ _) [] _ never = absurd never
+
+pub Restores_all : (changes : List RegUpdate) → Every changes Restores → Restores (apply_all changes)
+Restores_all [] _ _ = refl
+Restores_all (change ∷ rest) each r =
+    let first = each change head r in
+    let later = Restores_all rest (Every-tail each) (change r) in
+    later ∙ ap (λ (it : Regs). record it {
+      x87 = (apply_all rest (change r)).x87;
+      vec = (apply_all rest (change r)).vec;
+      mxcsr = (apply_all rest (change r)).mxcsr;
+    }) first
+
+mod _ {env : Environment} {regs : Regs} {memory : Contents} {Then : Post Unit} where
+  Wp-changes : (changes : List RegUpdate) {start : Regs} → Then tt (apply_all changes start) memory
+      → Wp env (X86.Sem.Sem.forM X86.Sem.Sem.modifyRegs changes) start memory Then
+  unfolding X86.Sem.Sem.forM
+  Wp-changes [] rest = Wp-pure tt rest
+  Wp-changes (change ∷ others) rest = Wp-bind (Wp-modifyRegs change (Wp-changes others rest))
+
+  abbrev Source : Type 0
+  Source = XsaveField × Sem RegUpdate
+
+  mod _ (Fact : XsaveField → RegUpdate → Type 0) where
+    abbrev Succeeds : Source → Exception ⊎ RegUpdate → Contents → Type 0
+    Succeeds source result _ = (change : RegUpdate) × (result ≡ inr change) × Fact source.0 change
+
+    abbrev Sorted : List Source → List (Exception ⊎ RegUpdate) → Type 0
+    Sorted sources results = (changes : List RegUpdate) × (filterMap getLeft? results ≡ [])
+        × (filterMap getRight? results ≡ changes) × AllOf (λ (source : Source) change _. Fact source.0 change) sources changes memory
+
+    sorted : (sources : List Source) (results : List (Exception ⊎ RegUpdate)) → AllOf Succeeds sources results memory → Sorted sources results
+    sorted [] [] _ = ([], refl, refl, tt)
+    sorted (_ ∷ sources) (_ ∷ results) ((change, same, fact), others) =
+        let (changes, no_fault, all, facts) = sorted sources results others in
+        (change ∷ changes, rw same no_fault, rw (same, all) refl, (fact, facts))
+    sorted [] (_ ∷ _) never = absurd never
+    sorted (_ ∷ _) [] never = absurd never
+
+    pub Wp-restoreFields : ((last : Contents) → env.AtFault last → ⊥) → (tiles : Bool) (sources : List Source)
+        → Every sources (λ source. Found env read_only source.1 regs memory (Fact source.0))
+        → ((changes : List RegUpdate) → AllOf (λ (source : Source) change _. Fact source.0 change) sources changes memory
+            → Then tt (apply_all changes regs) memory)
+        → Wp env (restoreFields tiles (X86.Sem.Sem.pure tt) sources) regs memory Then
+    unfolding restoreFields X86.Sem.Sem.par X86.Sem.Sem.parAll
+    Wp-restoreFields never tiles sources each rest =
+        Wp-bind (Wp-Part
+          (Part-par accessesReorder (Found-pure {Fact = λ _. Unit} tt)
+            (Part-parAll Succeeds accessesReorder (λ (source : Source). X86.Sem.Sem.attempt source.1) sources
+              λ source listed. Part-attempt never (each source listed)))
+          λ results last same all.
+            let (changes, no_fault, found, facts) = sorted sources results.1 (rw (← same.out) at all.1) in
+            rw (← same.out, no_fault, found) (Wp-changes changes (rest changes facts)))
+
+-- ## Where each field's update comes from
+
+ordinary : (component : XsaveComponent) → component ∈ [ x87, sse, avx ]
+    → ((component == XsaveComponent.uintr) ≡ false) × (XsaveComponent-tracked component ≡ true)
+unfolding X86.Proofs.Unfold.all
+ordinary _ head = (refl, refl)
+ordinary _ (tail head) = (refl, refl)
+ordinary _ (tail (tail head)) = (refl, refl)
+ordinary _ (tail (tail (tail never))) = absurd (not-mem-nil never)
+
+mod _ {env : Environment} {regs : Regs} {memory : Contents} {area : ℕ} (has : HasArea env regs AccessKind.read area 1024)
+    (usual : UsualPlaces env.cpu) (valid : ValidArea env.cpu (byte_in env memory) area) where
+  -- The update for a field changes nothing else, and brings back any state that the area holds.
+  abbrev pub Right : XsaveField → RegUpdate → Type 0
+  Right field change = Restores change
+      × ((target : Regs) → KeepsState env.cpu target (byte_in env memory) area → Moves target field change)
+
+  parses : (component : XsaveComponent) → component ∈ [ x87, sse, avx ]
+      → Every (XsaveComponent-fields (view_of env.cpu) component) (Parses {env = env} {regs = regs} {memory = memory} usual)
+  parses _ head = parses_x87 usual
+  parses _ (tail head) = parses_sse usual
+  parses _ (tail (tail head)) = parses_avx usual
+  parses _ (tail (tail (tail never))) = absurd (not-mem-nil never)
+
+  valued_loaded : {target : Regs} (keeps : KeepsState env.cpu target (byte_in env memory) area) (field : XsaveField)
+      → field ∈ saved_fields env.cpu → (bytes : ℕ) → field.used ≤ bytes → bytes ≤ 64
+      → Valued keeps.source field (loaded {memory = memory} has field.offset bytes)
+  valued_loaded keeps field listed bytes enough few index inside = same_bits _ _ λ j small.
+      let k = 8 * index + j in
+      let at_byte : k / 8 ≡ index = omega in
+      let at_bit : k % 8 ≡ j = omega in
+      let from_memory = rw (at_byte, at_bit) at (bit_of_loaded memory (place_of env) bytes (area + field.offset) k) in
+      let is_byte : byte_in env memory (area + field.offset + index) ≡ toNat (lane (field.get keeps.source) 8 index) =
+        rw (let same : area + field.offset + index ≡ area + (field.offset + index) = omega in same) (keeps.fields.out field listed index inside) in
+      simp (bit-lane, bit-ofNat, from_memory)
+        (grind (is_byte, bit-eq-test_bit (lane (field.get keeps.source) 8 index) j, bit-lane (field.get keeps.source) 8 index j))
+
+  valued_reset : {target : Regs} (keeps : KeepsState env.cpu target (byte_in env memory) area)
+      (component : XsaveComponent) (is_one : component ∈ [ x87, sse, avx ])
+      → bit (ofNat 512 (byte_in env memory (area + 512))) (XsaveComponent-number component) ≡ false
+      → (field : XsaveField) → field ∈ XsaveComponent-fields (view_of env.cpu) component
+      → (source : Regs) × Shown target source × Valued source field (field.get (Regs-xsaveInitial regs))
+  valued_reset keeps component is_one clear field listed =
+      let number = XsaveComponent-number component in
+      let small = component_number component is_one in
+      let same_bit : bit (ofNat 512 keeps.named) number ≡ bit (ofNat 64 keeps.named) number = simp bit-ofNat (grind_qf only small) in
+      let (source, shown, agree) = keeps.in_use.others component is_one (sym same_bit ∙ rw keeps.header at clear) in
+      (source, shown, λ index _. ap (λ (it : Bits 512). lane it 8 index)
+        (one_first_state env.cpu component is_one regs source field listed
+          ∙ sym (fields_agree env.cpu component source (Regs-xsaveInitial source) agree field listed)))
+
+  enough : (field : XsaveField) → (field.offset ≡ 24 → ⊥) → field.used ≤ field.bytes
+      → field.used ≤ (if field.offset == 24 && field.bytes == 8 then 4 else field.bytes)
+  enough field not_24 fits = by_test (field.offset == 24) (λ yes. absurd (not_24 (grind_qf only yes))) λ no. rw no fits
+
+  few : (field : XsaveField) → field.bytes ≤ 64 → (if field.offset == 24 && field.bytes == 8 then 4 else field.bytes) ≤ 64
+  few field small = by_test (field.offset == 24 && field.bytes == 8) (λ yes. rw yes omega) λ no. rw no small
+
+  pub Found-source : (component : XsaveComponent) → component ∈ [ x87, sse, avx ]
+      → Every (XsaveComponent-fields (view_of env.cpu) component)
+          λ field. Found env read_only
+            (XsaveComponent-source component at_rcx (bit (ofNat 512 (byte_in env memory (area + 512))) (XsaveComponent-number component)) field)
+            regs memory (Right field)
+  unfolding XsaveComponent-source XsaveField-reset X86.Sem.Fault.gpIf X86.Sem.Fault.mayGpIf Parses
+  Found-source component is_one field listed =
+      let saved = bit (ofNat 512 (byte_in env memory (area + 512))) (XsaveComponent-number component) in
+      let in_all = in_component component is_one field listed in
+      let fits = fields_fit usual field in_all in
+      let (not_24, any_value) = parses component is_one field listed in
+      let (no_uintr, is_tracked) = ordinary component is_one in
+      next_regs (next (Found-raiseIf _ (rw no_uintr refl)) λ _ _.
+        next (Found-when _ λ doubtful. absurd (grind_qf only (doubtful, no_uintr, is_tracked))) λ _ _.
+        Part-if saved
+          (λ _. Found-load has field (omega (fits.some_used, fits.used_first)) (omega fits.beside_header)
+            (Part-weaken (any_value _) λ change _ (restores, moves).
+              (restores, λ target keeps. moves target keeps.source keeps.shown (valued_loaded keeps field in_all _ (enough field not_24 fits.used_first) (few field fits.is_small)))))
+          λ clear. next_regs (Part-weaken (any_value _) λ change _ (restores, moves).
+            (restores, λ target keeps.
+              let (source, shown, valued) = valued_reset keeps component is_one clear field listed in moves target source shown valued)))
+
+  pub Found-mxcsr : Found env read_only (XsaveField-load at_rcx (XsaveField-mxcsr env.cpu)) regs memory (Right (XsaveField-mxcsr env.cpu))
+  unfolding XsaveField-mxcsr X86.Msr.XsaveOffsets.mxcsrStart parseMxcsr X86.Sem.Fault.gpIf X86.Std.BitVec.toNat X86.Std.BitVec.ofNat
+  Found-mxcsr = Found-load has (XsaveField-mxcsr env.cpu) omega omega
+      (next_cpu (next (Found-raiseIf _ (rw (word, valid.mxcsr) refl)) λ _ _. Found-pure (λ r. refl, λ target keeps.
+        moves_control _ refl
+          (rw (word, mxcsr_at keeps.fields, ofNat-toNat) (mxcsr_back keeps.source.mxcsr ∙ keeps.shown.mxcsr)))))
+    where
+      word : zext 32 (ofNat 512 (load_bytes (byte_in env memory) 4 (area + 24))) ≡ ofNat 32 (load_bytes (byte_in env memory) 4 (area + 24))
+      word = zext-ofNat 32 512 _ omega
+
+-- ## Loads that come early or late
+
+mod _ {A : Type 0} where
+  -- A load made ahead has either failed or found what it should.
+  abbrev pub IsEarly : (ℕ → A → Type 0) → ℕ × Option A → Type 0
+  IsEarly Fact (k, none) = Unit
+  IsEarly Fact (k, some value) = Fact k value
+
+  abbrev pub Ahead : (ℕ → A → Type 0) → List ℕ → ℕ × Option A → Type 0
+  Ahead Fact keys early = (early.0 ∈ keys) × IsEarly Fact early
+
+mod _ {env : Environment} {regs : Regs} {memory : Contents} {A : Type 0} where
+  gathers : {Fact : ℕ → A → Type 0} {all : List ℕ} (keys : List ℕ) (found : List (ℕ × Option A)) (last : Contents)
+      → Every keys (λ k. k ∈ all)
+      → AllOf (λ k (early : ℕ × Option A) _. (early.0 ≡ k) × IsEarly Fact early) keys found last
+      → Every found (Ahead Fact all)
+  gathers [] [] _ _ _ = Every-nil _
+  gathers {all} (k ∷ keys) (early ∷ found) last listed ((same, holds), others) =
+      Every-cons (subst⁻¹ (λ it. it ∈ all) same (listed k head), holds) (gathers keys found last (Every-tail listed) others)
+  gathers [] (_ ∷ _) _ _ never = absurd never
+  gathers (_ ∷ _) [] _ _ never = absurd never
+
+  pub Found-loadAhead : (Fact : ℕ → A → Type 0) (order : Choice) (load : ℕ → Sem A) (keys : List ℕ)
+      → ((memory : Contents) → env.AtFault memory → ⊥)
+      → Every keys (λ k. Found env read_only (load k) regs memory (Fact k))
+      → Found env read_only (loadAhead order load keys) regs memory λ found. Every found (Ahead Fact keys)
+  unfolding loadAhead
+  Found-loadAhead Fact order load keys never each =
+      next (Found-showsIf _ _) λ early _.
+        Part-if _ (λ _. Found-pure (Every-map _ _ keys λ k listed. (listed, tt)))
+          λ _. Part-weaken
+            (Part-parAll (λ k (found : ℕ × Option A) _. (found.0 ≡ k) × IsEarly Fact found) loadsReorder
+              (λ k. ◌>>=◌ (X86.Sem.Sem.attempt (load k)) λ result. X86.Sem.Sem.pure (k, getRight? result)) keys
+              λ k listed. next (Part-attempt never (each k listed)) λ _ found. rw found.1 (Found-pure (refl, found.2)))
+            λ found last all. gathers keys found last (λ _ listed. listed) all
+
+  pub Found-orLoad : (Fact : ℕ → A → Type 0) (load : ℕ → Sem A) (early : ℕ × Option A) → IsEarly Fact early
+      → Found env read_only (load early.0) regs memory (Fact early.0)
+      → Found env read_only (orLoad load early) regs memory (Fact early.0)
+  unfolding orLoad
+  Found-orLoad Fact load (k, none) _ now = now
+  Found-orLoad Fact load (k, some value) found _ = Found-pure found
+
+  pub Found-loadLate : {Fact : A → Type 0} (early : A) (late : Sem A) → ((memory : Contents) → env.AtFault memory → ⊥) → Fact early
+      → Found env read_only late regs memory Fact
+      → Found env read_only (loadLate early late) regs memory Fact
+  unfolding loadLate
+  Found-loadLate early late never holds loads =
+      next (Found-shows _) λ again _. Part-if again
+        (λ _. next (Part-attempt never loads) λ _ found. rw found.1 (Found-pure found.2)) λ _. Found-pure holds
+
+abbrev pub IsZero : ℕ → Bits 512 → Type 0
+IsZero _ word = word ≡ ofNat 512 0
+
+is_zero : (n : ℕ) → (ofNat n 0 != ofNat n 0) ≡ false
+unfolding X86.Std.BitVec.toNat X86.Std.BitVec.ofNat
+is_zero _ = grind_qf
+
+mod _ {env : Environment} {regs : Regs} {memory : Contents} {area : ℕ} (has : HasArea env regs AccessKind.read area 1024)
+    (header : GoodHeader (λ place. byte_in env memory (area + place))) where
+  later_words : Every [ 2, 3, 4, 5, 6, 7 ] λ k. Found env read_only (headerWord at_rcx k) regs memory (IsZero k)
+  later_words k listed = let (above, below) = range'_bounds 2 6 listed in Found-laterWord has header k omega omega
+
+  pub Found-formatWord : (doubt : Choice) → Found env read_only (formatWord doubt seven at_rcx) regs memory (◌≡ ofNat 512 0)
+  unfolding formatWord X86.Sem.Fault.gpIf
+  Found-formatWord doubt =
+      next (Found-laterWord has header 1 omega omega) λ _ same. rw (same, (header_says 0 omega).not_compacted) (
+        next (Found-unlessShown (next (Found-quirk _) λ _ _. Found-raiseIf _ refl) _) λ _ _. Found-pure refl)
+
+  pub Found-words : (order ahead : Choice) (doubt : Choice) (first : Bool)
+      → Found env read_only
+          (X86.Sem.Sem.parUnder order (loadAhead ahead (headerWord at_rcx) [ 2, 3, 4, 5, 6, 7 ])
+            (X86.Sem.Sem.par (headerWord at_rcx 0) (if first then headerWord at_rcx 1 else formatWord doubt seven at_rcx)))
+          regs memory λ found.
+            Every found.0 (Ahead IsZero [ 2, 3, 4, 5, 6, 7 ]) × (found.1.0 ||| found.1.1 ≡ ofNat 512 (byte_in env memory (area + 512)))
+  unfolding X86.Sem.Sem.par
+  Found-words order ahead doubt first =
+      Part-weaken
+        (Part-par order (Found-loadAhead IsZero ahead (headerWord at_rcx) [ 2, 3, 4, 5, 6, 7 ] has.never later_words)
+          (Part-par accessesReorder (Found-firstWord has header)
+            (Part-if first (λ _. Found-laterWord has header 1 omega omega) λ _. Found-formatWord doubt)))
+        λ found _ (are_early, (is_first, is_second)). (are_early, rw (is_first, is_second) (header_says _ header.first).two_words)
+
+  pub Found-checks : (early : List (ℕ × Option (Bits 512))) → Every early (Ahead IsZero [ 2, 3, 4, 5, 6, 7 ])
+      → Found env read_only
+          (X86.Sem.Sem.parAll (map
+            (λ (x : ℕ × Option (Bits 512)). ◌>>=◌ (orLoad (headerWord at_rcx) x) λ now. ◌>>=◌ (loadLate now (headerWord at_rcx x.0)) λ word.
+              checkHeader RestoreOp.xrstor seven (ofNat 512 (byte_in env memory (area + 512)) ||| word) XsaveFormat.standard)
+            early))
+          regs memory λ _. Unit
+  unfolding X86.Sem.Sem.parAll checkHeader X86.Sem.Fault.gpIf
+  Found-checks early are_early =
+      let says = header_says _ header.first in
+      Part-weaken
+        (Part-parAll (λ _ _ _. Unit) accessesReorder _ early λ x listed.
+          let (in_place, zero_early) = are_early x listed in
+          next (Found-orLoad IsZero (headerWord at_rcx) x zero_early (later_words x.0 in_place)) λ now found.
+            next (Found-loadLate now _ has.never found (later_words x.0 in_place)) λ word zero.
+              rw (let is : word ≡ ofNat 512 0 = zero in is, says.two_words, says.is_subset, says.nothing_else, says.no_tail) (
+                next (Found-raiseIf _ (is_zero 128)) λ _ _. Found-when _ λ bad. absurd (grind_qf only (bad, is_zero 512))))
+        λ _ _ _. tt
+
+  pub Found-checkXfd : regs.xfd ≡ ofNat 64 0 → Found env read_only (checkXfd (ofNat 64 (byte_in env memory (area + 512)))) regs memory λ _. Unit
+  unfolding checkXfd
+  Found-checkXfd no_xfd = next_regs (rw (no_xfd, (header_says _ header.first).live) (Found-raiseIf _ (is_zero 64)))
+
+-- ## All sources
+
+mod _ {env : Environment} {regs : Regs} {memory : Contents} {area : ℕ} (has : HasArea env regs AccessKind.read area 1024)
+    (usual : UsualPlaces env.cpu) (valid : ValidArea env.cpu (byte_in env memory) area) where
+  abbrev load_mxcsr : ℕ → Sem RegUpdate
+  load_mxcsr _ = XsaveField-load at_rcx (XsaveField-mxcsr env.cpu)
+
+  abbrev pub Restoring : ℕ → RegUpdate → Type 0
+  Restoring _ = Right has usual valid (XsaveField-mxcsr env.cpu)
+
+  pub Found-kept : (early : List (ℕ × Option (Bits 512))) → Every early (Ahead IsZero [ 2, 3, 4, 5, 6, 7 ]) → (count : ℕ)
+      → Found env read_only
+          (X86.Sem.Sem.parUnder loadsReorder
+            (X86.Sem.Sem.parAll (map
+              (λ (x : ℕ × Option (Bits 512)). ◌>>=◌ (orLoad (headerWord at_rcx) x) λ now. ◌>>=◌ (loadLate now (headerWord at_rcx x.0)) λ word.
+                checkHeader RestoreOp.xrstor seven (ofNat 512 (byte_in env memory (area + 512)) ||| word) XsaveFormat.standard)
+              (take count early)))
+            (loadAhead loadsReorder load_mxcsr [ 0 ]))
+          regs memory λ kept. Every kept.1 (Ahead Restoring [ 0 ])
+  Found-kept early are_early count =
+      Part-weaken
+        (Part-par loadsReorder
+          (Found-checks has valid.header (take count early) λ x listed. are_early x (mem_of_take count early listed))
+          (Found-loadAhead Restoring loadsReorder load_mxcsr [ 0 ] has.never λ _ _. Found-mxcsr has usual valid))
+        λ _ _ both. both.1
+
+  pub Found-lateMxcsr : (early : List (ℕ × Option RegUpdate)) → Every early (Ahead Restoring [ 0 ])
+      → Found env read_only (orLoad load_mxcsr (headD early (0, none))) regs memory (Restoring 0)
+  Found-lateMxcsr [] _ = Found-orLoad Restoring load_mxcsr (0, none) tt (Found-mxcsr has usual valid)
+  Found-lateMxcsr (first ∷ _) each = Found-orLoad Restoring load_mxcsr first (each first head).1 (Found-mxcsr has usual valid)
+
+  abbrev IsSource : XsaveField × Sem RegUpdate → Type 0
+  IsSource source = Found env read_only source.1 regs memory (Right has usual valid source.0)
+
+  pub Found-sources : (mxcsr : Sem RegUpdate) → Found env read_only mxcsr regs memory (Restoring 0)
+      → (test : XsaveField → Bool) → ((field : XsaveField) → test field ≡ true → field.offset ≡ 24)
+      → Every
+          (flatMap
+            (λ component. map
+              (λ (field : XsaveField). (field, if test field then mxcsr else
+                XsaveComponent-source component at_rcx (bit (ofNat 512 (byte_in env memory (area + 512))) (XsaveComponent-number component)) field))
+              (XsaveComponent-fields (view_of env.cpu) component))
+            [ x87, sse, avx ] ++ map (λ (field : XsaveField). (field, mxcsr)) [ XsaveField-mxcsr env.cpu ])
+          IsSource
+  unfolding flatMap Parses
+  Found-sources mxcsr finds test only_24 =
+      Every-append
+        (Every-append (of_component x87 head) (Every-append (of_component sse (tail head)) (Every-append (of_component avx (tail (tail head))) (Every-nil _))))
+        (Every-cons finds (Every-nil _))
+    where
+      of_component : (component : XsaveComponent) → component ∈ [ x87, sse, avx ]
+          → Every (map
+              (λ (field : XsaveField). let source : XsaveField × Sem RegUpdate =
+                (field, if test field then mxcsr else
+                  XsaveComponent-source component at_rcx (bit (ofNat 512 (byte_in env memory (area + 512))) (XsaveComponent-number component)) field) in source)
+              (XsaveComponent-fields (view_of env.cpu) component))
+            IsSource
+      of_component component is_one = Every-map _ _ _ λ field listed.
+          Part-if (test field) (λ yes. absurd ((parses has usual valid component is_one field listed).0 (only_24 field yes)))
+            λ _. Found-source has usual valid component is_one field listed
+
+-- ## The updates bring back a whole state
+
+abbrev pub Updated : Type 0
+Updated = XsaveField × Sem RegUpdate
+
+pub AllOf-map : {X A : Type 0} {One Other : X → A → Type 0} → ((x : X) (a : A) → One x a → Other x a)
+    → (items : List X) (found : List A) (last : Contents) → AllOf (λ x a _. One x a) items found last → AllOf (λ x a _. Other x a) items found last
+AllOf-map _ [] [] _ _ = tt
+AllOf-map implies (x ∷ items) (a ∷ found) last (own, others) = (implies x a own, AllOf-map implies items found last others)
+AllOf-map _ [] (_ ∷ _) _ never = absurd never
+AllOf-map _ (_ ∷ _) [] _ never = absurd never
+
+mod _ {target : Regs} (last : Contents) where
+  abbrev pub Moved : List Updated → List RegUpdate → Type 0
+  Moved sources changes = AllOf (λ (source : Updated) change _. Moves target source.0 change) sources changes last
+
+  abbrev pub Covered : List Updated → StatePart → Type 0
+  Covered sources piece = (source : Updated) × (source ∈ sources) × (source.0.offset ≡ place piece)
+
+  words_stay : (sources : List Updated) (changes : List RegUpdate) → Moved sources changes → (regs : Regs)
+      → Same StatePart.words regs target → Same StatePart.words (apply_all changes regs) target
+  words_stay [] [] _ _ words = words
+  words_stay (_ ∷ sources) (change ∷ changes) (moves, others) regs words =
+      words_stay sources changes others (change regs) (moves.keeps StatePart.words regs words words)
+  words_stay [] (_ ∷ _) never _ _ = absurd never
+  words_stay (_ ∷ _) [] never _ _ = absurd never
+
+  stays : (sources : List Updated) (changes : List RegUpdate) → Moved sources changes → (regs : Regs)
+      → Same StatePart.words regs target → (piece : StatePart) → Same piece regs target → Same piece (apply_all changes regs) target
+  stays [] [] _ _ _ _ same = same
+  stays (_ ∷ sources) (change ∷ changes) (moves, others) regs words piece same =
+      stays sources changes others (change regs) (moves.keeps StatePart.words regs words words) piece (moves.keeps piece regs words same)
+  stays [] (_ ∷ _) never _ _ _ _ = absurd never
+  stays (_ ∷ _) [] never _ _ _ _ = absurd never
+
+  arrives : (sources : List Updated) (changes : List RegUpdate) → Moved sources changes → (regs : Regs)
+      → Same StatePart.words regs target → (piece : StatePart) → Exists piece → Covered sources piece → Same piece (apply_all changes regs) target
+  arrives (_ ∷ sources) (change ∷ changes) (moves, others) regs words piece exists (_, head, at) =
+      stays sources changes others (change regs) (moves.keeps StatePart.words regs words words) piece (moves.own piece exists at regs words)
+  arrives (_ ∷ sources) (change ∷ changes) (moves, others) regs words piece exists (source, tail listed, at) =
+      arrives sources changes others (change regs) (moves.keeps StatePart.words regs words words) piece exists (source, listed, at)
+  arrives [] _ _ _ _ _ _ (_, never, _) = absurd (not-mem-nil never)
+  arrives (_ ∷ _) [] never _ _ _ _ _ = absurd never
+
+  abbrev pub WordsFirst : List Updated → Type 0
+  WordsFirst [] = ⊥
+  WordsFirst (first ∷ _) = first.0.offset ≡ 0
+
+  only_words : (piece : StatePart) → place piece ≡ 0 → (regs : Regs) → Same StatePart.words regs target → Same piece regs target
+  only_words StatePart.words _ _ same = same
+  only_words (StatePart.stack _) never _ _ = absurd omega
+  only_words (StatePart.low _) never _ _ = absurd omega
+  only_words (StatePart.upper _) never _ _ = absurd omega
+  only_words StatePart.control never _ _ = absurd omega
+
+  pub all_right : (sources : List Updated) (changes : List RegUpdate) → WordsFirst sources → Moved sources changes → (regs : Regs)
+      → (piece : StatePart) → Exists piece → Covered sources piece → Same piece (apply_all changes regs) target
+  all_right (_ ∷ sources) (change ∷ changes) first (moves, others) regs piece exists (_, head, at) =
+      only_words piece (sym at ∙ first) _ (words_stay sources changes others (change regs) (moves.first first regs))
+  all_right (_ ∷ sources) (change ∷ changes) first (moves, others) regs piece exists (source, tail listed, at) =
+      arrives sources changes others (change regs) (moves.first first regs) piece exists (source, listed, at)
+  all_right (_ ∷ _) [] _ never _ _ _ _ = absurd never
+  all_right [] _ never _ _ _ _ _ = absurd never
+
+-- ## Every part has a field
+
+in_range : (n i : ℕ) → i < n → i ∈ range n
+in_range n i small = mem_of_contains (range n) i (contains-range' 0 n i ∙ grind_qf only small)
+
+mod _ {cpu : CpuModel} (usual : UsualPlaces cpu) (load : XsaveComponent → XsaveField → Sem RegUpdate) (mxcsr : Sem RegUpdate) where
+  abbrev pub sources_of : List Updated
+  sources_of =
+      flatMap (λ component. map (λ (field : XsaveField). (field, load component field)) (XsaveComponent-fields (view_of cpu) component)) [ x87, sse, avx ]
+      ++ map (λ (field : XsaveField). (field, mxcsr)) [ XsaveField-mxcsr cpu ]
+
+  member : (component : XsaveComponent) → component ∈ [ x87, sse, avx ] → (field : XsaveField)
+      → field ∈ XsaveComponent-fields (view_of cpu) component → (field, load component field) ∈ sources_of
+  unfolding flatMap
+  member component is_one field listed =
+      mem-append_left (map (λ (it : XsaveField). (it, mxcsr)) [ XsaveField-mxcsr cpu ]) (mem-flatten
+        (map_mem (λ (it : XsaveComponent). map (λ (field : XsaveField). let source : Updated = (field, load it field) in source)
+          (XsaveComponent-fields (view_of cpu) it)) is_one) (map_mem (λ (it : XsaveField). (it, load component it)) listed))
+
+  pub words_first : {target : Regs} (last : Contents) → WordsFirst {target = target} last sources_of
+  unfolding flatMap XsaveComponent-fields XsaveComponent-contents XsaveField-x87Words XsaveField-ofX87 XsaveField-plain
+  words_first _ = omega (starts_at_0 cpu).0
+
+  pub covered : {target : Regs} (last : Contents) (piece : StatePart) → Exists piece → Covered {target = target} last sources_of piece
+  unfolding XsaveComponent-fields XsaveComponent-contents XsaveField-x87Words XsaveField-ofX87 XsaveField-plain XsaveField-stack XsaveField-x87Last
+      XsaveField-vectors X86.Msr.XsaveOffsets.XsaveFormat-isCompacted X86.State.Mode.lowVectors X86.State.Mode.is64Bit XsaveField-mxcsr
+      X86.Msr.XsaveOffsets.mxcsrStart
+  covered _ StatePart.words _ = (_, member x87 head _ head, omega (starts_at_0 cpu).0)
+  covered _ (StatePart.stack i) small =
+      (_, member x87 head _ (map_mem (in_place cpu x87) (tail (tail (tail (tail (map_mem XsaveField-stack (in_range 8 i small))))))), omega (starts_at_0 cpu).0)
+  covered _ (StatePart.low i) small =
+      (_, member sse (tail head) _ (map_mem (in_place cpu sse) (map_mem (half 160 0) (in_range 16 i small))), omega (starts_at_0 cpu).1)
+  covered _ (StatePart.upper i) small =
+      (_, member avx (tail (tail head)) _ (map_mem (in_place cpu avx) (map_mem (half 0 128) (in_range 16 i small))), omega (starts_at_576 usual))
+  covered _ StatePart.control _ =
+      let first : List Updated = flatMap
+        (λ component. map (λ (field : XsaveField). (field, load component field)) (XsaveComponent-fields (view_of cpu) component)) [ x87, sse, avx ] in
+      ((XsaveField-mxcsr cpu, mxcsr), mem-append_right first head, refl)

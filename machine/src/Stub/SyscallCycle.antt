@@ -1,0 +1,302 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A program's `syscall`, from the fetch of its two bytes to the kernel's entry.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌^◌
+from RattleX86Decoding.Decoding use Decodes, user_dialect
+from RattleX86Words.Proofs.Bits use bit-and, bit-zero, same_bits
+from Ring0.Execution.Proofs.Addresses use wrap-b64
+from Ring0.Execution.Proofs.Yields use
+    Yields-bind, Yields-pure, Yields-regs, Yields-when, Yields-when_false
+from Ring0.Execution.Trees use Space
+from Ring0.Execution.User use Yields, with_rip
+from Ring0.Instructions.Cycle use after_fetch
+from Ring0.Stub.Acts use Acts-Yields, Acts-modifyRegs
+from Ring0.Stub.Arrive use
+    Program, Settings, after_syscall, in_64_bit, mode_of_64_bit, no_tracking, syscall_acts
+from Ring0.Stub.Cycle use Does-fetch, HasText, IsCurrent-nil
+from Ring0.Stub.Deliver use not_pending, nothing_watched
+from Ring0.Stub.Fetched use
+    Does, Does-Acts, Does-bind, Does_Yields, Does_same, ProgramWp, ProgramWp-bind, ProgramWp_weaken
+from Ring0.Stub.Interrupted use plainly_run
+from Ring0.Stub.Program use Calls, program_after_fetch
+from X86.Base.Address use Contents, Loc, PAddr
+from X86.Base.Bits use Bits, Byte, ofFlags, toNat
+from X86.Base.Size use Size32Up
+use X86.Base.Table
+from X86.Config.Choice use Choice
+from X86.Config.Config use CpuModel, Vendor
+from X86.Cycle use
+    Instr-runWithTraps, Instr-runWithTrapsAs, beforeFetch, cycleWith, cycleWithin, runFetched,
+    singleStep, virtualInterruptDue
+from X86.Decode.Decoder use decode
+from X86.Fetch use dialectOf
+from X86.Init use
+    Bool, List, [], eqBits, false, some, true, !◌, if◌then◌else◌, ◌!=◌, ◌#◌, ◌&&&◌, ◌&&◌, ◌==◌, ◌∷◌,
+    ◌≢◌
+from X86.Insn.Instr use isBranchTarget, run
+from X86.Insn.StepTrap use
+    Instr-control, Instr-singleStepTrap, Instr-stepTrap, Instr-switchedTask, Instr-writesMsr
+from X86.Isa use EntryPoint-run, isaWithin, x86Isa
+from X86.Machine.Processor use EntryPoint
+use X86.Machine.Prog
+from X86.Proofs.Encode.Feed use Parser-feed
+from X86.Sem.Breakpoint use
+    activeBreakpoints, breakpoints, checkBreakpoints, codeBreakpoint, codeHits, comparedSlots,
+    dropUndefined, hitsAt, memoryBreakpoint, watchingAccesses
+from X86.Sem.ControlFlow use checkEndbranch
+use X86.Sem.Sem
+from X86.Sem.Sem use Sem, ◌>>=◌
+from X86.State.Debug use BreakpointKind
+from X86.State.Mode use Regs-addressWidth, Regs-awaitsEndbranch, Regs-in64BitMode
+from X86.State.Regs use InterruptShadow, Regs, eqInterruptShadow
+from X86.State.Segment use Tss
+use X86.Std.BitVec
+from X86.Syntax.General use FarInstr
+from X86.Syntax.Instr use Instr
+from std.Bool use and-false
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- ## The bytes
+
+abbrev pub syscall_bytes : List Byte
+syscall_bytes = [ 0x0F # 8, 0x05 # 8 ]
+
+pub decodes_syscall : (cpu : CpuModel) → Decodes cpu syscall_bytes (Instr.far FarInstr.syscall)
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_syscall cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool)
+        → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) syscall_bytes
+          ≡ some (Instr.far FarInstr.syscall, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- ## The checks around an instruction
+
+if_same : {A : Type 0} (test : Bool) (value : A) → (if test then value else value) ≡ value
+if_same true _ = refl
+if_same false _ = refl
+
+none_of : (enabled : Bits 4) → 0 # 4 &&& enabled ≡ 0 # 4
+none_of enabled = same_bits _ _ λ i _. rw (bit-and (0 # 4) enabled i, bit-zero) refl
+
+not_itself : {n : ℕ} (value : Bits n) → (value != value) ≡ false
+not_itself _ = grind
+
+mod _ {context : Sem.Env} {regs : Regs} (settings : Settings regs) where
+  -- As in Rattle's `Instructions/Proofs/Checks.antt`: with the monad open, a check computes as soon as its settings are known.
+  unfolding ◌>>=◌ Sem.pure Sem.regs Sem.startRegs Sem.cpu Sem.when Sem.raiseIf Sem.showsIf
+      Sem.quirkIf Prog.bind X86.Std.BitVec.toNat X86.Std.BitVec.ofNat
+
+  no_breakpoints : (kind : BreakpointKind)
+      → kind ≢ BreakpointKind.off
+      → Yields context regs (breakpoints kind) []
+  unfolding breakpoints comparedSlots
+  no_breakpoints kind is_on = record {
+    out =
+        simp (settings.no_breakpoints,
+            nothing_watched regs.debug kind is_on settings.no_breakpoints, and-false)
+          refl;
+  }
+
+  no_hits : Yields context regs codeHits (0 # 4)
+  unfolding codeHits hitsAt dropUndefined ofFlags
+  no_hits = record {
+    out =
+        simp ((no_breakpoints BreakpointKind.code cc).out,
+            nothing_watched regs.debug BreakpointKind.code cc settings.no_breakpoints,
+            nothing_watched regs.debug BreakpointKind.port cc settings.no_breakpoints, if_same,
+            none_of)
+          refl;
+  }
+
+  watching_nothing : (choice : Choice) (action : Sem Unit)
+      → watchingAccesses choice action context regs ≡ action context regs
+  unfolding watchingAccesses activeBreakpoints
+  watching_nothing _ _ =
+      simp
+        ((no_breakpoints BreakpointKind.memory cc).out, (no_breakpoints BreakpointKind.port cc).out)
+        refl
+
+mod _ {context : Sem.Env} {regs : Regs} (program : Program regs)
+    (no_shadow : regs.interruptShadow ≡ InterruptShadow.none) where
+  unfolding ◌>>=◌ Sem.pure Sem.regs Sem.startRegs Sem.cpu Sem.when Sem.raiseIf Sem.showsIf
+      Sem.quirkIf Prog.bind X86.Std.BitVec.toNat X86.Std.BitVec.ofNat
+
+  Yields-beforeFetch : Yields context regs (beforeFetch regs) tt
+  unfolding beforeFetch virtualInterruptDue checkBreakpoints memoryBreakpoint codeBreakpoint
+  Yields-beforeFetch = record {
+    out =
+        simp (program.settings.no_virtual_interrupts, in_64_bit program.settings program.code,
+            no_shadow, not_pending regs program.no_breakpoint_due program.no_bus_lock_due,
+            (no_hits program.settings).out, none_of, and-false)
+          refl;
+  }
+
+  Yields-dialectOf :
+      Yields context regs
+        (dialectOf regs)
+        (user_dialect context.cpu (regs.cr4.osxsave && regs.xcr0.apx))
+  unfolding dialectOf
+  Yields-dialectOf = record {
+    out =
+        simp (program.settings.no_pointer_masking,
+            mode_of_64_bit (in_64_bit program.settings program.code))
+          refl;
+  }
+
+Yields-startRegs :
+    {context : Sem.Env} {regs : Regs} → Yields context regs Sem.startRegs context.start
+unfolding Sem.startRegs
+Yields-startRegs = record { out = refl }
+
+-- A tracked jump would have to land on ENDBR, but nothing is tracked.
+Yields-checkEndbranch : {context : Sem.Env} {regs : Regs}
+    → context.start.cr4.cet ≡ false
+    → Yields context regs checkEndbranch tt
+unfolding checkEndbranch Regs-awaitsEndbranch
+Yields-checkEndbranch {context} no_cet =
+    Yields-bind Yields-startRegs (Yields-when_false (rw (no_tracking context.start no_cet) refl) _)
+
+mod _ {context : Sem.Env} {now : Regs} {A : Type 0} {result : A} {yes no : Sem A} where
+  either_way : (test : Bool)
+      → Yields context now yes result
+      → Yields context now no result
+      → Yields context now (if test then yes else no) result
+  either_way true yields _ = yields
+  either_way false _ yields = yields
+
+  other_way : (test : Bool)
+      → test ≡ false
+      → Yields context now no result
+      → Yields context now (if test then yes else no) result
+  other_way _ fails yields = rw fails yields
+
+mod _ {context : Sem.Env} {regs : Regs} (no_shadow : regs.interruptShadow ≡ InterruptShadow.none)
+    (now : Regs) (is_off : now.systemFlags.tf ≡ false) (same_task : now.tr ≡ regs.tr)
+    (no_branch_steps : regs.debug.debugCtl.btf ≡ false) where
+  no_trap : Yields context now (Instr-singleStepTrap regs (Instr.far FarInstr.syscall)) false
+  unfolding Instr-singleStepTrap Instr-switchedTask Instr-control
+  no_trap =
+      let same_index : (now.tr.selector.index != regs.tr.selector.index) ≡ false =
+        rw (ap (λ (it : Tss). it.selector.index) same_task) (not_itself regs.tr.selector.index) in
+      let not_postponed : (before after fred : Bool)
+          → (before && after && regs.interruptShadow == InterruptShadow.movSs && fred) ≡ false =
+        λ before after _. rw no_shadow (grind_qf only tt) in
+      Yields-bind Yields-regs (
+        Yields-bind Yields-regs (
+          Yields-bind Yields-regs (
+            other_way _ same_index (
+              other_way _
+                (not_postponed regs.systemFlags.tf (! now.systemFlags.tf) (! regs.cr4.fred))
+                (Yields-pure is_off)))))
+
+  -- A single step ends with `syscall`, since the kernel's mask clears TF. After a load of SS the model leaves that open.
+  Yields-singleStep : Yields context now (singleStep (Instr.far FarInstr.syscall) regs) tt
+  unfolding singleStep Instr-stepTrap Instr-writesMsr
+  Yields-singleStep =
+      Yields-bind
+        (Yields-bind Yields-regs
+          (either_way _ (Yields-pure refl) (other_way _ no_branch_steps no_trap)))
+        (Yields-bind Yields-regs (Yields-when_false refl _))
+
+address_width : {regs : Regs} → Regs-in64BitMode regs ≡ true → Regs-addressWidth regs ≡ Size32Up.b64
+unfolding Regs-addressWidth
+address_width is_64_bit = rw is_64_bit refl
+
+mod _ {space : Space} {place : ℕ → PAddr} {cpu : CpuModel} {memory : Contents} {regs : Regs}
+    (program : Program regs) (no_shadow : regs.interruptShadow ≡ InterruptShadow.none)
+    (no_branch_steps : regs.debug.debugCtl.btf ≡ false) {entry : Bits 64}
+    (calls : Calls regs entry) where
+  abbrev start : Sem.Env
+  start = record { cpu = cpu; start = regs }
+
+  -- The instruction itself, once its bytes are fetched.
+  Does-run : (next : Bits 64) {Then : Unit → Regs → Contents → Type 0}
+      → ((line : Loc) → Then tt (after_syscall (after_fetch regs next) line) memory)
+      → Does space
+          (toNat regs.rip)
+          2 place start
+          (runFetched regs (some (Instr.far FarInstr.syscall)))
+          (with_rip regs next)
+          memory Then
+  unfolding runFetched Instr-runWithTraps Instr-runWithTrapsAs run isBranchTarget
+  Does-run next rest = Does-bind (Does-Acts (Acts-modifyRegs (
+        rw (wraps, wrap-b64 next)
+          (Does-bind (
+            Does_same (watching_nothing (after next).settings _ _) (
+              Does_Yields Yields-regs (
+                Does_Yields (Yields-when _ (Yields-checkEndbranch program.settings.no_cet)) (
+                  Does-Acts (
+                    syscall_acts (after next) calls.to_segment calls.masks
+                      (rw calls.to_entry calls.low)
+                      λ line. Does-Acts (
+                        Acts-Yields
+                          (Yields-singleStep no_shadow (after_syscall (after_fetch regs next) line)
+                            refl refl no_branch_steps)
+                          (rest line)))))))))))
+    where
+      after : (next : Bits 64) → Program (after_fetch regs next)
+      after next = program_after_fetch next program
+
+      wraps : Regs-addressWidth (with_rip regs next) ≡ Size32Up.b64
+      wraps =
+          address_width {regs = with_rip regs next}
+            (in_64_bit {regs = with_rip regs next} program.settings program.code)
+
+  -- The two bytes of the instruction, where the machine finds the program's code.
+  pub record AtSyscall : Type 0 where
+    pub low : toNat regs.rip + 2 < 2 ^ 47
+    pub first_byte : Table.get memory (place (toNat regs.rip)) ≡ 0x0F # 8
+    pub second_byte : Table.get memory (place (toNat regs.rip + 1)) ≡ 0x05 # 8
+
+  has_text : (at : AtSyscall)
+      → HasText {space = space} {first = toNat regs.rip} {size = 2} {place = place} at.low
+          {context = start} {memory = memory} program
+          (toNat regs.rip)
+          syscall_bytes
+  has_text at zero byte listed =
+      let start : toNat regs.rip + 0 ≡ toNat regs.rip = omega in
+      ((omega, omega), rw start (at.first_byte ∙ cc listed))
+  has_text at (suc zero) byte listed = ((omega, omega), at.second_byte ∙ cc listed)
+  has_text _ (suc (suc _)) _ listed = absurd (grind_qf only listed)
+
+  Does-cycle : {Then : Unit → Regs → Contents → Type 0}
+      → AtSyscall
+      → ((next : Bits 64) (line : Loc)
+          → toNat next ≡ toNat regs.rip + 2
+          → Then tt (after_syscall (after_fetch regs next) line) memory)
+      → Does space (toNat regs.rip) 2 place start (cycleWithin λ _ _ _. true) regs memory Then
+  unfolding cycleWithin cycleWith
+  Does-cycle at rest = Does_Yields Yields-regs (
+      Does_Yields (Yields-beforeFetch program no_shadow) (
+        Does_Yields (Yields-dialectOf program no_shadow) (
+          Does-bind (
+            Does-fetch at.low program _ syscall_bytes [] [] regs.rip
+              (IsCurrent-nil {space = space} at.low {context = start} program) (has_text at)
+              ((decodes_syscall cpu).out _)
+              λ next is_next. Does-run next λ line. rest next line is_next))))
+
+  -- The program runs `syscall`. Whatever the machine may answer, nothing faults and nothing is stuck, memory is as it was, and
+  -- the kernel's entry comes next, with the address behind the instruction in RCX and the program's flags in R11.
+  pub syscall_cycle :
+      AtSyscall
+      → ProgramWp space
+          (toNat regs.rip)
+          2 place
+          (x86Isa cpu regs EntryPoint.instruction)
+          memory
+          λ after last.
+            (last ≡ memory)
+            × (next : Bits 64) × (toNat next ≡ toNat regs.rip + 2)
+            × (line : Loc) × (after ≡ after_syscall (after_fetch regs next) line)
+  unfolding x86Isa isaWithin EntryPoint-run Sem.run
+  syscall_cycle at = rw (plainly_run program) (
+      ProgramWp-bind space (toNat regs.rip) 2 place _ (
+        ProgramWp_weaken space (toNat regs.rip) 2 place _
+          (Does-cycle at λ next line is_next. (refl, next, is_next, line, refl)).out
+          λ _ _ holds. record { out = holds }))

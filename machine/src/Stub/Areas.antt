@@ -1,0 +1,206 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Finding and probing the parts of a save area whose address is in RCX. Nothing here faults.
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Ring0.Execution.Environment use CanPage, Environment, Permits, places_of
+from Ring0.Execution.Proofs.Addresses use Yields-checkAlignment, Yields-linearAddress, Yields-programAccess, start_of_IsFlat
+from Ring0.Execution.Proofs.Places use Permits_ends_low, Permits_part, can_read_of_permits
+from Ring0.Execution.Proofs.Translation use Finds-locate, toNat-add_of_Permits
+from Ring0.Execution.Proofs.User use IsKernelState-in64BitMode
+from Ring0.Execution.Proofs.Yields use Yields-bind, Yields-pure, Yields-regs
+from Ring0.Execution.Sharing use Rely
+from Ring0.Execution.User use IsFlat, IsKernelState, Yields
+from Ring0.Instructions.Operands use offset_of
+from Ring0.Instructions.Proofs.Addresses use Yields-effectiveAddress
+from Ring0.Stub.Parts use Found, Found-anyUpTo, Found-forM, Found-maybe, Found-pure, Found-quirk, Found-shows,
+    Found-showsIf, Found-usually, Found-usuallyIf, Found-when, Found-whenShown, Part-Yields, Part-attempt, Part-if,
+    Part-lift, Part-void, Part-weaken, Part-parAll, next, next_regs
+from RattleX86Words.Lists use Every
+from RattleX86Words.Proofs.Lists use range'_bounds
+from X86.Base.Address use Contents
+from X86.Base.Bits use Bits, ofNat, toNat
+from X86.Base.Size use Size16Up
+from X86.Config.Choice use Choice
+from X86.Init use Bool, List, eqNat, false, none, refl, some, true, if◌then◌else◌, ◌≡◌, ◌==◌, ◌!=◌, !◌
+from X86.Insn.ReadWrite use checkAlignedWrap, linearPart, linearStart, locatePart, locateRun, locateWrapping,
+    overhang, requireAligned
+from X86.Insn.Xsave.Area use
+    locateField, probeArea, requireAreaAligned, touchArea, touchPage, touchRun
+use X86.Sem.Sem
+from X86.State.Mode use Regs-in64BitMode
+from X86.State.Regs use Gpr, Regs, Seg
+from X86.State.Translation use AccessKind
+from X86.Std.List use range
+from X86.Syntax.Operand use Address, AddrOrigin
+from std.Path use ap
+
+-- The operand `[rcx]`.
+abbrev pub at_rcx : Address
+at_rcx = record { seg = Seg.ds; origin = AddrOrigin.regs (some Gpr.rcx) none; disp = ofNat 64 0; addressSize = Size16Up.b64 }
+
+-- The first `limit` bytes of the area may be used in this way, and no page is ever out.
+pub record HasArea (env : Environment) (regs : Regs) (kind : AccessKind) (area limit : ℕ) : Type 0 where
+  pub is_kernel : IsKernelState regs
+  pub is_at : toNat (offset_of at_rcx regs) ≡ area
+  pub is_aligned : area % 64 ≡ 0
+  pub fits_page : limit ≤ 4096
+  pub not_empty : 0 < limit
+  pub permitted : Permits env kind area limit
+  pub can_page : (memory : Contents) → CanPage env memory
+  pub never : (memory : Contents) → env.AtFault memory → ⊥
+
+-- A probe at `k` stays inside.
+abbrev pub Fits : (limit width k : ℕ) → Type 0
+Fits limit width k = (k < limit) × (k + (if k == 0 then 4 else width) ≤ limit)
+
+min-zero : (n : ℕ) → min n 0 ≡ 0
+min-zero _ = omega
+
+mod _ {env : Environment} {rely : Rely} {regs : Regs} {now : Contents} {kind : AccessKind} {area limit : ℕ}
+    (has : HasArea env regs kind area limit) where
+  pub Yields-linearStart : Yields (record { cpu = env.cpu; start = env.start }) regs (linearStart at_rcx) (offset_of at_rcx regs)
+  unfolding linearStart
+  Yields-linearStart =
+      Yields-bind Yields-regs (Yields-bind (Yields-effectiveAddress at_rcx) (Yields-pure (start_of_IsFlat has.is_kernel IsFlat.ds _)))
+
+  part_ends_low : (offset bytes : ℕ) → offset < limit → offset + bytes ≤ limit → area + offset + (bytes - 1) < 2 ^ 47 - 64
+  part_ends_low offset bytes inside fits = omega (Permits_ends_low has.permitted omega)
+
+  Found-linearPart : (offset bytes : ℕ) → offset < limit → offset + bytes ≤ limit
+      → Found env rely (linearPart at_rcx offset bytes kind) regs now λ la. toNat la ≡ area + offset
+  unfolding linearPart
+  Found-linearPart offset bytes inside fits =
+      let low = part_ends_low offset bytes inside fits in
+      let is_there = toNat-add_of_Permits _ has.is_at has.permitted offset inside in
+      next {Fact = ◌≡ _} (Part-Yields (Yields-effectiveAddress at_rcx) λ _ _. refl) λ _ same. rw same (
+        Part-Yields (Yields-linearAddress has.is_kernel IsFlat.ds _ bytes kind (rw is_there omega)) λ _ _. is_there)
+
+  pub Found-locateRun : (offset bytes : ℕ) → offset < limit → offset + bytes ≤ limit
+      → Found env rely (locateRun at_rcx offset bytes kind) regs now (◌≡ places_of env (area + offset) bytes)
+  unfolding locateRun places_of
+  Found-locateRun offset zero inside fits = Found-pure refl
+  Found-locateRun offset (suc bytes) inside fits =
+      Part-if (suc bytes == 0) (λ never. absurd grind_qf) λ _. next (Found-linearPart offset (suc bytes) inside fits) λ la is_there.
+        next {Fact = ◌≡ _} (Part-Yields (Yields-programAccess has.is_kernel kind) λ _ _. refl) λ _ same. rw same (
+          Part-lift (Finds-locate (λ later _. has.can_page later) {ac = regs.systemFlags.ac} la is_there
+            (Permits_part has.permitted (area + offset) (suc bytes) omega omega) omega (omega has.fits_page)))
+
+  Yields-overhang : (bytes : ℕ) → Yields (record { cpu = env.cpu; start = env.start }) regs (overhang at_rcx bytes) 0
+  unfolding overhang
+  Yields-overhang _ = Yields-pure refl
+
+  pub Found-overhang : (bytes : ℕ) → Found env rely (overhang at_rcx bytes) regs now (◌≡ 0)
+  Found-overhang bytes = Part-Yields (Yields-overhang bytes) λ _ _. refl
+
+  mod _ (offset bytes : ℕ) (inside : offset < limit) (fits : offset + bytes ≤ limit) where
+    pub Found-locateWrapping : (wraps : Bool)
+        → Found env rely (locateWrapping wraps at_rcx offset bytes kind) regs now (◌≡ places_of env (area + offset) bytes)
+    unfolding locateWrapping
+    Found-locateWrapping wraps =
+        let all_there : bytes - 0 ≡ bytes = omega in
+        next (Found-overhang (offset + bytes)) λ _ none_over. rw (none_over, min-zero bytes) (
+          next (Found-usuallyIf _ wraps _) λ wraps_all only_if.
+          next {Fact = ◌≡ 0}
+            (Part-if wraps_all (λ holds. Found-pure (wraps_none (only_if holds)))
+              λ _. next (Found-showsIf _ _) λ some_wrap _.
+                Part-if some_wrap (λ _. Part-weaken (Found-anyUpTo 0) λ _ _ few. omega) λ _. Found-pure refl)
+            λ _ none_wrapped. rw (none_wrapped, all_there) (Found-locateRun offset bytes inside fits))
+      where
+        wraps_none : (0 == bytes) ≡ true → bytes ≡ 0
+        wraps_none same = grind_qf
+
+    pub Found-locatePart : Found env rely (locatePart at_rcx offset bytes kind) regs now (◌≡ places_of env (area + offset) bytes)
+    unfolding locatePart
+    Found-locatePart = Found-locateWrapping true
+
+    pub Found-locateField : Found env rely (locateField at_rcx offset bytes kind) regs now (◌≡ places_of env (area + offset) bytes)
+    unfolding locateField
+    Found-locateField =
+        next (Found-overhang _) λ _ _. next (Found-showsIf _ _) λ _ _. Found-locateWrapping _
+
+    void_part : Found env rely (Sem.void (locatePart at_rcx offset bytes kind)) regs now λ _. Unit
+    void_part = Part-void (Part-weaken Found-locatePart λ _ _ _. tt)
+
+  -- ## Probing
+  -- A probe finds some bytes of the area and drops what it found.
+
+  Found-touchPage : (first last : ℕ) → first < limit → Found env rely (touchPage at_rcx kind first last) regs now λ _. Unit
+  unfolding touchPage
+  Found-touchPage first _ inside =
+      next (Part-attempt has.never (Found-locateRun first 1 inside omega)) λ _ found. rw found.1 (Found-pure tt)
+
+  Found-touchRun : (size : ℕ) → 0 < size → size ≤ limit → Found env rely (touchRun at_rcx kind size) regs now λ _. Unit
+  unfolding touchRun Sem.parAll
+  Found-touchRun size some_bytes fits =
+      next_regs (next (Found-when _ λ short. absurd (not_short short)) λ _ _.
+        next {Fact = λ _. Unit} (Part-Yields Yields-linearStart λ _ _. tt) λ start _.
+          let before = toNat start % 4096 in
+          Part-void (Part-weaken
+            (Part-parAll {env = env} {rely = rely} {regs = regs} {now = now} (λ _ _ _. Unit) _ _
+              (range ((before + size - 1) / 4096 + 1))
+              λ p listed. Found-maybe (Found-touchPage _ _
+                (in_page before p (range'_bounds 0 ((before + size - 1) / 4096 + 1) listed).1)))
+            λ _ _ _. tt))
+    where
+      not_short : (! Regs-in64BitMode regs) ≡ true → ⊥
+      not_short short = grind_qf (short, IsKernelState-in64BitMode has.is_kernel)
+      in_page : (before p : ℕ) → p < 0 + ((before + size - 1) / 4096 + 1) → p * 4096 - before < limit
+      in_page before p listed = omega
+
+  Found-touchArea : (size : ℕ) → 0 < size → size ≤ limit → Found env rely (touchArea at_rcx kind size) regs now λ _. Unit
+  unfolding touchArea
+  Found-touchArea size some_bytes fits =
+      next (Found-overhang size) λ _ none_over. rw none_over (Found-touchRun size some_bytes fits)
+
+  pub Found-probeArea : (doubt : Choice) (size width : ℕ) (upwards downwards : List ℕ)
+      → 0 < size → size ≤ limit
+      → Every upwards (Fits limit width)
+      → Every downwards (Fits limit width)
+      → Found env rely (probeArea doubt at_rcx kind size width upwards downwards) regs now λ _. Unit
+  unfolding probeArea
+  Found-probeArea doubt size width upwards downwards some_bytes fits up down =
+      next (Found-shows doubt) λ any _.
+        Part-if any (λ _. Found-touchArea size some_bytes fits) λ _.
+          next (Found-quirk _) λ _ _. next (Found-usually _ _) λ is_up _.
+            Found-forM _ (either is_up)
+    where
+      each : (k : ℕ) → Fits limit width k
+          → Found env rely (Sem.void (locatePart at_rcx k (if k == 0 then 4 else width) kind)) regs now λ _. Unit
+      each k good = void_part k _ good.0 good.1
+      either : (is_up : Bool) → Every (if is_up then upwards else downwards)
+          λ k. Found env rely (Sem.void (locatePart at_rcx k (if k == 0 then 4 else width) kind)) regs now λ _. Unit
+      either true k listed = each k (up k listed)
+      either false k listed = each k (down k listed)
+
+mod _ {env : Environment} {rely : Rely} {regs : Regs} {now : Contents} {area limit : ℕ}
+    (has : HasArea env regs AccessKind.read area limit) where
+  pub Found-requireAreaAligned : 4 ≤ limit → Found env rely (requireAreaAligned at_rcx 64) regs now λ _. Unit
+  unfolding requireAreaAligned requireAligned checkAlignedWrap
+  Found-requireAreaAligned four =
+      next (Found-whenShown
+        (next_regs (next_regs (next (Found-linearPart has 0 1 omega omega) λ start _.
+          next (Found-maybe (Part-void (Part-weaken (Found-linearPart has 0 4 omega omega) λ _ _ _. tt))) λ _ _.
+            Part-Yields (Yields-checkAlignment has.is_kernel _ 4) λ _ _. tt))) _) λ _ _.
+      next (Part-attempt has.never {Then = λ _ _. Unit}
+        (next {Fact = ◌≡ _} (Part-Yields (Yields-linearStart {rely = rely} {now = now} has) λ _ _. refl) λ _ same.
+          Found-when _ λ skewed. absurd (is_level skewed same))) λ _ found.
+      rw found.1 (Found-when _ λ _. next_regs (next (Found-overhang has 64) λ _ _. Found-when _ λ never. absurd grind_qf))
+    where
+      is_level : {start : Bits 64} → (toNat start % 64 != 0) ≡ true → start ≡ offset_of at_rcx regs → ⊥
+      is_level skewed same = grind_qf (skewed, ap toNat same, has.is_at, has.is_aligned)
+
+pub to_read : {env : Environment} {regs : Regs} {area limit : ℕ}
+    → HasArea env regs AccessKind.write area limit
+    → HasArea env regs AccessKind.read area limit
+to_read has = record {
+  is_kernel = has.is_kernel;
+  is_at = has.is_at;
+  is_aligned = has.is_aligned;
+  fits_page = has.fits_page;
+  not_empty = has.not_empty;
+  permitted = record { out = λ address above below. can_read_of_permits AccessKind.write _ (has.permitted.out address above below) };
+  can_page = has.can_page;
+  never = has.never;
+}

@@ -1,5 +1,6 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
+-- Changed by the kernel-rattle Authors: these are the rules for code at privilege level 0, and Rattle has them for user code.
 
 -- A rule for each of the model's basic actions. `Wp-f` is the rule for its `f`.
 --

@@ -1,5 +1,6 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
+-- Changed by the kernel-rattle Authors: these are the rules for code at privilege level 0, and Rattle has them for user code.
 
 -- What it means for the model's state to stand for a backend's `Core`, and for an instruction to
 -- do what a function on cores does.

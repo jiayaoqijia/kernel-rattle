@@ -1,0 +1,192 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The processor saves where to return to: some words on the kernel's stack, stored in any order.
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌
+from RattleLemmas.Memory use store_bytes
+from RattleLists.Cases use by_test
+from RattleX86Words.Proofs.Words use toNat-shr
+from Ring0.Execution.Accesses use eight
+from Ring0.Execution.Environment use Environment, Permits, places_of
+from Ring0.Execution.Pieces use Covers, Span, also, in_range, nothing
+from Ring0.Execution.Proofs.Places use
+    Every-places_of, Permits-IsMapped, Permits_at, Permits_part, length-places_of, places_of_aligned
+from Ring0.Execution.Proofs.Sharing use Finds-ret, SharedWp-Finds, SharedWp-bind, SharedWp_weaken
+from Ring0.Execution.Proofs.Stores use Contents-write-places_of
+from Ring0.Execution.Sharing use Finds, HasByte, Rely, SharedWp, approaching, asks, returns
+from Ring0.Stub.Mixing use Finds-reorder
+from X86.Base.Address use Contents, Loc, Loc-place
+from X86.Base.Bits use Bits, lane, ofNat, toNat
+from X86.Config.Config use CpuModel
+from X86.Init use Bool, List, [], true, ◌>>>◌, ◌∷◌
+from X86.Machine.Memory use StoreKind
+use X86.Machine.Prog
+from X86.Machine.Prog use Prog
+from X86.Proofs.Bytes use Loc-place_loc
+use X86.Sem.Physical
+from X86.Sem.Physical use
+    Atomicity, DataMove, MoveOrder, MovePart, MoveSource, Piece, known, parts, passes, perform,
+    schedule, split, storePiece, tearing, tears, transfer
+from X86.State.Translation use AccessKind
+from X86.Std.BitVec use ext
+from X86.Std.List use flatten, getD, headD, length, map, zipIdxFrom
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The memory after the words are stored at `address`, the first at the lowest place.
+unfoldable pub with_words : (bytes : ℕ → ℕ) (address : ℕ) → List (Bits 64) → ℕ → ℕ
+with_words bytes _ [] = bytes
+with_words bytes address (word ∷ rest) =
+    store_bytes (with_words bytes (address + 8) rest) 8 address (toNat word)
+
+mod _ {env : Environment} (goal : ℕ → ℕ) {address size : ℕ}
+    (permitted : Permits env AccessKind.write address size) (aligned : address % 8 ≡ 0) where
+  -- Every store brings the memory nearer to its goal.
+  abbrev pub filling : Rely
+  filling = approaching env (λ _. true) goal
+
+  abbrev pub Stored : (wanted : ℕ → Bool) → Contents → Type 0
+  Stored wanted memory =
+      (index : ℕ) → index < size → wanted index ≡ true → HasByte env goal (address + index) memory
+
+  abbrev pub place_at : Span size → Loc
+  place_at span = places_of env (address + span.first) 8
+
+  -- Eight bytes of the goal.
+  pub record IsWord (value : Bits 64) (span : Span size) : Type 0 where
+    pub eight_bytes : span.count ≡ 8
+    pub on_word : span.first % 8 ≡ 0
+    pub is_goal :
+        (index : ℕ) → index < 8 → toNat (lane value 8 index) ≡ goal (address + span.first + index)
+
+  abbrev pub IsMove : DataMove 64 → Span size → Type 0
+  IsMove move span =
+      (value : Bits 64) × (move ≡ record { src = MoveSource.value value; dst = place_at span })
+      × IsWord value span
+
+  whole_piece : Loc → Piece
+  whole_piece loc = record { offset = 0; loc = loc }
+
+  -- An aligned word is never torn.
+  not_torn : (cpu : CpuModel) (span : Span size)
+      → span.first % 8 ≡ 0
+      → split cpu Atomicity.ordinary true (whole_piece (place_at span))
+        ≡ Prog.ret [ whole_piece (place_at span) ]
+  unfolding split tears tearing whole_piece Physical.within Prog.bind
+  not_torn cpu span on_word =
+      let start = places_of_aligned env (address + span.first) eight omega in
+      rw (length-places_of env (address + span.first) 8, start) refl
+
+  SharedWp-storePiece : (value : Bits 64) (span : Span size) (now : Contents)
+      → IsWord value span
+      → SharedWp env filling
+          (λ _. Stored (in_range span.first span.count))
+          (storePiece StoreKind.plain value (whole_piece (place_at span)))
+          now
+  unfolding storePiece Prog.request Loc-place whole_piece
+  SharedWp-storePiece value span now is_word =
+      let count = is_word.eight_bytes in
+      let unshifted : value >>> 0 ≡ value = ext _ _ (omega (toNat-shr value 0)) in
+      let part =
+        Permits_part permitted (address + span.first) 8 omega (omega (span.is_inside, count)) in
+      let writes = λ (memory : Contents).
+        Contents-write-places_of (λ _. true) goal part (λ _ _. refl) value memory is_word.is_goal in
+      rw unshifted (
+        asks (tt,
+            rw (Loc-place_loc (place_at span) value) (
+              Every-places_of env env.space.IsWritable _ 8
+                λ index inside. env.writable _ (Permits_at part index inside)))
+          (λ memory. (writes memory).0)
+          λ later _ _ _. returns λ _ step index inside listed.
+            step.out.1 (address + index) (Permits-IsMapped permitted index inside)
+              let same : address + span.first + (index - span.first) ≡ address + index =
+                  grind_qf only listed in
+                rw same at ((writes later).1 (index - span.first) (grind_qf only (listed, count))))
+
+  -- ## The stores in some order
+
+  -- The part stores a word of `values`.
+  abbrev IsPart : List (Bits 64) → MovePart → Span size → Type 0
+  IsPart values part span =
+      (part.isStore ≡ true)
+      × (part.piece ≡ whole_piece (place_at span))
+      × IsWord (getD values part.move (ofNat 64 0)) span
+
+  SharedWp-perform : (values : List (Bits 64)) {parts : List MovePart} {wanted : ℕ → Bool}
+      → Covers size (IsPart values) parts wanted
+      → (now : Contents)
+      → SharedWp env filling (λ _. Stored wanted) (perform StoreKind.plain values parts) now
+  unfolding perform
+  SharedWp-perform _ (nothing not_any) _ =
+      returns λ _ _ index _ listed. absurd (grind_qf only (not_any index, listed))
+  SharedWp-perform values (also span (is_store, is_piece, is_word) rest union) now =
+      rw (is_store, is_piece)
+        (SharedWp-bind (SharedWp-storePiece _ span now is_word) λ _ later _ stored.
+          SharedWp_weaken (SharedWp-perform values rest later)
+            λ _ last step others index inside listed.
+              by_test (in_range span.first span.count index) (stored last step index inside)
+                λ elsewhere. others index inside (grind_qf only (listed, elsewhere, union index)))
+
+  Finds-parts :
+      (cpu : CpuModel) (move : DataMove 64) (span : Span size) (number : ℕ) {rely : Rely}
+      {now : Contents}
+      → IsMove move span
+      → Finds env rely now
+          (parts cpu Atomicity.ordinary move number)
+          (◌≡ [ record { move = number; isStore = true; piece = whole_piece (place_at span) } ])
+  unfolding parts whole_piece Physical.sourcePieces Prog.bind
+  Finds-parts cpu move span number (value, is_move, is_word) =
+      rw (is_move, not_torn cpu span is_word.on_word) (Finds-ret refl)
+
+  -- `values` has the moves' values, that of the first at `number`.
+  abbrev Numbered : (values : List (Bits 64)) (number : ℕ) → List (DataMove 64) → Type 0
+  Numbered _ _ [] = Unit
+  Numbered values number (move ∷ rest) =
+      (getD values number (ofNat 64 0) ≡ known move.src) × Numbered values (suc number) rest
+
+  Numbered_behind :
+      (front : Bits 64) (values : List (Bits 64)) (number : ℕ) (moves : List (DataMove 64))
+      → Numbered values number moves
+      → Numbered (front ∷ values) (suc number) moves
+  Numbered_behind _ _ _ [] _ = tt
+  Numbered_behind front values number (_ ∷ rest) (here, others) =
+      (here, Numbered_behind front values (suc number) rest others)
+
+  all_numbered : (moves : List (DataMove 64))
+      → Numbered (map (λ (move : DataMove 64). known move.src) moves) 0 moves
+  all_numbered [] = tt
+  all_numbered (_ ∷ rest) = (refl, Numbered_behind _ _ 0 rest (all_numbered rest))
+
+  Finds-allParts :
+      (cpu : CpuModel) (values : List (Bits 64)) (number : ℕ) {moves : List (DataMove 64)}
+      {wanted : ℕ → Bool} {rely : Rely} {now : Contents}
+      → Covers size IsMove moves wanted
+      → Numbered values number moves
+      → Finds env rely now
+          (Prog.mapM
+            (λ (it : DataMove 64 × ℕ). parts cpu Atomicity.ordinary it.0 it.1)
+            (zipIdxFrom moves number))
+          λ found. Covers size (IsPart values) (flatten found) wanted
+  unfolding Prog.mapM known
+  Finds-allParts _ _ _ (nothing not_any) _ = Finds-ret (nothing not_any)
+  Finds-allParts cpu values number (also {item = move} span is_move rest union) (is_value, others) =
+      SharedWp-Finds (Finds-parts cpu move span number is_move) λ _ found. rw found (
+        SharedWp-Finds (Finds-allParts cpu values (suc number) rest others) λ _ covers. Finds-ret (
+          also span (refl, refl,
+              rw (is_value ∙ ap (λ (it : DataMove 64). known it.src) is_move.1) is_move.2)
+            covers union))
+
+  pub SharedWp-transfer :
+      (cpu : CpuModel) (order : MoveOrder) {moves : List (DataMove 64)} {wanted : ℕ → Bool}
+      → Covers size IsMove moves wanted
+      → (now : Contents)
+      → SharedWp env filling
+          (λ _. Stored wanted)
+          (transfer cpu Atomicity.ordinary StoreKind.plain order moves)
+          now
+  unfolding transfer schedule
+  SharedWp-transfer cpu order {moves} covers now =
+      SharedWp-Finds
+        (SharedWp-Finds (Finds-allParts cpu _ 0 covers (all_numbered moves))
+          λ _ all. Finds-reorder (passes order) all)
+        λ _ all. SharedWp-perform _ all now

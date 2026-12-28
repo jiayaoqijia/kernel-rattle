@@ -2,3 +2,5 @@
 /MODULE.bazel.lock
 /build/
 /user.bazelrc
+.forms.json
+__pycache__/

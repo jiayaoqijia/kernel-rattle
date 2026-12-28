@@ -1,0 +1,182 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A program's instruction, with its fetch. `Allows` admits no access by a program, so here the fetch of its code is added.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from RattleX86Words.Lists use Every
+from Ring0.Execution.Environment use Post
+from Ring0.Execution.Proofs.Yields use bind_of_Yields
+from Ring0.Execution.Trees use Allows, IsAnswer, Space, TreeWp, memory_after
+from Ring0.Execution.User use Yields
+from Ring0.Stub.Acts use Acts
+from X86.Base.Address use Contents, PAddr
+from X86.Base.Bits use toNat
+from X86.Base.Size use Size32Up
+from X86.Init use false, inl, ◌≡◌, ◌⊎◌
+use X86.Machine.Prog
+from X86.Machine.Prog use Prog
+from X86.Machine.Request use Req, Req-Ans
+use X86.Sem.Sem
+from X86.Sem.Sem use Sem, ◌>>=◌
+from X86.State.Regs use Regs
+from X86.State.Translation use Access, Access-isUser, AccessKind, Privilege, Translation
+
+-- An access of a program to its own code.
+abbrev pub fetching : Access
+fetching = record { kind = AccessKind.execute; privilege = Privilege.user; width = Size32Up.b64 }
+
+-- The program's code at the `size` addresses from `first` on lies at the places that `place` gives. The program may fetch it, and
+-- the machine finds it there. All else is as in `space`.
+mod _ (space : Space) (first size : ℕ) (place : ℕ → PAddr) where
+  abbrev pub InCode : (address : ℕ) → Type 0
+  InCode address = (first ≤ address) × (address < first + size)
+
+  abbrev pub MayAsk : Req → Type 0
+  MayAsk (Req.translate address access) =
+      Allows space (Req.translate address access) ⊎ ((access ≡ fetching) × InCode (toNat address))
+  MayAsk (Req.fetch places) =
+      Allows space (Req.fetch places)
+      ⊎ Every places λ it. (address : ℕ) × InCode address × (it ≡ place address)
+  MayAsk request = Allows space request
+
+  abbrev pub MayReply : Contents → (request : Req) → Req-Ans request → Type 0
+  MayReply _ (Req.translate address access) found =
+      (Access-isUser access ≡ false → space.Translates address access found)
+      × (access ≡ fetching
+          → InCode (toNat address)
+          → found ≡ Translation.ok (place (toNat address)))
+  MayReply memory request answer = IsAnswer space memory request answer
+
+  mod _ {A : Type 0} where
+    abbrev pub program_wp : (Then : A → Contents → Type 0) → Prog A → Contents → Type 0
+    program_wp Then (Prog.ret result) memory = Then result memory
+    program_wp _ (Prog.exit _) _ = ⊥
+    program_wp Then (Prog.ask request next) memory =
+        MayAsk request
+        × ((answer : Req-Ans request)
+            → MayReply memory request answer
+            → program_wp Then (next answer) (memory_after request memory))
+
+    -- As `TreeWp`: nothing faults and nothing is stuck.
+    pub record ProgramWp (tree : Prog A) (memory : Contents) (Then : A → Contents → Type 0)
+        : Type 0 where
+      pub out : program_wp Then tree memory
+
+  may_ask : (request : Req) → Allows space request → MayAsk request
+  may_ask (Req.translate _ _) allowed = inl allowed
+  may_ask (Req.fetch _) allowed = inl allowed
+  may_ask _ allowed = allowed
+
+  fits_space : (request : Req) (memory : Contents) (answer : Req-Ans request)
+      → Allows space request
+      → MayReply memory request answer
+      → IsAnswer space memory request answer
+  fits_space (Req.translate _ _) _ _ allowed fits = fits.0 allowed.0
+  fits_space _ _ _ _ fits = fits
+
+  -- What asks for no more than the kernel may.
+  pub ProgramWp-TreeWp :
+      {A : Type 0} {Then : A → Contents → Type 0} (tree : Prog A) {memory : Contents}
+      → TreeWp space (λ _ _. ⊥) tree memory Then
+      → ProgramWp tree memory Then
+  ProgramWp-TreeWp (Prog.ret _) holds = record { out = holds.out }
+  ProgramWp-TreeWp (Prog.exit (Prog.raise _)) never = absurd never.out
+  ProgramWp-TreeWp (Prog.exit _) never = absurd never.out
+  ProgramWp-TreeWp (Prog.ask request next) {memory} holds = record {
+    out = (may_ask request holds.out.0,
+        λ answer fits.
+          (ProgramWp-TreeWp (next answer) (record {
+            out = holds.out.1 answer (fits_space request memory answer holds.out.0 fits);
+          })).out);
+  }
+
+  pub ProgramWp_weaken :
+      {A : Type 0} {Old Then : A → Contents → Type 0} (tree : Prog A) {memory : Contents}
+      → ProgramWp tree memory Old
+      → ((result : A) (last : Contents) → Old result last → Then result last)
+      → ProgramWp tree memory Then
+  ProgramWp_weaken (Prog.ret _) holds implies = record { out = implies _ _ holds.out }
+  ProgramWp_weaken (Prog.exit _) never _ = absurd never.out
+  ProgramWp_weaken (Prog.ask _ next) holds implies = record {
+    out = (holds.out.0,
+        λ answer fits.
+          (ProgramWp_weaken (next answer) (record { out = holds.out.1 answer fits }) implies).out);
+  }
+
+  pub ProgramWp-bind :
+      {A B : Type 0} {Then : B → Contents → Type 0} (tree : Prog A) {second : A → Prog B}
+      {memory : Contents}
+      → ProgramWp tree memory (λ result between. ProgramWp (second result) between Then)
+      → ProgramWp (Prog.bind tree second) memory Then
+  unfolding Prog.bind
+  ProgramWp-bind (Prog.ret _) holds = holds.out
+  ProgramWp-bind (Prog.exit _) never = absurd never.out
+  ProgramWp-bind (Prog.ask _ next) {second} holds = record {
+    out = (holds.out.0,
+        λ answer fits.
+          (ProgramWp-bind (next answer) {second = second}
+            (record { out = holds.out.1 answer fits })).out);
+  }
+
+  -- ## Actions
+
+  pub record Does (context : Sem.Env) {A : Type 0} (action : Sem A) (regs : Regs)
+      (memory : Contents) (Then : Post A) : Type 0 where
+    pub out : ProgramWp (action context regs) memory λ result. Then result.0 result.1
+
+mod _ {space : Space} {first size : ℕ} {place : ℕ → PAddr} {context : Sem.Env} {regs : Regs}
+    {memory : Contents} {A : Type 0} {Then : Post A} where
+  pub Does-Acts : {action : Sem A}
+      → Acts space context action regs memory Then
+      → Does space first size place context action regs memory Then
+  Does-Acts acts = record { out = ProgramWp-TreeWp space first size place _ acts.out }
+
+  pub Does_weaken : {action : Sem A} {Old : Post A}
+      → Does space first size place context action regs memory Old
+      → ((result : A) (after : Regs) (last : Contents)
+          → Old result after last
+          → Then result after last)
+      → Does space first size place context action regs memory Then
+  Does_weaken does implies = record {
+    out = ProgramWp_weaken space first size place _ does.out λ it. implies it.0 it.1;
+  }
+
+  pub Does-bind : {B : Type 0} {action : Sem B} {second : B → Sem A}
+      → Does space first size place context action regs memory
+          (λ result after last. Does space first size place context (second result) after last Then)
+      → Does space first size place context (◌>>=◌ action second) regs memory Then
+  unfolding ◌>>=◌
+  Does-bind does = record {
+    out =
+        ProgramWp-bind space first size place _
+          (ProgramWp_weaken space first size place _ does.out λ _ _ rest. rest.out);
+  }
+
+  pub Does-pure : {result : A}
+      → Then result regs memory
+      → Does space first size place context (Sem.pure result) regs memory Then
+  unfolding Sem.pure
+  Does-pure rest = record { out = record { out = rest } }
+
+  pub Does_Yields : {B : Type 0} {result : B} {action : Sem B} {second : B → Sem A}
+      → Yields context regs action result
+      → Does space first size place context (second result) regs memory Then
+      → Does space first size place context (◌>>=◌ action second) regs memory Then
+  Does_Yields {second} yields rest = record { out = rw (bind_of_Yields yields second) rest.out }
+
+  pub Does-lift : {tree : Prog A}
+      → ProgramWp space first size place tree memory (λ result. Then result regs)
+      → Does space first size place context (Sem.lift tree) regs memory Then
+  unfolding Sem.lift
+  Does-lift holds = record {
+    out =
+        ProgramWp-bind space first size place _
+          (ProgramWp_weaken space first size place _ holds λ _ _ rest. record { out = rest });
+  }
+
+  pub Does_same : {action other : Sem A}
+      → action context regs ≡ other context regs
+      → Does space first size place context other regs memory Then
+      → Does space first size place context action regs memory Then
+  Does_same same does = record { out = rw same does.out }

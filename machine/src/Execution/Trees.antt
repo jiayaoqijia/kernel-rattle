@@ -1,5 +1,6 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
+-- Changed by the kernel-rattle Authors: these are the rules for code at privilege level 0, and Rattle has them for user code.
 
 -- The model gives an instruction as a tree of requests to the machine. This is what such a tree
 -- does when no other thread touches the memory that it uses.

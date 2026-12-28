@@ -866,7 +866,7 @@ pub record Ready (regs : Regs) : Type 0 where
   -- The global table has entries 3 and 4.
   pub has_entries : 0x27 ≤ toNat regs.gdtr.limit
 
-Ready_of_fixed : {old : Regs} (new : Regs) → fixed_part new ≡ fixed_part old → Ready old → Ready new
+pub Ready_of_fixed : {old : Regs} (new : Regs) → fixed_part new ≡ fixed_part old → Ready old → Ready new
 unfolding fixed_part
 Ready_of_fixed {old} _ same ready =
     let fixed : Ready (fixed_part old) = moved _ ready refl refl refl refl refl refl refl refl refl in

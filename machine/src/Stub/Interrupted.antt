@@ -1,0 +1,462 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A program is interrupted by a device, or by its own page fault: what the machine does before the handler's first instruction.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleLemmas.Memory use can_read, load_bytes
+from RattleX86Words.Proofs.Words use eq-ofNat
+from Ring0.Execution.Environment use Environment, HasBytes, Permits, Post, permits
+from Ring0.Execution.Proofs.Trees use TreeWp-bind, TreeWp-ret, TreeWp_weaken
+from Ring0.Execution.Sharing use read_only
+from Ring0.Execution.Trees use Space, TreeWp
+from Ring0.Execution.User use IsKernelState
+from Ring0.Stub.Acts use
+    Acts, Acts-ask, Acts-bind, Acts-cpu, Acts-maybe, Acts-no, Acts-persist, Acts-pure, Acts-regs,
+    Acts-when, Acts_weaken
+from Ring0.Stub.Arrive use Program, Settings, kernel_of_settings
+from Ring0.Stub.Deliver use Acts-run, Event, arrived, frame_at, top_is, words_of
+from Ring0.Stub.Entry use code_entry, gate_high, gate_low
+from Ring0.Stub.Found use Alone-env_of
+from Ring0.Stub.Frame use with_words
+from Ring0.Stub.Keeps use
+    Keeps-no, Keeps-pure, Keeps-skip, Keeps_after, Keeps_regs, Keeps_startRegs, Learns,
+    Learns-showsIf_false
+from Ring0.Stub.Lookup use Tables
+from Ring0.Stub.Step use env_of, same_place
+from Ring0.Stub.World use Kernel, Layout, kernel_space
+from X86.Base.Address use Contents, Loc
+use X86.Base.Bits
+from X86.Base.Bits use Bits, ofNat, toNat
+from X86.Base.Size use Size16To32
+use X86.Base.Table
+from X86.Config.Config use CpuModel
+from X86.Config.Profile use Profile
+use X86.Delivery.Delivery
+use X86.Delivery.Gate
+use X86.Delivery.Yield
+from X86.Init use
+    Bool, Option, [], eqBits, false, none, some, true, !◌, ◌!=◌, ◌#◌, ◌&&◌, ◌==◌, ◌||◌, ◌∷◌
+from X86.Isa use EntryPoint-run, isaWithin, x86Isa
+from X86.Machine.Accept use Accepted
+from X86.Machine.Processor use EntryPoint
+from X86.Machine.Prog use Stop
+from X86.Machine.Request use Req
+use X86.Sem.Breakpoint
+use X86.Sem.PageRoot
+use X86.Sem.Sem
+from X86.State.Debug use Debug
+use X86.State.Interrupt
+from X86.State.Interrupt use
+    Exception, Exception-escalate, Exception-report, Interrupt, Regs-notifiedBy
+from X86.State.Mode use Regs-mutesBreakpoints, Regs-runsPlainly
+from X86.State.Regs use ExceptionClass, Regs
+use X86.State.Segment as Seg-of
+from X86.State.Segment use Selector-isNull, TableRegister, Tss
+from X86.State.Translation use
+    Access, Access-isFetch, Access-isShadow, Access-isUser, Access-stores, AccessKind,
+    PageFaultCause, Privilege, TlbOp, eqPageFaultCause, eqPrivilege
+from X86.Std.List use length
+use X86.Std.Option
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, ◌≡◌
+
+-- ## Memory, without an environment
+
+-- The kernel may use these addresses in this way.
+abbrev pub MayUse : Layout → AccessKind → (first size : ℕ) → Type 0
+MayUse layout kind first size =
+    (address : ℕ)
+    → first ≤ address
+    → address < first + size
+    → permits kind (layout.permissions address) ≡ true
+
+-- `bytes` is what the kernel's memory has.
+abbrev pub Holds : Layout → (bytes : ℕ → ℕ) → Contents → Type 0
+Holds layout bytes memory =
+    (address : ℕ)
+    → can_read (layout.permissions address) ≡ true
+    → toNat (Table.get memory address) ≡ bytes address
+
+-- What the kernel set up: a 64-bit interrupt gate for `vector` to `target` through selector 0x08, the kernel's code segment as
+-- the entry 0x08 of the descriptor table, and `stack` as RSP0 in the task-state segment.
+pub record Prepared (layout : Layout) (bytes : ℕ → ℕ) (idtr gdtr : TableRegister) (tr : Tss)
+    (debug : Debug) (vector target stack : ℕ) : Type 0 where
+  pub gate_inside : 16 * vector + 16 ≤ toNat idtr.limit + 1
+  pub gate_readable : MayUse layout AccessKind.read (toNat idtr.base + 16 * vector) 16
+  pub gate_starts : load_bytes bytes 8 (toNat idtr.base + 16 * vector) ≡ gate_low target
+  pub gate_ends : load_bytes bytes 8 (toNat idtr.base + (16 * vector + 8)) ≡ gate_high target
+  pub segment_inside : 16 ≤ toNat gdtr.limit + 1
+  pub segment_readable : MayUse layout AccessKind.read (toNat gdtr.base + 8) 8
+  pub segment_is : load_bytes bytes 8 (toNat gdtr.base + 8) ≡ code_entry
+  pub task_loaded : Selector-isNull tr.selector ≡ false
+  pub task_wide : tr.size ≡ Size16To32.b32
+  pub stack_inside : 12 ≤ toNat tr.table.limit + 1
+  pub stack_readable : MayUse layout AccessKind.read (toNat tr.table.base + 4) 8
+  pub stack_is : load_bytes bytes 8 (toNat tr.table.base + 4) ≡ stack
+  pub target_low : target < 2 ^ 47
+  pub stack_low : stack < 2 ^ 47
+  pub no_branch_steps : debug.debugCtl.btf ≡ false
+
+abbrev pub SetUp : Layout → (bytes : ℕ → ℕ) → Regs → (vector target stack : ℕ) → Type 0
+SetUp layout bytes regs = Prepared layout bytes regs.idtr regs.gdtr regs.tr regs.debug
+
+-- The machine at the handler's first instruction. Memory has the saved words right below the aligned stack; `resume` is the
+-- saved flag RF, and `line` the memory that MONITOR watches.
+pub record AtHandler (layout : Layout) (bytes : ℕ → ℕ) (regs : Regs) (target stack : ℕ)
+    (code : Option (Bits 64)) (resume : Bool) (after : Regs) (last : Contents) : Type 0 where
+  pub line : Loc
+  pub registers :
+      after ≡ arrived regs
+        (ofNat 64 target)
+        (ofNat 64 (frame_at stack (length (words_of regs resume code))))
+        line
+  pub kernel : Kernel after
+  pub memory :
+      Holds layout
+        (with_words bytes
+          (frame_at stack (length (words_of regs resume code)))
+          (words_of regs resume code))
+        last
+
+-- ## The events
+
+unfoldable pub fault_code : Access → PageFaultCause → Bits 64
+fault_code acc cause = Bits.ofFlags 64 [
+  (0, cause != PageFaultCause.notPresent),
+  (1, Access-stores acc),
+  (2, Access-isUser acc),
+  (3, cause == PageFaultCause.reservedBit),
+  (4, Access-isFetch acc),
+  (5, cause == PageFaultCause.protectionKey),
+  (6, Access-isShadow acc),
+  (15, cause == PageFaultCause.notEnclave),
+]
+
+mod _ (env : Environment) (context : Sem.Env) (now : Contents)
+    (starts : Settings context.start) where
+  device : (vector : Bits 8)
+      → Event env context now
+          (toNat vector)
+          (Interrupt.external vector)
+          none
+          λ old saved. saved ≡ old
+  unfolding X86.State.Interrupt.vector X86.State.Interrupt.isSoftware X86.State.Interrupt.isNmi
+      Delivery.isDebug Breakpoint.reportDebug Delivery.forgetTag Gate.Delivery-errorCode
+      Gate.Delivery-savedFrame Gate.Delivery-savedResumeFlag
+  device vector = record {
+    has_vector = refl;
+    not_software = refl;
+    not_nmi = refl;
+    not_debug = refl;
+    no_report = refl;
+    keeps_tag = λ _. Keeps-pure λ _ _. tt;
+    finds_code = λ _. Keeps-pure λ _ _. refl;
+    finds_frame = λ {regs} _ _. Keeps_regs (
+        Keeps_after {Fact = ◌≡ regs.systemFlags.rf} (Keeps_regs (Keeps-pure λ _ _. refl))
+          λ _ same. rw same (Keeps-pure λ _ _. (_, refl, refl)));
+  }
+
+  mod _ {regs : Regs} (settings : Settings regs) (acc : Access) where
+    Learns-reportsFetch :
+        Learns env read_only context regs
+          (Gate.Delivery-reportsFetch acc)
+          now
+          (◌≡ Access-isFetch acc)
+    unfolding Gate.Delivery-reportsFetch
+    Learns-reportsFetch =
+        let supported : (regs.efer.nxe && regs.cr4.pae) ≡ true =
+          grind_qf only (settings.no_execute, settings.physical_extension) in
+        let sure : (! (regs.efer.nxe && regs.cr4.pae)) ≡ false = grind_qf only supported in
+        Keeps_regs (
+          Keeps_after (Learns-showsIf_false _ sure)
+            λ _ no. rw no (Keeps-pure λ _ _. grind_qf only supported))
+
+    -- A fault of the program itself saves RF as one, so that a breakpoint on the instruction doesn't strike again.
+    Learns-savedResumeFlag : (address : Bits 64) (cause : PageFaultCause)
+        → acc.privilege ≡ Privilege.user
+        → Learns env read_only context regs
+            (Gate.Delivery-savedResumeFlag (Interrupt.exception
+                (Exception.pageFault address acc cause)))
+            now
+            (◌≡ true)
+    unfolding Gate.Delivery-savedResumeFlag Gate.Delivery-faultResumeFlag
+        Gate.Delivery-mayBeInNewTask Gate.Delivery-mayKeepResumeFlag
+    Learns-savedResumeFlag address cause is_program =
+        let not_itself : (privilege : Privilege)
+            → privilege ≡ Privilege.user
+            → (privilege == Privilege.implicit) ≡ false =
+          λ _ same. rw same refl in
+        let never_kept : (notified long : Bool)
+            → (Gate.Delivery-mayBeInNewTask context.start
+                || Gate.Delivery-mayKeepResumeFlag regs notified long)
+              ≡ false =
+          λ _ _. grind_qf only (starts.long, settings.no_user_interrupts) in
+        Keeps_startRegs (Keeps_regs (Keeps_regs (Keeps_startRegs (
+          Keeps_after
+            (Learns-showsIf_false _
+              (grind_qf only (not_itself acc.privilege is_program, starts.long)))
+            λ _ no. rw no (Keeps-no (never_kept _ _) (Keeps-pure λ _ _. refl))))))
+
+  page_fault : (address : Bits 64) (acc : Access) (cause : PageFaultCause)
+      → acc.privilege ≡ Privilege.user
+      → Event env context now 14
+          (Interrupt.exception (Exception.pageFault address acc cause))
+          (some (fault_code acc cause))
+          λ _ saved. saved ≡ true
+  unfolding X86.State.Interrupt.vector X86.State.Interrupt.isSoftware X86.State.Interrupt.isNmi
+      Delivery.isDebug X86.State.Interrupt.Exception-vector Breakpoint.reportDebug
+      Delivery.forgetTag Delivery.losesTag Gate.Delivery-errorCode Gate.Delivery-savedFrame
+      Gate.Delivery-pageFaultCode fault_code X86.Std.BitVec.toNat X86.Std.BitVec.ofNat
+  page_fault address acc cause is_program = record {
+    has_vector = refl;
+    not_software = refl;
+    not_nmi = refl;
+    not_debug = refl;
+    no_report = refl;
+    keeps_tag = λ {regs} settings.
+        Keeps_after {Fact = ◌≡ false}
+          (Keeps_regs (
+            Keeps_after (Learns-showsIf_false _ settings.no_pointer_masking)
+              λ _ no. rw no (Keeps-pure λ _ _. grind_qf only settings.no_pointer_masking)))
+          λ _ no. rw no (Keeps-skip refl λ _ _. tt);
+    finds_code = λ settings.
+        Keeps_after {Fact = ◌≡ fault_code acc cause}
+          (Keeps_after (Learns-reportsFetch settings acc)
+            λ _ same. rw same (Keeps-pure λ _ _. refl))
+          λ _ same. rw same (Keeps-pure λ _ _. refl);
+    finds_frame = λ settings _. Keeps_regs (
+        Keeps_after (Learns-savedResumeFlag settings acc address cause is_program)
+          λ _ same. rw same (Keeps-pure λ _ _. (true, refl, refl)));
+  }
+
+-- ## The kernel's memory as the environment has it
+
+mod _ (layout : Layout) (profile : Profile) (cpu : CpuModel) {start : Regs}
+    (starts : IsKernelState start) where
+  abbrev here : Environment
+  here = env_of layout profile cpu start starts
+
+  permits_of : {kind : AccessKind} {first size : ℕ}
+      → MayUse layout kind first size
+      → Permits here kind first size
+  unfolding env_of
+  permits_of may = record { out = may }
+
+  holds_to :
+      {bytes : ℕ → ℕ} {memory : Contents} → Holds layout bytes memory → HasBytes here bytes memory
+  unfolding env_of
+  holds_to {memory} holds = record {
+    out = λ address may. rw (same_place address) (holds address may);
+  }
+
+  holds_from :
+      {bytes : ℕ → ℕ} {memory : Contents} → HasBytes here bytes memory → Holds layout bytes memory
+  unfolding env_of
+  holds_from has_bytes address may = rw (same_place address) at (has_bytes.out address may)
+
+  tables_of : {bytes : ℕ → ℕ} {regs : Regs} {vector target stack : ℕ}
+      → SetUp layout bytes regs vector target stack
+      → Tables here bytes regs.idtr regs.gdtr regs.tr vector target stack
+  tables_of set_up = record {
+    gate_inside = set_up.gate_inside;
+    gate_readable = permits_of set_up.gate_readable;
+    gate_starts = set_up.gate_starts;
+    gate_ends = set_up.gate_ends;
+    segment_inside = set_up.segment_inside;
+    segment_readable = permits_of set_up.segment_readable;
+    segment_is = set_up.segment_is;
+    task_loaded = set_up.task_loaded;
+    task_wide = set_up.task_wide;
+    stack_inside = set_up.stack_inside;
+    stack_readable = permits_of set_up.stack_readable;
+    stack_is = set_up.stack_is;
+  }
+
+pub kernel_at_handler : (regs : Regs) (target top : Bits 64) (line : Loc)
+    → Settings regs
+    → Kernel (arrived regs target top line)
+unfolding Seg-of.codeSize Seg-of.flatCode64 Seg-of.flat
+kernel_at_handler regs target top line settings =
+    kernel_of_settings settings refl refl refl refl refl refl
+
+-- ## The theorems
+
+mod _ (layout : Layout) (profile : Profile) (cpu : CpuModel) {bytes : ℕ → ℕ} {memory : Contents}
+    (holds : Holds layout bytes memory) {regs : Regs} (program : Program regs)
+    {vector target stack : ℕ} (set_up : SetUp layout bytes regs vector target stack)
+    {context : Sem.Env} where
+  pub runs : {e : Interrupt} {code : Option (Bits 64)} {Resumes : (old saved : Bool) → Type 0}
+      → ((env : Environment) → Event env context memory vector e code Resumes)
+      → ((resume : Bool) → 8 * length (words_of regs resume code) ≤ stack / 16 * 16)
+      → ((resume : Bool)
+          → MayUse layout AccessKind.write
+              (frame_at stack (length (words_of regs resume code)))
+              (8 * length (words_of regs resume code)))
+      → Acts (kernel_space layout profile) context (Delivery.run e) regs memory λ _ after last.
+        (resume : Bool) × Resumes regs.systemFlags.rf resume
+        × AtHandler layout bytes regs target stack code resume after last
+  unfolding env_of kernel_space
+  runs {code} event fits writable =
+      let is_kernel = (kernel_at_handler regs (0 # 64) (0 # 64) [] program.settings).state in
+      let env = here layout profile cpu is_kernel in
+      Acts-run {env = env} (Alone-env_of layout profile cpu is_kernel)
+        (holds_to layout profile cpu is_kernel holds) set_up.target_low set_up.stack_low (event env)
+        program (tables_of layout profile cpu is_kernel {regs = regs} set_up) set_up.no_branch_steps
+        (λ _. tt) fits (λ resume. permits_of layout profile cpu is_kernel (writable resume))
+        λ resume resumes line last held. (resume, resumes,
+          record {
+            line = line;
+            registers =
+                ap (λ top. arrived regs (ofNat 64 target) top line)
+                  (eq-ofNat _ _ (top_is stack _ set_up.stack_low (fits resume)));
+            kernel = kernel_at_handler regs _ _ line program.settings;
+            memory = holds_from layout profile cpu is_kernel held;
+          })
+
+-- ## From the machine's step
+
+pub plainly_run : {regs : Regs} → Program regs → Regs-runsPlainly regs ≡ true
+unfolding Regs-runsPlainly Regs-mutesBreakpoints
+plainly_run {regs} program =
+    let settings = program.settings in
+    grind_qf only (settings.is_bare, settings.interrupts_enabled, settings.no_vmx, settings.no_svm)
+
+-- What an entry does is what the step of a program is.
+pub step_is :
+    {space : Space} {cpu : CpuModel} {regs : Regs} {memory : Contents}
+    {Then : Regs → Contents → Type 0} (entry : EntryPoint)
+    → Program regs
+    → ((cycle : Sem.Sem Unit)
+        → Acts space
+            (record { cpu = cpu; start = regs })
+            (EntryPoint-run cycle entry)
+            regs memory
+            λ _. Then)
+    → TreeWp space (λ _ _. ⊥) (x86Isa cpu regs entry) memory Then
+unfolding x86Isa isaWithin Sem.run
+step_is entry program acts =
+    rw (plainly_run program)
+      (TreeWp-bind (TreeWp_weaken (acts _).out λ _ _ holds. TreeWp-ret holds))
+
+-- The failed translation is dropped from the processor's own copy.
+Acts-dropFaulted :
+    {space : Space} {context : Sem.Env} {regs : Regs} {memory : Contents} {Then : Post Unit}
+    (address : Bits 64) (acc : Access) (cause : PageFaultCause)
+    → Then tt regs memory
+    → Acts space context
+        (PageRoot.dropFaulted (Exception.pageFault address acc cause))
+        regs memory Then
+unfolding PageRoot.dropFaulted
+Acts-dropFaulted _ _ (PageFaultCause.nested _) rest = Acts-pure rest
+Acts-dropFaulted address acc _ rest =
+    Acts-ask (Req.changeTlb (TlbOp.faulted address acc)) tt λ _ _. rest
+
+-- Nothing else is being delivered, so it doesn't become a double fault.
+pub stays_itself : (fault : Exception) (delivering : Option ExceptionClass)
+    → delivering ≡ none
+    → Exception-escalate fault (Option.getD delivering ExceptionClass.benign) ≡ some fault
+unfolding Exception-escalate
+stays_itself _ _ is_none = rw is_none refl
+
+mod _ (layout : Layout) (profile : Profile) (cpu : CpuModel) {bytes : ℕ → ℕ} {memory : Contents}
+    (holds : Holds layout bytes memory) {regs : Regs} (program : Program regs)
+    {target stack : ℕ} where
+  -- A device interrupts the program, for example the timer with vector 32. Whatever the machine may answer, nothing faults and
+  -- nothing is stuck, and the kernel's handler comes next. Five words are saved. In a virtual machine the saved RF may be set.
+  pub interrupt_arrives : (vector : Bits 8) (stopped : Option Stop)
+      → SetUp layout bytes regs (toNat vector) target stack
+      → 40 ≤ stack / 16 * 16
+      → MayUse layout AccessKind.write (frame_at stack 5) 40
+      → TreeWp
+          (kernel_space layout profile)
+          (λ _ _. ⊥)
+          (x86Isa cpu regs
+            (EntryPoint.accepted (Accepted.deliver (Interrupt.external vector)) stopped))
+          memory
+          λ after last.
+            (resume : Bool) × ((resume ≡ regs.systemFlags.rf) ⊎ (resume ≡ true))
+            × AtHandler layout bytes regs target stack none resume after last
+  unfolding EntryPoint-run Delivery.afterHiddenExit kernel_space Regs-notifiedBy
+      Gate.ReturnFrame-words
+  interrupt_arrives vector stopped set_up fits writable =
+      let context : Sem.Env = record { cpu = cpu; start = regs } in
+      let resumed : Regs = record regs { user.systemFlags.rf = true } in
+      let program_resumed : Program resumed = record {
+        settings = program.settings;
+        level = program.level;
+        code = program.code;
+        no_breakpoint_due = program.no_breakpoint_due;
+        no_bus_lock_due = program.no_bus_lock_due;
+      } in
+      let usual =
+        runs layout profile cpu holds program set_up {context = context}
+          (λ env. device env context memory program.settings vector) (λ _. fits) λ _. writable in
+      let after_exit =
+        runs layout profile cpu holds program_resumed set_up {context = context}
+          (λ env. device env context memory program.settings vector) (λ _. fits) λ _. writable in
+      let not_notified : (regs.cr4.uintr && regs.efer.lma && vector == regs.uintr.uinv) ≡ false =
+        grind_qf only program.settings.no_user_interrupts in
+      let goes_on = Acts-bind (Acts-regs (
+          Acts-no not_notified
+            (Acts_weaken usual λ _ _ _ (resume, same, arrives). (resume, inl same, arrives)))) in
+      step_is _ program λ _. Acts-bind (Acts-bind (Acts-cpu (
+          Acts-when _
+            (λ _.
+              Acts-maybe
+                (Acts-persist tt (
+                  Acts-bind (Acts-regs (
+                    Acts-no not_notified (
+                      Acts_weaken after_exit λ _ _ _ (resume, same, arrives). (resume, inr same,
+                        record {
+                          line = arrives.line;
+                          registers = arrives.registers;
+                          kernel = arrives.kernel;
+                          memory = arrives.memory;
+                        }))))))
+                goes_on)
+            λ _. goes_on)))
+
+  -- The program finds a page out, or uses one that it may not use. CR2 has the address, and six words are saved: the error code
+  -- is the last.
+  pub page_fault_arrives : (address : Bits 64) (acc : Access) (cause : PageFaultCause)
+      → acc.privilege ≡ Privilege.user
+      → regs.delivering ≡ none
+      → SetUp layout bytes regs 14 target stack
+      → 48 ≤ stack / 16 * 16
+      → MayUse layout AccessKind.write (frame_at stack 6) 48
+      → TreeWp
+          (kernel_space layout profile)
+          (λ _ _. ⊥)
+          (x86Isa cpu regs (EntryPoint.exception (Exception.pageFault address acc cause)))
+          memory
+          (AtHandler layout bytes
+            (record regs { system.cr2 = address })
+            target stack
+            (some (fault_code acc cause))
+            true)
+  unfolding EntryPoint-run kernel_space Delivery.afterRaise Gate.ReturnFrame-words Yield.yieldToInit
+      Exception-report
+  page_fault_arrives address acc cause is_program not_delivering set_up fits writable =
+      let context : Sem.Env = record { cpu = cpu; start = regs } in
+      let faulted : Regs = record regs { system.cr2 = address } in
+      let program_faulted : Program faulted = record {
+        settings = program.settings;
+        level = program.level;
+        code = program.code;
+        no_breakpoint_due = program.no_breakpoint_due;
+        no_bus_lock_due = program.no_bus_lock_due;
+      } in
+      let delivered =
+        runs layout profile cpu holds program_faulted set_up {context = context}
+          (λ env. page_fault env context memory program.settings address acc cause is_program)
+          (λ _. fits) λ _. writable in
+      step_is _ program λ _. Acts-bind (Acts-pure (Acts-bind (
+          Acts-dropFaulted address acc cause (
+            Acts-bind (
+              Acts-persist tt (
+                Acts-bind (Acts-regs (
+                  rw
+                    (stays_itself (Exception.pageFault address acc cause) regs.delivering
+                      not_delivering)
+                    (Acts_weaken delivered λ _ _ _ (_, same, arrives). rw same at arrives)))))))))

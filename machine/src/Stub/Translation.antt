@@ -1,0 +1,1554 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The processor's own way through our page tables: an address from 1 GiB to 4 GiB is its own place in memory for the kernel,
+-- and closed for a program.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleX86Words.Proofs.Bits use bit-ofNat, bit-or, bit_as_number
+from RattleX86Words.Proofs.Equality use beq_of_eq
+from RattleX86Words.Proofs.Lanes use lane-ofList, same_lanes
+from RattleX86Words.Proofs.Lists use map_source, mem-append_left, mem-append_right, mem-cons, not-mem-nil
+from RattleX86Words.Proofs.Words use field_value
+from Ring0.Execution.Environment use IsRightTranslation
+from Ring0.Execution.User use kernel_access
+from X86.Base.Address use Contents, Contents-holds, Contents-read, Loc-change, Loc-place, PAddr, oldBytes
+use X86.Base.Bits
+use X86.Base.Table
+from X86.Base.Bits use Bits, Byte, bit, field, lane, ofBytes, ofList, ofNat, toNat
+from X86.Config.Config use CpuModel, CpuModel-physBits
+from X86.Config.Profile use Profile
+from X86.Init use
+    Bool, Option, [], ◌++◌, ◌∷◌, eqBits, eqNat, false, none, some, true, refl, ◌==◌, ◌≡◌, ◌&&◌, ◌||◌, eqBool, ◌>>>◌
+from X86.Machine.Memory use MemEvent
+use X86.Machine.Mmu
+from X86.Machine.Mmu use Mmu
+use X86.Machine.PageEntry
+from X86.Machine.PageEntry use
+    PageEntry, PageLevel, eqPageLevel, PageLevel-below, PageLevel-entryBytes, PageLevel-indexBits, PageLevel-is32,
+    PageLevel-shift
+use X86.Machine.Tlb
+from X86.Machine.Tlb use Tlb
+use X86.Machine.Walk
+from X86.Machine.PageEntry.PageLevel use pd, pdpt, pml4, pt
+from X86.Machine.Walk use
+    Page, PagePart, eqPagePart, PageEntry-follow, PageEntry-hasReservedBit, PageEntry-isLarge, PageEntry-page,
+    Permissions, Permissions-meet, PhysFrame, PageLevel-allowsLarge, Permissions-deny, Permissions-denyShadow,
+    Permissions-keyDenies, PhysFrame-retyped, PhysFrame-typed, Walk, Walk-failed, WalkResult, WalkResult-retyped,
+    checksWrite
+from X86.Proofs.Basics use and_left, and_right, by_cases, by_option, eq_of_beq, or_true
+from X86.State.Control use Cr0-ofBits, Cr3-cacheBits, Cr4-linearBits, Cr4-ofBits, Efer-known
+from X86.State.Paging use Paging, rootType, space, usesPae
+from X86.State.Translation use
+    Access, Access-isShadow, Access-isUser, AccessKind, Asids-has, Lookup, Lookup-linear?, PageFaultCause, TlbFlush,
+    TlbOp, Translation
+use X86.Std.BitVec
+use X86.Std.Option
+from X86.Std.List use List, all, contains, filter, filterMap, getD, map, range', zipIdxFrom, ◌∈◌
+from native.Bits use test_bit, two-pow-le-two-pow
+from native.Bool use eqb, leb, ltb
+from native.Decide use dec_lt
+from native.Nat use div-eq_of_lt, zero-add, zero-mod, zero-mul
+from std.Bool use and-false, cond, false≢true, or-false
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none-ne-some
+from std.Path use ap, sym, ◌∙◌
+
+-- ## The registers
+
+-- What the registers say about translation: CR0 0x80010033, CR4 0x40620, EFER 0xd01, the first type of the PAT register is
+-- ordinary memory, CR3 has no flags, and there is no virtual machine.
+pub record Ours (r : Paging) : Type 0 where
+  pub pg : r.cr0.pg ≡ true
+  pub wp : r.cr0.wp ≡ true
+  pub cd : r.cr0.cd ≡ false
+  pub la57 : r.cr4.la57 ≡ false
+  pub pcide : r.cr4.pcide ≡ false
+  pub pge : r.cr4.pge ≡ false
+  pub smep : r.cr4.smep ≡ false
+  pub smap : r.cr4.smap ≡ false
+  pub pke : r.cr4.pke ≡ false
+  pub pks : r.cr4.pks ≡ false
+  pub lma : r.efer.lma ≡ true
+  pub nxe : r.efer.nxe ≡ true
+  pub pat : Bits.lane r.pat 8 0 ≡ ofNat 8 6
+  pub flags : toNat (Cr3-cacheBits r.cr3) ≡ 0
+  pub host : r.inGuest ≡ false
+
+-- ## One entry
+
+flag : (e : PageEntry) (i : ℕ) (value : Bool) → toNat e / 2 ^ i % 2 ≡ cond value 1 0 → bit e i ≡ value
+flag e i value is = grind_qf (bit_as_number e i)
+
+-- An entry that leads to the table at `base`, open for programs if `user`.
+pub record Link (e : PageEntry) (user : Bool) (base : ℕ) : Type 0 where
+  pub page : ℕ
+  pub is_page : base ≡ page * 4096
+  pub low : page < 2 ^ 20
+  pub value : toNat e ≡ base + cond user 0x67 0x63
+
+-- What the processor finds in such an entry.
+record Leads (cpu : CpuModel) (e : PageEntry) (for_user is_large : Bool) (base : ℕ) : Type 0 where
+  present : PageEntry.present e ≡ true
+  writable : PageEntry.writable e ≡ true
+  user : PageEntry.user e ≡ for_user
+  accessed : PageEntry.accessed e ≡ true
+  dirty : PageEntry.dirty e ≡ true
+  large : PageEntry.large e ≡ is_large
+  global : PageEntry.global e ≡ false
+  noExecute : PageEntry.noExecute e ≡ false
+  type : PageEntry.tableType e ≡ 0
+  fits : PageEntry.frame e (CpuModel-physBits cpu) ≡ 0
+  leads : PageEntry.frame e 12 ≡ base
+
+wide : (cpu : CpuModel) → 2 ^ 32 ≤ 2 ^ CpuModel-physBits cpu
+unfolding CpuModel-physBits
+wide cpu = two-pow-le-two-pow 32 _ omega
+
+low_frame : (cpu : CpuModel) (e : PageEntry) → toNat e < 2 ^ 32 → PageEntry.frame e (CpuModel-physBits cpu) ≡ 0
+unfolding PageEntry.frame
+low_frame cpu e low =
+    let gone : toNat e / 2 ^ CpuModel-physBits cpu ≡ 0 = div-eq_of_lt (omega (low, wide cpu)) in
+    rw (field_value, gone, zero-mod) (zero-mul _)
+
+link_leads : {cpu : CpuModel} {e : PageEntry} (user : Bool) {base : ℕ} → Link e user base → Leads cpu e user false base
+unfolding PageEntry.frame PageEntry.tableType
+link_leads {cpu} {e} true {base} link =
+    let v = link.value in
+    let p = link.is_page in
+    let l = link.low in
+    record {
+      present = flag e 0 true (omega (v, p));
+      writable = flag e 1 true (omega (v, p));
+      user = flag e 2 true (omega (v, p));
+      accessed = flag e 5 true (omega (v, p));
+      dirty = flag e 6 true (omega (v, p));
+      large = flag e 7 false (omega (v, p));
+      global = flag e 8 false (omega (v, p));
+      noExecute = flag e 63 false (omega (v, p, l));
+      type = rw field_value (omega (v, p));
+      fits = low_frame cpu e (omega (v, p, l));
+      leads = rw field_value (omega (v, p, l));
+    }
+link_leads {cpu} {e} false {base} link =
+    let v = link.value in
+    let p = link.is_page in
+    let l = link.low in
+    record {
+      present = flag e 0 true (omega (v, p));
+      writable = flag e 1 true (omega (v, p));
+      user = flag e 2 false (omega (v, p));
+      accessed = flag e 5 true (omega (v, p));
+      dirty = flag e 6 true (omega (v, p));
+      large = flag e 7 false (omega (v, p));
+      global = flag e 8 false (omega (v, p));
+      noExecute = flag e 63 false (omega (v, p, l));
+      type = rw field_value (omega (v, p));
+      fits = low_frame cpu e (omega (v, p, l));
+      leads = rw field_value (omega (v, p, l));
+    }
+
+link_basic : {e : PageEntry} (user : Bool) {base : ℕ} → Link e user base
+    → (PageEntry.accessed e ≡ true) × (PageEntry.tableType e ≡ 0) × (PageEntry.frame e 12 ≡ base)
+unfolding PageEntry.frame PageEntry.tableType
+link_basic {e} true link =
+    (flag e 5 true (omega (link.value, link.is_page)), rw field_value (omega (link.value, link.is_page)),
+      rw field_value (omega (link.value, link.is_page, link.low)))
+link_basic {e} false link =
+    (flag e 5 true (omega (link.value, link.is_page)), rw field_value (omega (link.value, link.is_page)),
+      rw field_value (omega (link.value, link.is_page, link.low)))
+
+-- An entry for the 2 MiB of memory from `number * 2 MiB` on, for the kernel only.
+pub record Big (e : PageEntry) (number : ℕ) : Type 0 where
+  pub low : number < 2048
+  pub value : toNat e ≡ number * 2097152 + 0xe3
+
+big_leads : {cpu : CpuModel} {e : PageEntry} {number : ℕ} → Big e number → Leads cpu e false true (number * 2097152)
+unfolding PageEntry.frame PageEntry.tableType
+big_leads {cpu} {e} {number} big =
+    let v = big.value in
+    let l = big.low in
+    record {
+      present = flag e 0 true (omega v);
+      writable = flag e 1 true (omega v);
+      user = flag e 2 false (omega v);
+      accessed = flag e 5 true (omega v);
+      dirty = flag e 6 true (omega v);
+      large = flag e 7 true (omega v);
+      global = flag e 8 false (omega v);
+      noExecute = flag e 63 false (omega (v, l));
+      type = rw field_value (omega v);
+      fits = low_frame cpu e (omega (v, l));
+      leads = rw field_value (omega (v, l));
+    }
+
+big_frames : {e : PageEntry} {number : ℕ} → Big e number
+    → (PageEntry.frame e 13 ≡ number * 2097152) × (PageEntry.frame e 21 ≡ number * 2097152) × (field e 12 1 ≡ 0)
+unfolding PageEntry.frame
+big_frames big = (rw field_value (omega (big.value, big.low)), rw field_value (omega (big.value, big.low)), rw field_value (omega big.value))
+
+-- ## One step
+
+-- Ordinary memory at `base`.
+unfoldable pub ordinary : ℕ → PhysFrame
+ordinary base = record { base = base; type = 0; writeBack = true }
+
+typed : {r : Paging} → Ours r → (base : ℕ) → PhysFrame-typed r base 0 ≡ ordinary base
+unfolding PhysFrame-typed ordinary BitVec.toNat BitVec.ofNat
+typed ours base = rw (ours.cd, ours.pat)
+
+unfoldable pub big_page : ℕ → Bits 4 → Page
+big_page base key = record { toPhysFrame = ordinary base; global = false; writable = true; dirty = true; key = key }
+
+follow_big : {cpu : CpuModel} {r : Paging} {e : PageEntry} {number : ℕ}
+    → Ours r → Big e number
+    → PageEntry-follow e cpu r pd ≡ (pd, WalkResult.page (big_page (number * 2097152) (PageEntry.key e)))
+unfolding PageEntry-follow PageEntry-hasReservedBit PageEntry-isLarge PageLevel-below PageLevel-is32 PageEntry-page PageEntry.pageBase
+    PageEntry.pageType PageLevel-shift PageLevel-allowsLarge big_page
+follow_big {cpu} {r} {e} {number} ours big =
+    let leads = big_leads {cpu = cpu} big in
+    let frames = big_frames big in
+    let same : (PageEntry.frame e 13 == PageEntry.frame e 21) ≡ true = beq_of_eq _ _ (frames.0 ∙ sym frames.1) in
+    rw (leads.present, leads.fits, leads.noExecute, leads.large, or_true, leads.global, same, frames.1, frames.2, leads.type, typed ours,
+      ours.lma, leads.writable, leads.dirty)
+
+-- ## The tables
+
+-- An address from 1 GiB to 4 GiB.
+abbrev pub High : ℕ → Type 0
+High a = 2 ^ 30 ≤ a × a < 2 ^ 32
+
+-- The 8 bytes of memory at `address` spell `e`, the lowest first.
+abbrev pub Spells : Contents → PAddr → PageEntry → Type 0
+Spells memory address e = Contents-holds memory (Loc-place (range' address 8) e) ≡ true
+
+-- A table at this level names tables at the next.
+pub data Below : PageLevel → PageLevel → Type 0 where
+  top : Below pml4 pdpt
+  middle : Below pdpt pd
+  low : Below pd pt
+
+pub data Long : PageLevel → Type 0 where
+  of_root : Long pml4
+  of_pointers : Long pdpt
+  of_directory : Long pd
+  of_last : Long pt
+
+-- `Table level base`: there is a page table at `base`, in one of the address spaces that we use. All are in RAM.
+pub record Places (isRam : PAddr → Bool) (Table : PageLevel → PAddr → Type 0) : Type 0 where
+  pub in_ram : {level : PageLevel} {base : PAddr} → Table level base → isRam base ≡ true
+  pub levels : {level : PageLevel} {base : PAddr} → Table level base → Long level
+  -- The three tables for the kernel's memory, `directories` in stub.S.
+  pub directory : (i : ℕ) → 1 ≤ i → i < 4 → Table pd (0x40201000 + i * 4096)
+
+-- What is assumed of the memory in which the tables are.
+pub record Tables (Table : PageLevel → PAddr → Type 0) (memory : Contents) : Type 0 where
+  -- The first entry of a root leads to a table of the next level.
+  pub root : {base : PAddr} → Table pml4 base
+      → (pointers : PAddr) × (user : Bool) × Table pdpt pointers
+        × ((e : PageEntry) → Spells memory base e → Link e user pointers)
+  -- Entries 1, 2 and 3 of that lead to the kernel's directories.
+  pub pointers : {base : PAddr} → Table pdpt base → (i : ℕ) → 1 ≤ i → i < 4 → (e : PageEntry)
+      → Spells memory (base + 8 * i) e → Link e false (0x40201000 + i * 4096)
+  -- Entry `j` of directory `i` opens 2 MiB at their own place.
+  pub directories : (i j : ℕ) → 1 ≤ i → i < 4 → j < 512 → (e : PageEntry)
+      → Spells memory (0x40201000 + i * 4096 + 8 * j) e → Big e (i * 512 + j)
+  -- Any entry that leads to a table, for whatever address, leads to one of ours, and is marked as used.
+  pub others : {level lower : PageLevel} {base : PAddr} → Table level base → Below level lower → (i : ℕ) → i < 512
+      → (e : PageEntry) → Spells memory (base + 8 * i) e
+      → PageEntry.present e ≡ true → PageEntry.large e ≡ false
+      → (PageEntry.accessed e ≡ true) × (PageEntry.tableType e ≡ 0) × Table lower (PageEntry.frame e 12)
+
+-- ## Walks on the way to an address
+
+unfoldable pub rights : Bool → Permissions
+rights user = record { writable = true; user = user; executable = true; accessed = true; writableAbove = true }
+
+-- The walk may be used for address `a`, if it is of the current address space.
+abbrev pub Covers : ℕ → Walk → Type 0
+Covers a w = w.tag ≡ a / 2 ^ Walk.shift w % 2 ^ (48 - Walk.shift w)
+
+mod _ (Table : PageLevel → PAddr → Type 0) where
+  -- What is known after reading none, one, two or three entries for address `a`.
+  pub data Stage (a : ℕ) (w : Walk) : Type 0 where
+    root : (base : PAddr) (is_table : Table pml4 base) (level : w.level ≡ pml4) (permissions : w.permissions ≡ rights true)
+        (result : w.result ≡ WalkResult.table (ordinary base)) → Stage a w
+    pointers : (base : PAddr) (user : Bool) (is_table : Table pdpt base) (level : w.level ≡ pdpt)
+        (permissions : w.permissions ≡ rights user) (result : w.result ≡ WalkResult.table (ordinary base)) → Stage a w
+    directory : (level : w.level ≡ pd) (permissions : w.permissions ≡ rights false)
+        (result : w.result ≡ WalkResult.table (ordinary (0x40201000 + a / 2 ^ 30 * 4096))) → Stage a w
+    page : (key : Bits 4) (level : w.level ≡ pd) (permissions : w.permissions ≡ rights false)
+        (result : w.result ≡ WalkResult.page (big_page (a / 2 ^ 21 * 2 ^ 21) key)) → Stage a w
+
+  -- A walk that agrees with our tables on all addresses from 1 GiB to 4 GiB, and that leads to no table but ours.
+  pub record Agrees (w : Walk) : Type 0 where
+    pub path : (a : ℕ) → High a → Covers a w → Stage a w
+    pub tables : (frame : PhysFrame) → w.result ≡ WalkResult.table frame
+        → (frame ≡ ordinary frame.base) × Table w.level frame.base
+
+-- How many entries have been read.
+unfoldable pub depth : {Table : PageLevel → PAddr → Type 0} {a : ℕ} {w : Walk} → Stage Table a w → ℕ
+depth (root _ _ _ _ _) = 0
+depth (pointers _ _ _ _ _ _) = 1
+depth (directory _ _ _) = 2
+depth (page _ _ _ _) = 3
+
+-- ## One more entry
+
+data Followed (e : PageEntry) (r : Paging) (level : PageLevel) (found : PageLevel × WalkResult) : Type 0 where
+  stuck : (reserved : Bool) → found ≡ (level, WalkResult.failed reserved) → Followed e r level found
+  mapped : (page : Page) → found ≡ (level, WalkResult.page page) → Followed e r level found
+  linked : (lower : PageLevel) → Below level lower → PageEntry.present e ≡ true → PageEntry.large e ≡ false
+      → found ≡ (lower, WalkResult.table (PhysFrame-typed r (PageEntry.frame e 12) (PageEntry.tableType e)))
+      → Followed e r level found
+
+mod _ (e : PageEntry) (cpu : CpuModel) (r : Paging) where
+  followed_present : {level : PageLevel} → Long level → PageEntry.present e ≡ true
+      → PageEntry-hasReservedBit e cpu r level ≡ false
+      → Followed e r level (PageEntry-follow e cpu r level)
+  unfolding PageEntry-follow PageEntry-isLarge PageLevel-below PageLevel-is32
+  followed_present of_root here fine = by_cases (PageEntry.large e)
+      (λ large. mapped (PageEntry-page e r pml4) (rw (here, fine, large, or_true)))
+      λ small. linked pdpt top here small (rw (here, fine, small))
+  followed_present of_pointers here fine = by_cases (PageEntry.large e)
+      (λ large. mapped (PageEntry-page e r pdpt) (rw (here, fine, large, or_true)))
+      λ small. linked pd middle here small (rw (here, fine, small))
+  followed_present of_directory here fine = by_cases (PageEntry.large e)
+      (λ large. mapped (PageEntry-page e r pd) (rw (here, fine, large, or_true)))
+      λ small. linked pt low here small (rw (here, fine, small))
+  followed_present of_last here fine = mapped (PageEntry-page e r pt) (rw (here, fine))
+
+  followed : {level : PageLevel} → Long level → Followed e r level (PageEntry-follow e cpu r level)
+  followed {level} long = by_cases (PageEntry.present e)
+      (λ here. by_cases (PageEntry-hasReservedBit e cpu r level)
+        (λ reserved. stuck true (unfold PageEntry-follow in rw (here, reserved)))
+        λ fine. followed_present long here fine)
+      λ absent. stuck false (unfold PageEntry-follow in rw absent)
+
+  mod _ {user : Bool} {base : ℕ} (ours : Ours r) (leads : Leads cpu e user false base) where
+    unfolding PageEntry-follow PageEntry-hasReservedBit PageEntry-isLarge PageLevel-below PageLevel-is32
+
+    follow_root : PageEntry-follow e cpu r pml4 ≡ (pdpt, WalkResult.table (ordinary base))
+    follow_root =
+        rw (leads.present, leads.fits, leads.noExecute, leads.large, leads.global, leads.leads, leads.type, typed ours, ours.lma)
+
+    follow_pointers : PageEntry-follow e cpu r pdpt ≡ (pd, WalkResult.table (ordinary base))
+    follow_pointers =
+        rw (leads.present, leads.fits, leads.noExecute, leads.large, leads.global, leads.leads, leads.type, typed ours, ours.lma)
+
+trim_long : {level : PageLevel} (e : PageEntry) → Long level → PageEntry.trim e level ≡ e
+unfolding PageEntry.trim PageLevel-is32
+trim_long e of_root = refl
+trim_long e of_pointers = refl
+trim_long e of_directory = refl
+trim_long e of_last = refl
+
+mod _ {r : Paging} (ours : Ours r) where
+  tag_value : (la : Bits 64) (shift : ℕ) → Walk.tagOf r la shift ≡ toNat la / 2 ^ shift % 2 ^ (48 - shift)
+  unfolding Walk.tagOf Cr4-linearBits
+  tag_value la shift = rw (ours.lma, ours.la57, field_value)
+
+  tag_of_covers : (w : Walk) (la : Bits 64) → Walk.covers w r la ≡ true → Covers (toNat la) w
+  unfolding Walk.covers
+  tag_of_covers w la covered = eq_of_beq _ _ (and_right _ _ covered) ∙ tag_value la _
+
+shift_below : {level lower : PageLevel} → Below level lower → PageLevel-shift lower + PageLevel-indexBits lower ≡ PageLevel-shift level
+unfolding PageLevel-shift PageLevel-indexBits
+shift_below top = refl
+shift_below middle = refl
+shift_below low = refl
+
+shift_next : (w : Walk) (cpu : CpuModel) (r : Paging) (la : Bits 64) (e : PageEntry) → Long w.level
+    → Walk.shift (Walk.next w cpu r la e) ≡ PageLevel-shift w.level
+unfolding Walk.shift Walk.next PageLevel-shift PageLevel-indexBits
+shift_next w cpu r la e long = rw (trim_long e long) (elim (followed e cpu r long) [
+  | stuck _ is ↦ rw is
+  | mapped _ is ↦ rw is
+  | linked lower below _ _ is ↦ rw is (shift_below below)
+])
+
+-- Two addresses in the same 2 ^ shift bytes are in the same larger part, and have the same entry in the table above.
+coarser : {level : PageLevel} (x y : ℕ) → Long level
+    → x / 2 ^ PageLevel-shift level % 2 ^ (48 - PageLevel-shift level) ≡ y / 2 ^ PageLevel-shift level % 2 ^ (48 - PageLevel-shift level)
+    → (x / 2 ^ (PageLevel-shift level + 9) % 2 ^ (48 - (PageLevel-shift level + 9))
+        ≡ y / 2 ^ (PageLevel-shift level + 9) % 2 ^ (48 - (PageLevel-shift level + 9)))
+      × (x / 2 ^ PageLevel-shift level % 512 ≡ y / 2 ^ PageLevel-shift level % 512)
+unfolding PageLevel-shift
+coarser x y of_root same = (omega, omega)
+coarser x y of_pointers same = (omega, omega)
+coarser x y of_directory same = (omega, omega)
+coarser x y of_last same = (omega, omega)
+
+shift_table : (w : Walk) (frame : PhysFrame) → Long w.level → w.result ≡ WalkResult.table frame
+    → Walk.shift w ≡ PageLevel-shift w.level + 9
+unfolding Walk.shift
+shift_table w frame long reached = rw reached (ap (PageLevel-shift w.level +◌) (nine long))
+  where
+    nine : {level : PageLevel} → Long level → PageLevel-indexBits level ≡ 9
+    nine of_root = unfold PageLevel-indexBits in refl
+    nine of_pointers = unfold PageLevel-indexBits in refl
+    nine of_directory = unfold PageLevel-indexBits in refl
+    nine of_last = unfold PageLevel-indexBits in refl
+
+-- Where the next entry is.
+entry_place : (w : Walk) (frame : PhysFrame) (la : Bits 64) → Long w.level
+    → Walk.entryAddress w frame la ≡ frame.base + 8 * (toNat la / 2 ^ PageLevel-shift w.level % 512)
+unfolding Walk.entryAddress
+entry_place w frame la long = ap (frame.base +◌) (go long)
+  where
+    go : {level : PageLevel} → Long level
+        → PageLevel-entryBytes level * field la (PageLevel-shift level) (PageLevel-indexBits level)
+          ≡ 8 * (toNat la / 2 ^ PageLevel-shift level % 512)
+    go of_root = unfold PageLevel-indexBits PageLevel-entryBytes PageLevel-is32 in rw field_value
+    go of_pointers = unfold PageLevel-indexBits PageLevel-entryBytes PageLevel-is32 in rw field_value
+    go of_directory = unfold PageLevel-indexBits PageLevel-entryBytes PageLevel-is32 in rw field_value
+    go of_last = unfold PageLevel-indexBits PageLevel-entryBytes PageLevel-is32 in rw field_value
+
+same_base : (w : Walk) (frame : PhysFrame) (base : ℕ) → w.result ≡ WalkResult.table (ordinary base) → w.result ≡ WalkResult.table frame
+    → frame.base ≡ base
+unfolding ordinary
+same_base w frame base is reached =
+    let same : WalkResult.table frame ≡ WalkResult.table (ordinary base) = sym reached ∙ is in
+    ap (elim [ WalkResult.table it ↦ it.base | WalkResult.page _ ↦ 0 | WalkResult.failed _ ↦ 0 ]) same
+
+table≢page : {w : Walk} {frame : PhysFrame} {page : Page} → w.result ≡ WalkResult.table frame → w.result ≡ WalkResult.page page → ⊥
+table≢page is_table is_page = cc
+
+next_tag : (w : Walk) (cpu : CpuModel) (r : Paging) (la : Bits 64) (e : PageEntry) {it : ℕ}
+    → (Walk.next w cpu r la e).tag ≡ it → Walk.tagOf r la (PageLevel-shift w.level) ≡ it
+unfolding Walk.next
+next_tag w cpu r la e is = is
+
+failed≢table : {reserved : Bool} {frame : PhysFrame} → WalkResult.failed reserved ≡ WalkResult.table frame → ⊥
+failed≢table same = cc
+
+page≢table : {page : Page} {frame : PhysFrame} → WalkResult.page page ≡ WalkResult.table frame → ⊥
+page≢table same = cc
+
+page_injective : {one other : Page} → WalkResult.page one ≡ WalkResult.page other → one ≡ other
+page_injective {one} = ap (elim [ WalkResult.page it ↦ it | WalkResult.table _ ↦ one | WalkResult.failed _ ↦ one ])
+
+table_injective : {one other : PhysFrame} → WalkResult.table one ≡ WalkResult.table other → one ≡ other
+table_injective {one} = ap (elim [ WalkResult.table it ↦ it | WalkResult.page _ ↦ one | WalkResult.failed _ ↦ one ])
+
+marked_present : (e : PageEntry) → PageEntry.present (PageEntry.setAccessed e) ≡ PageEntry.present e
+unfolding PageEntry.setAccessed test_bit
+marked_present e = rw (bit-or, bit-ofNat, or-false)
+
+marked_large : (e : PageEntry) → PageEntry.large (PageEntry.setAccessed e) ≡ PageEntry.large e
+unfolding PageEntry.setAccessed test_bit
+marked_large e = rw (bit-or, bit-ofNat, or-false)
+
+-- The parts of the next walk, if it is known where the entry leads.
+mod _ (w : Walk) (cpu : CpuModel) (r : Paging) (la : Bits 64) (e : PageEntry) {level lower : PageLevel} {found : WalkResult}
+    (at_level : w.level ≡ level) (long : Long level) (leads : PageEntry-follow e cpu r level ≡ (lower, found)) where
+  unfolding Walk.next
+
+  next_level : (Walk.next w cpu r la e).level ≡ lower
+  next_level = rw (at_level, trim_long e long, leads)
+
+  next_result : (Walk.next w cpu r la e).result ≡ found
+  next_result = rw (at_level, trim_long e long, leads)
+
+  next_rights : {before after : Bool} → w.permissions ≡ rights before → Permissions-meet (rights before) e level ≡ rights after
+      → (Walk.next w cpu r la e).permissions ≡ rights after
+  next_rights had meets = rw (at_level, trim_long e long, had, meets)
+
+mod _ {cpu : CpuModel} {e : PageEntry} {user is_large : Bool} {base : ℕ} (leads : Leads cpu e user is_large base) where
+  unfolding Permissions-meet rights
+
+  meet_root : Permissions-meet (rights true) e pml4 ≡ rights user
+  meet_root = rw (leads.writable, leads.user, leads.accessed, leads.noExecute)
+
+meet_kernel : {cpu : CpuModel} {e : PageEntry} {is_large : Bool} {base : ℕ} (before : Bool) → Leads cpu e false is_large base
+    → (Permissions-meet (rights before) e pdpt ≡ rights false) × (Permissions-meet (rights before) e pd ≡ rights false)
+unfolding Permissions-meet rights
+meet_kernel before leads =
+    (rw (leads.writable, leads.user, leads.accessed, leads.noExecute, and-false),
+      rw (leads.writable, leads.user, leads.accessed, leads.noExecute, and-false))
+
+mod _ {isRam : PAddr → Bool} {Table : PageLevel → PAddr → Type 0} {memory : Contents} (places : Places isRam Table)
+    (tables : Tables Table memory) {r : Paging} (ours : Ours r) (cpu : CpuModel) where
+  -- What the next entry for an address from 1 GiB to 4 GiB is, and where it leads.
+  record Onward (a : ℕ) (w : Walk) (la : Bits 64) (e : PageEntry) (before : Stage Table a w) : Type 0 where
+    accessed : PageEntry.accessed e ≡ true
+    dirty : PageEntry.dirty e ≡ true
+    stage : Stage Table a (Walk.next w cpu r la e)
+    deeper : depth stage ≡ suc (depth before)
+
+  onward : (a : ℕ) → High a → (w : Walk) (la : Bits 64) (frame : PhysFrame) (e : PageEntry)
+      → (before : Stage Table a w)
+      → w.result ≡ WalkResult.table frame
+      → toNat la / 2 ^ PageLevel-shift w.level % 512 ≡ a / 2 ^ PageLevel-shift w.level % 512
+      → Spells memory (Walk.entryAddress w frame la) e
+      → Onward a w la e before
+  unfolding depth
+  onward a high w la frame e (root base is_table level permissions result) reached index spells =
+      let link = tables.root is_table in
+      let shift : PageLevel-shift w.level ≡ 39 = unfold PageLevel-shift in rw level in
+      let first : Walk.entryAddress w frame la ≡ base =
+        (rw shift at (entry_place w frame la (rw level of_root))) ∙ omega (same_base w frame base result reached, rw shift at index) in
+      let leads = link_leads {cpu = cpu} link.1 (link.3 e (rw first at spells)) in
+      let on = follow_root e cpu r ours leads in
+      record {
+        accessed = leads.accessed;
+        dirty = leads.dirty;
+        stage = pointers link.0 link.1 link.2 (next_level w cpu r la e level of_root on)
+          (next_rights w cpu r la e level of_root on permissions (meet_root leads)) (next_result w cpu r la e level of_root on);
+        deeper = refl;
+      }
+  onward a high w la frame e (pointers base user is_table level permissions result) reached index spells =
+      let shift : PageLevel-shift w.level ≡ 30 = unfold PageLevel-shift in rw level in
+      let there : Walk.entryAddress w frame la ≡ base + 8 * (a / 2 ^ 30) =
+        (rw shift at (entry_place w frame la (rw level of_pointers))) ∙ omega (same_base w frame base result reached, rw shift at index) in
+      let leads = link_leads {cpu = cpu} false (tables.pointers is_table (a / 2 ^ 30) omega omega e (rw there at spells)) in
+      let on = follow_pointers e cpu r ours leads in
+      record {
+        accessed = leads.accessed;
+        dirty = leads.dirty;
+        stage = directory (next_level w cpu r la e level of_pointers on)
+          (next_rights w cpu r la e level of_pointers on permissions (meet_kernel user leads).0)
+          (next_result w cpu r la e level of_pointers on);
+        deeper = refl;
+      }
+  onward a high w la frame e (directory level permissions result) reached index spells =
+      let shift : PageLevel-shift w.level ≡ 21 = unfold PageLevel-shift in rw level in
+      let there : Walk.entryAddress w frame la ≡ 0x40201000 + a / 2 ^ 30 * 4096 + 8 * (a / 2 ^ 21 % 512) =
+        (rw shift at (entry_place w frame la (rw level of_directory))) ∙ omega (same_base w frame _ result reached, rw shift at index) in
+      let big = tables.directories (a / 2 ^ 30) (a / 2 ^ 21 % 512) omega omega omega e (rw there at spells) in
+      let leads = big_leads {cpu = cpu} big in
+      let on = follow_big {cpu = cpu} ours big in
+      let number : (a / 2 ^ 30 * 512 + a / 2 ^ 21 % 512) * 2097152 ≡ a / 2 ^ 21 * 2 ^ 21 = omega in
+      record {
+        accessed = leads.accessed;
+        dirty = leads.dirty;
+        stage = page (PageEntry.key e) (next_level w cpu r la e level of_directory on)
+          (next_rights w cpu r la e level of_directory on permissions (meet_kernel false leads).1)
+          (next_result w cpu r la e level of_directory on ∙ ap (λ it. WalkResult.page (big_page it (PageEntry.key e))) number);
+        deeper = refl;
+      }
+  onward a high w la frame e (page key level permissions result) reached index spells =
+      absurd (table≢page {w = w} reached result)
+
+  -- ## Walks that agree with the tables stay so
+
+  mod _ {w : Walk} (agrees : Agrees Table w) {frame : PhysFrame} (reached : w.result ≡ WalkResult.table frame) where
+    at_long : Long w.level
+    at_long = places.levels (agrees.tables frame reached).1
+
+    -- The entry that is read for `la` is on the way to `a`, if the walk that it gives covers `a`.
+    on_the_way : (a : ℕ) → High a → (la : Bits 64) → Covers (toNat la) w → (e now : PageEntry)
+        → Spells memory (Walk.entryAddress w frame la) e
+        → Covers a (Walk.next w cpu r la now)
+        → (before : Stage Table a w) × Onward a w la e before
+    on_the_way a high la covered e now spells covers =
+        let long = at_long in
+        let s = PageLevel-shift w.level in
+        let same : toNat la / 2 ^ s % 2 ^ (48 - s) ≡ a / 2 ^ s % 2 ^ (48 - s) =
+          sym (tag_value ours la s) ∙ rw (shift_next w cpu r la now long) at (next_tag w cpu r la now covers) in
+        let both = coarser (toNat la) a long same in
+        let wide_shift = shift_table w frame long reached in
+        let covers_a : Covers a w = covered ∙ rw wide_shift both.0 in
+        (agrees.path a high covers_a, onward a high w la frame e (agrees.path a high covers_a) reached both.1 spells)
+
+    -- An entry that leads to a table.
+    record Table_entry (now : PageEntry) (la : Bits 64) (found : PhysFrame) : Type 0 where
+      lower : PageLevel
+      below : Below w.level lower
+      present : PageEntry.present now ≡ true
+      small : PageEntry.large now ≡ false
+      level : (Walk.next w cpu r la now).level ≡ lower
+      is : found ≡ PhysFrame-typed r (PageEntry.frame now 12) (PageEntry.tableType now)
+
+    table_entry : (la : Bits 64) (now : PageEntry) (found : PhysFrame)
+        → (Walk.next w cpu r la now).result ≡ WalkResult.table found
+        → Table_entry now la found
+    unfolding Walk.next
+    table_entry la now found is =
+        let long = at_long in
+        let result : (PageEntry-follow now cpu r w.level).1 ≡ WalkResult.table found = rw (trim_long now long) at is in
+        elim (followed now cpu r long) [
+          | stuck _ leads ↦ absurd (failed≢table (rw leads at result))
+          | mapped _ leads ↦ absurd (page≢table (rw leads at result))
+          | linked lower below present small leads ↦ record {
+            lower = lower;
+            below = below;
+            present = present;
+            small = small;
+            level = rw (trim_long now long, leads);
+            is = sym (table_injective (rw leads at result));
+          }
+        ]
+
+    -- Where a table comes next, it is one of ours, and its entry was marked as used.
+    table_next : (la : Bits 64) (e : PageEntry) (lower : PageLevel)
+        → Spells memory (Walk.entryAddress w frame la) e
+        → Below w.level lower
+        → PageEntry.present e ≡ true
+        → PageEntry.large e ≡ false
+        → (PageEntry.accessed e ≡ true) × (PageEntry.tableType e ≡ 0) × Table lower (PageEntry.frame e 12)
+    table_next la e lower spells below present small =
+        tables.others (agrees.tables frame reached).1 below (toNat la / 2 ^ PageLevel-shift w.level % 512) omega e
+          (rw (entry_place w frame la at_long) at spells) present small
+
+    agrees_next : (la : Bits 64) → Covers (toNat la) w → (e : PageEntry)
+        → Spells memory (Walk.entryAddress w frame la) e
+        → Agrees Table (Walk.next w cpu r la e)
+    unfolding ordinary
+    agrees_next la covered e spells = record {
+      path = λ a high covers. (on_the_way a high la covered e e spells covers).1.stage;
+      tables = λ found is.
+          let entry = table_entry la e found is in
+          let ours_too = table_next la e entry.lower spells entry.below entry.present entry.small in
+          let same : found ≡ ordinary (PageEntry.frame e 12) = entry.is ∙ rw ours_too.1 (typed ours _) in
+          rw (same, entry.level) (refl, ours_too.2);
+    }
+
+    -- If the processor has to set a flag in the entry, the entry is not on the way to any of these addresses.
+    agrees_marked : (la : Bits 64) → Covers (toNat la) w → (e : PageEntry)
+        → Spells memory (Walk.entryAddress w frame la) e
+        → PageEntry.accessed e ≡ false
+        → Agrees Table (Walk.next w cpu r la (PageEntry.setAccessed e))
+    agrees_marked la covered e spells clear = record {
+      path = λ a high covers.
+          absurd (false≢true (sym clear ∙ (on_the_way a high la covered e _ spells covers).1.accessed));
+      tables = λ found is.
+          let entry = table_entry la _ found is in
+          let ours_too = table_next la e entry.lower spells entry.below (sym (marked_present e) ∙ entry.present)
+            (sym (marked_large e) ∙ entry.small) in
+          absurd (false≢true (sym clear ∙ ours_too.0));
+    }
+
+    agrees_dirty : (la : Bits 64) → Covers (toNat la) w → (e : PageEntry) (page : Page)
+        → Spells memory (Walk.entryAddress w frame la) e
+        → PageEntry.dirty e ≡ false
+        → (Walk.next w cpu r la (PageEntry.setDirty e)).result ≡ WalkResult.page page
+        → Agrees Table (Walk.next w cpu r la (PageEntry.setDirty e))
+    agrees_dirty la covered e leaf_page spells clear leaf = record {
+      path = λ a high covers.
+          absurd (false≢true (sym clear ∙ (on_the_way a high la covered e _ spells covers).1.dirty));
+      tables = λ found is. absurd (table≢page {w = Walk.next w cpu r la (PageEntry.setDirty e)} is leaf);
+    }
+
+-- ## What a walk answers
+
+-- Reading, writing or running, but not the use of a shadow stack.
+abbrev pub Plain : Access → Type 0
+Plain access = Access-isShadow access ≡ false
+
+mod _ {Table : PageLevel → PAddr → Type 0} {r : Paging} (ours : Ours r) {a : ℕ} {w : Walk} (stage : Stage Table a w)
+    (access : Access) where
+  -- The kernel is refused nothing.
+  kernel_allowed : Access-isUser access ≡ false → Plain access → Walk.faultCause w r access ≡ none
+  unfolding Walk.faultCause Permissions-deny Permissions-keyDenies checksWrite rights
+  kernel_allowed kernel plain = elim stage [
+    | root _ _ _ _ result ↦ rw result
+    | pointers _ _ _ _ _ result ↦ rw result
+    | directory _ _ result ↦ rw result
+    | page key _ permissions result ↦ rw (result, permissions, plain, kernel, ours.pks) grind_qf
+  ]
+
+  -- A program is refused everything, and for no other cause than the rights.
+  user_refused : (it : Page) → Access-isUser access ≡ true → w.result ≡ WalkResult.page it
+      → Walk.faultCause w r access ≡ some PageFaultCause.permissions
+  unfolding Walk.faultCause Permissions-deny Permissions-denyShadow Permissions-keyDenies rights
+  user_refused it user reached = elim stage [
+    | root _ _ _ _ result ↦ absurd (table≢page {w = w} result reached)
+    | pointers _ _ _ _ _ result ↦ absurd (table≢page {w = w} result reached)
+    | directory _ _ result ↦ absurd (table≢page {w = w} result reached)
+    | page key _ permissions result ↦ rw (result, permissions, user, ours.pks) grind_qf
+  ]
+
+  user_cause : (cause : PageFaultCause) → Access-isUser access ≡ true → Walk.faultCause w r access ≡ some cause
+      → cause ≡ PageFaultCause.permissions
+  unfolding Walk.faultCause
+  user_cause cause user refused = elim stage [
+    | root _ _ _ _ result ↦ absurd (none-ne-some _ (rw result at refused))
+    | pointers _ _ _ _ _ result ↦ absurd (none-ne-some _ (rw result at refused))
+    | directory _ _ result ↦ absurd (none-ne-some _ (rw result at refused))
+    | page _ _ _ result ↦ ap (elim [ some it ↦ it | none ↦ cause ]) (sym refused ∙ user_refused _ user result)
+  ]
+
+mod _ {Table : PageLevel → PAddr → Type 0} {a : ℕ} {w : Walk} (stage : Stage Table a w) where
+  stage_accessed : w.permissions.accessed ≡ true
+  stage_accessed = elim stage [
+    | root _ _ _ permissions _ ↦ unfold rights in rw permissions
+    | pointers _ _ _ _ permissions _ ↦ unfold rights in rw permissions
+    | directory _ permissions _ ↦ unfold rights in rw permissions
+    | page _ _ permissions _ ↦ unfold rights in rw permissions
+  ]
+
+  stage_sound : Walk-failed w ≡ false
+  stage_sound = elim stage [
+    | root _ _ _ _ result ↦ unfold Walk-failed in rw result
+    | pointers _ _ _ _ _ result ↦ unfold Walk-failed in rw result
+    | directory _ _ result ↦ unfold Walk-failed in rw result
+    | page _ _ _ result ↦ unfold Walk-failed in rw result
+  ]
+
+  -- Before that there is a table.
+  early_table : depth stage < 3 → (frame : PhysFrame) × (w.result ≡ WalkResult.table frame)
+  unfolding depth
+  early_table = elim stage as (λ stage. depth stage < 3 → (frame : PhysFrame) × (w.result ≡ WalkResult.table frame)) [
+    | root _ _ _ _ result ↦ λ _. (_, result)
+    | pointers _ _ _ _ _ result ↦ λ _. (_, result)
+    | directory _ _ result ↦ λ _. (_, result)
+    | page _ _ _ _ ↦ λ no. absurd omega
+  ]
+
+  -- At the end there is a page.
+  deep_page : depth stage ≡ 3 → (it : Page) × (w.result ≡ WalkResult.page it)
+  unfolding depth
+  deep_page = elim stage as (λ stage. depth stage ≡ 3 → (it : Page) × (w.result ≡ WalkResult.page it)) [
+    | root _ _ _ _ _ ↦ λ no. absurd omega
+    | pointers _ _ _ _ _ _ ↦ λ no. absurd omega
+    | directory _ _ _ ↦ λ no. absurd omega
+    | page _ _ _ result ↦ λ _. (_, result)
+  ]
+
+  -- The page is marked as written to, and the address is its own place.
+  page_place : (it : Page) → w.result ≡ WalkResult.page it
+      → (it.dirty ≡ true)
+        × ((isRam : PAddr → Bool) (la : Bits 64) → toNat la ≡ a → isRam a ≡ true → Walk.address w it isRam la ≡ Translation.ok a)
+  page_place it reached = elim stage [
+    | root _ _ _ _ result ↦ absurd (table≢page {w = w} result reached)
+    | pointers _ _ _ _ _ result ↦ absurd (table≢page {w = w} result reached)
+    | directory _ _ result ↦ absurd (table≢page {w = w} result reached)
+    | page key level _ result ↦
+        let same : it ≡ big_page (a / 2 ^ 21 * 2 ^ 21) key = page_injective (sym reached ∙ result) in
+        rw same (unfold big_page in refl, λ isRam la is_a ram. place key la is_a ram level)
+  ]
+    where
+      place : {isRam : PAddr → Bool} (key : Bits 4) (la : Bits 64) → toNat la ≡ a → isRam a ≡ true → w.level ≡ pd
+          → Walk.address w (big_page (a / 2 ^ 21 * 2 ^ 21) key) isRam la ≡ Translation.ok a
+      place key la is_a ram level =
+          let whole : a / 2 ^ 21 * 2 ^ 21 + a / 2 ^ 0 % 2 ^ 21 ≡ a = omega in
+          unfold Walk.address Walk.target big_page ordinary PageLevel-shift in
+            rw (level, field_value, is_a, whole, ram)
+
+-- ## The walk through the tables
+
+mod _ {Table : PageLevel → PAddr → Type 0} {r : Paging} (ours : Ours r) (rooted : Table pml4 (toNat r.cr3.frame * 4096)) where
+  root_level : Walk.topLevel r ≡ pml4
+  unfolding Walk.topLevel
+  root_level = rw (ours.lma, ours.la57)
+
+  root_place : Walk.topTable r ≡ toNat r.cr3.frame * 4096
+  unfolding Walk.topTable
+  root_place = rw root_level
+
+  root_type : rootType r ≡ 0
+  unfolding rootType usesPae
+  root_type = rw (ours.pcide, ours.lma, ours.flags, and-false)
+
+  root_result : (Walk.root r).level ≡ pml4 × (Walk.root r).result ≡ WalkResult.table (ordinary (toNat r.cr3.frame * 4096))
+  unfolding Walk.root
+  root_result = (root_level, ap WalkResult.table (rw (root_place, root_type) (typed ours _)))
+
+  root_stage : (a : ℕ) → Stage Table a (Walk.root r)
+  root_stage a = root _ rooted root_result.0 (unfold rights Walk.root in refl) root_result.1
+
+  root_agrees : Agrees Table (Walk.root r)
+  root_agrees = record {
+    path = λ a _ _. root_stage a;
+    tables = λ frame reached.
+        let same : frame ≡ ordinary (toNat r.cr3.frame * 4096) = table_injective (sym reached ∙ root_result.1) in
+        rw (same, root_result.0) (unfold ordinary in (refl, rooted));
+  }
+
+-- The entry that memory holds at `address`.
+unfoldable pub entry_at : Contents → PAddr → PageEntry
+entry_at memory address = Contents-read memory 64 (range' address 8)
+
+entry_spells : (memory : Contents) (address : PAddr) → Spells memory address (entry_at memory address)
+unfolding Contents-holds Loc-place entry_at Contents-read ofBytes
+entry_spells memory address = rw (byte 0 omega, byte 1 omega, byte 2 omega, byte 3 omega, byte 4 omega, byte 5 omega, byte 6 omega, byte 7 omega) grind_qf
+  where
+    bytes : List Byte
+    bytes = map (Table.get memory) (range' address 8)
+
+    byte : (i : ℕ) → i < 8 → lane (ofList 64 bytes) 8 i ≡ getD bytes i (ofNat 8 0)
+    byte i inside = lane-ofList 64 bytes i omega
+
+-- The walk after one more entry, as memory has it.
+unfoldable pub onwards : Contents → CpuModel → Paging → Bits 64 → Walk → Walk
+onwards memory cpu r la w = elim w.result [
+  | WalkResult.table frame ↦ Walk.next w cpu r la (entry_at memory (Walk.entryAddress w frame la))
+  | _ ↦ w
+]
+
+-- The processor's walk for `la`: three entries from the root on.
+unfoldable pub walked : Contents → CpuModel → Paging → Bits 64 → Walk
+walked memory cpu r la = onwards memory cpu r la (onwards memory cpu r la (onwards memory cpu r la (Walk.root r)))
+
+mod _ {isRam : PAddr → Bool} {Table : PageLevel → PAddr → Type 0} {memory : Contents} (places : Places isRam Table)
+    (tables : Tables Table memory) {r : Paging} (ours : Ours r) (rooted : Table pml4 (toNat r.cr3.frame * 4096)) (cpu : CpuModel)
+    (la : Bits 64) (high : High (toNat la)) where
+  one_more : {w : Walk} (stage : Stage Table (toNat la) w) → depth stage < 3
+      → (after : Stage Table (toNat la) (onwards memory cpu r la w)) × (depth after ≡ suc (depth stage))
+  unfolding onwards Walk.entryAddress Walk.next
+  one_more {w} stage early =
+      let table = early_table stage early in
+      let more = onward places tables ours cpu (toNat la) high w la table.0 _ stage table.1 refl (entry_spells memory _) in
+      rw table.1 (more.stage, more.deeper)
+
+  walked_stage : (stage : Stage Table (toNat la) (walked memory cpu r la)) × (depth stage ≡ 3)
+  unfolding walked
+  walked_stage =
+      let one = one_more (root_stage ours rooted (toNat la)) (unfold depth root_stage in omega) in
+      let two = one_more one.0 (rw one.1 (unfold depth root_stage in omega)) in
+      let three = one_more two.0 (rw (two.1, one.1) (unfold depth root_stage in omega)) in
+      (three.0, three.1 ∙ rw (two.1, one.1) (unfold depth root_stage in refl))
+
+  walked_page : (it : Page) × ((walked memory cpu r la).result ≡ WalkResult.page it)
+  walked_page = deep_page walked_stage.0 walked_stage.1
+
+  -- The kernel's walk for an address from 1 GiB to 4 GiB ends in a page that allows the access. The address is its own place.
+  -- Every entry on the way is marked as used already, and the last as written to, so the processor sets no flag.
+  pub kernel_walk : (access : Access) → Access-isUser access ≡ false → Plain access → isRam (toNat la) ≡ true
+      → (it : Page) × ((walked memory cpu r la).result ≡ WalkResult.page it)
+        × (Walk.permits (walked memory cpu r la) r access ≡ true)
+        × (Walk.faultCause (walked memory cpu r la) r access ≡ none)
+        × (it.dirty ≡ true)
+        × (Walk.address (walked memory cpu r la) it isRam la ≡ Translation.ok (toNat la))
+  kernel_walk access kernel plain ram =
+      let stage = walked_stage.0 in
+      let found = walked_page in
+      let allowed = kernel_allowed ours stage access kernel plain in
+      let place = page_place stage found.0 found.1 in
+      (found.0, found.1, unfold Walk.permits in rw (allowed, stage_accessed stage), allowed, place.0, place.1 isRam la refl ram)
+
+  -- A program's walk for such an address ends in a refusal, whatever the access is.
+  pub user_walk : (access : Access) → Access-isUser access ≡ true
+      → (Walk.permits (walked memory cpu r la) r access ≡ false)
+        × (Walk.faultCause (walked memory cpu r la) r access ≡ some PageFaultCause.permissions)
+  user_walk access user =
+      let refused = user_refused ours walked_stage.0 access walked_page.0 user walked_page.1 in
+      (unfold Walk.permits in rw (refused, and-false), refused)
+
+-- ## Cached translations
+
+-- The memory that serves this event has these tables. The processor reads an entry, or changes its flags in one step.
+abbrev pub Served : Contents → MemEvent → Type 0
+Served memory (MemEvent.walkRead _ bytes) = Contents-holds memory bytes ≡ true
+Served memory (MemEvent.walkUpdate changes) = Contents-holds memory (oldBytes changes) ≡ true
+Served memory _ = Unit
+
+abbrev pub Served? : Contents → Option MemEvent → Type 0
+Served? memory none = Unit
+Served? memory (some event) = Served memory event
+
+-- Every walk that the processor holds agrees with the tables.
+pub record Settled (Table : PageLevel → PAddr → Type 0) (tlb : Tlb) : Type 0 where
+  pub each : (w : Walk) → w ∈ tlb → Agrees Table w
+
+pub settled_empty : {Table : PageLevel → PAddr → Type 0} → Settled Table Mmu.empty.tlb
+unfolding Mmu.empty
+settled_empty = record { each = λ w held. absurd (not-mem-nil held) }
+
+entry_bytes : {level : PageLevel} → Long level → PageLevel-entryBytes level ≡ 8
+unfolding PageLevel-entryBytes PageLevel-is32
+entry_bytes of_root = refl
+entry_bytes of_pointers = refl
+entry_bytes of_directory = refl
+entry_bytes of_last = refl
+
+mod _ {memory : Contents} (w : Walk) (frame : PhysFrame) (la : Bits 64) (e : PageEntry) (long : Long w.level) where
+  read_spells : {faults : Bool} → Served memory (Tlb.read faults (Walk.entry w frame la) e)
+      → Spells memory (Walk.entryAddress w frame la) e
+  unfolding Tlb.read Walk.entry
+  read_spells served = rw (entry_bytes long) at served
+
+  mark_spells : {f : PageEntry → PageEntry} → Served memory (Tlb.markEvent (Walk.entry w frame la) e f)
+      → Spells memory (Walk.entryAddress w frame la) e
+  unfolding Tlb.markEvent Walk.entry oldBytes Loc-change Loc-place
+  mark_spells served = rw (entry_bytes long) at served
+
+-- Members of the lists that the model makes.
+mem_filter : {A : Type 0} (test : A → Bool) (xs : List A) {a : A} → a ∈ filter test xs → (a ∈ xs) × (test a ≡ true)
+mem_filter test [] held = absurd (not-mem-nil held)
+mem_filter test (first ∷ rest) {a} held = by_cases (test first)
+    (λ passes. elim (mem-cons (rw passes at held)) [
+      | inl same ↦ rw same (◌∈◌.head, passes)
+      | inr later ↦ let found = mem_filter test rest later in (◌∈◌.tail found.0, found.1)
+    ])
+    λ fails. let found = mem_filter test rest (rw fails at held) in (◌∈◌.tail found.0, found.1)
+
+mem_filterMap : {A B : Type 0} (f : A → Option B) (xs : List A) {b : B} → b ∈ filterMap f xs
+    → (a : A) × (a ∈ xs) × (f a ≡ some b)
+mem_filterMap f [] held = absurd (not-mem-nil held)
+mem_filterMap f (first ∷ rest) {b} held = by_option (f first)
+    (λ nothing. let found = mem_filterMap f rest (rw nothing at held) in (found.0, ◌∈◌.tail found.1, found.2))
+    λ it is. elim (mem-cons (rw is at held)) [
+      | inl same ↦ (first, ◌∈◌.head, rw same is)
+      | inr later ↦ let found = mem_filterMap f rest later in (found.0, ◌∈◌.tail found.1, found.2)
+    ]
+
+mem_append : {A : Type 0} (xs ys : List A) {a : A} → a ∈ xs ++ ys → (a ∈ xs) ⊎ (a ∈ ys)
+mem_append [] ys held = inr held
+mem_append (first ∷ rest) ys held = elim (mem-cons held) [
+  | inl same ↦ inl (rw same ◌∈◌.head)
+  | inr later ↦ elim (mem_append rest ys later) [
+    | inl here ↦ inl (◌∈◌.tail here)
+    | inr there ↦ inr there
+  ]
+]
+
+-- An entry without the flag for "used" on a way that had it so far.
+entry_clear : (w : Walk) (cpu : CpuModel) (r : Paging) (la : Bits 64) (e : PageEntry) → Long w.level
+    → w.permissions.accessed ≡ true → (Walk.next w cpu r la e).permissions.accessed ≡ false → PageEntry.accessed e ≡ false
+unfolding Walk.next Permissions-meet
+entry_clear w cpu r la e long above clear = go long (rw (trim_long e long) at clear)
+  where
+    go : {level : PageLevel} → Long level → (Permissions-meet w.permissions e level).accessed ≡ false → PageEntry.accessed e ≡ false
+    go of_root is = unfold Permissions-meet in rw above at is
+    go of_pointers is = unfold Permissions-meet in rw above at is
+    go of_directory is = unfold Permissions-meet in rw above at is
+    go of_last is = unfold Permissions-meet in rw above at is
+
+-- A page that is marked as written to is as it was, if it is on the way to one of these addresses.
+dirty_agrees : {Table : PageLevel → PAddr → Type 0} (w : Walk) (it : Page) → w.result ≡ WalkResult.page it → Agrees Table w
+    → Agrees Table (record w { result = WalkResult.page (record it { dirty = true }) })
+dirty_agrees w it reached agrees =
+    let shift : Walk.shift (record w { result = WalkResult.page (record it { dirty = true }) }) ≡ Walk.shift w =
+      unfold Walk.shift in rw reached in
+    record {
+      path = λ a high covers. elim (agrees.path a high (rw shift at covers)) [
+        | root _ _ _ _ result ↦ absurd (table≢page {w = w} result reached)
+        | pointers _ _ _ _ _ result ↦ absurd (table≢page {w = w} result reached)
+        | directory _ _ result ↦ absurd (table≢page {w = w} result reached)
+        | page key level permissions result ↦
+            let same : it ≡ big_page (a / 2 ^ 21 * 2 ^ 21) key = page_injective (sym reached ∙ result) in
+            page key level permissions (ap (λ it. WalkResult.page (record it { dirty = true })) same ∙ unfold big_page in refl)
+      ];
+      tables = λ frame is. absurd (page≢table is);
+    }
+
+allowed_of_permits : (w : Walk) (r : Paging) (access : Access) → Walk.permits w r access ≡ true → Walk.faultCause w r access ≡ none
+unfolding Walk.permits
+allowed_of_permits w r access permits = grind_qf
+
+-- Only these parts of a walk matter.
+agrees_same : {Table : PageLevel → PAddr → Type 0} (w v : Walk)
+    → v.tag ≡ w.tag → v.level ≡ w.level → v.permissions ≡ w.permissions → v.result ≡ w.result
+    → Agrees Table w → Agrees Table v
+agrees_same w v tag level permissions result agrees =
+    let shift : Walk.shift v ≡ Walk.shift w = unfold Walk.shift in rw (level, result) in
+    record {
+      path = λ a high covers. elim (agrees.path a high (sym tag ∙ rw shift at covers)) [
+        | root base is_table l p s ↦ root base is_table (level ∙ l) (permissions ∙ p) (result ∙ s)
+        | pointers base user is_table l p s ↦ pointers base user is_table (level ∙ l) (permissions ∙ p) (result ∙ s)
+        | directory l p s ↦ directory (level ∙ l) (permissions ∙ p) (result ∙ s)
+        | page key l p s ↦ page key (level ∙ l) (permissions ∙ p) (result ∙ s)
+      ];
+      tables = λ frame reached. rw level (agrees.tables frame (sym result ∙ reached));
+    }
+
+mod _ {Table : PageLevel → PAddr → Type 0} where
+  settled_cons : {w : Walk} {t : Tlb} → Agrees Table w → Settled Table t → Settled Table (w ∷ t)
+  settled_cons agrees settled = record {
+    each = λ v held. elim (mem-cons held) [
+      | inl same ↦ rw same agrees
+      | inr later ↦ settled.each v later
+    ];
+  }
+
+  settled_append : {t u : Tlb} → Settled Table t → Settled Table u → Settled Table (t ++ u)
+  settled_append {t} {u} one other = record {
+    each = λ v held. elim (mem_append t u held) [
+      | inl here ↦ one.each v here
+      | inr there ↦ other.each v there
+    ];
+  }
+
+  settled_filter : (test : Walk → Bool) {t : Tlb} → Settled Table t → Settled Table (filter test t)
+  settled_filter test {t} settled = record { each = λ v held. settled.each v (mem_filter test t held).0 }
+
+  settled_filterMap : (f : Walk → Option Walk) {t : Tlb} → Settled Table t
+      → ((w v : Walk) → Agrees Table w → f w ≡ some v → Agrees Table v)
+      → Settled Table (filterMap f t)
+  settled_filterMap f {t} settled keeps = record {
+    each = λ v held. let found = mem_filterMap f t held in keeps found.0 v (settled.each found.0 found.1) found.2;
+  }
+
+  -- A failed lookup is only noted.
+  settled_noted : {t : Tlb} (r : Paging) (la : Bits 64) (access : Access) → Settled Table t
+      → Settled Table (Tlb.noteFault t r la access)
+  unfolding Tlb.noteFault
+  settled_noted {t} r la access settled = record {
+    each = λ v held.
+        let found = map_source _ t held in
+        let was = settled.each found.0 found.1 in
+        by_cases (Walk.faultedBy found.0 r la access)
+          (λ yes. agrees_same found.0 v (sym (rw yes at (ap (λ it. it.tag) found.2))) (sym (rw yes at (ap (λ it. it.level) found.2)))
+            (sym (rw yes at (ap (λ it. it.permissions) found.2))) (sym (rw yes at (ap (λ it. it.result) found.2))) was)
+          λ no. rw (← (rw no at found.2)) was;
+  }
+
+-- A new PAT register or EFER adds no other copy: ours give the same types and rights as before.
+ordinary_stays : {r : Paging} → Ours r → (base : ℕ) → PhysFrame-retyped (ordinary base) r ≡ none
+unfolding PhysFrame-retyped
+ordinary_stays {r} ours base = rw typed_so (unfold ordinary in refl)
+  where
+    typed_so : PhysFrame-typed r (ordinary base).base (ordinary base).type ≡ ordinary base
+    typed_so = unfold ordinary in typed ours base
+
+by_result : {A : Type 0} (found : WalkResult)
+    → ((frame : PhysFrame) → found ≡ WalkResult.table frame → A)
+    → ((it : Page) → found ≡ WalkResult.page it → A)
+    → ((reserved : Bool) → found ≡ WalkResult.failed reserved → A)
+    → A
+by_result (WalkResult.table frame) f g h = f frame refl
+by_result (WalkResult.page it) f g h = g it refl
+by_result (WalkResult.failed reserved) f g h = h reserved refl
+
+mod _ {Table : PageLevel → PAddr → Type 0} {r : Paging} (ours : Ours r) (w v : Walk) (agrees : Agrees Table w) where
+  -- If the copy is of a page, that is none of the kernel's.
+  reread_page : (it now : Page) (frame : PhysFrame) → w.result ≡ WalkResult.page it
+      → PhysFrame-retyped it.toPhysFrame r ≡ some frame
+      → v.tag ≡ w.tag → v.level ≡ w.level → v.result ≡ WalkResult.page now
+      → Agrees Table v
+  reread_page it now frame reached typed_anew tag level result =
+      let shift : Walk.shift v ≡ Walk.shift w = unfold Walk.shift in rw (level, result, reached) in
+      record {
+        path = λ a high covers. elim (agrees.path a high (sym tag ∙ rw shift at covers)) [
+          | root _ _ _ _ is ↦ absurd (table≢page {w = w} is reached)
+          | pointers _ _ _ _ _ is ↦ absurd (table≢page {w = w} is reached)
+          | directory _ _ is ↦ absurd (table≢page {w = w} is reached)
+          | page key _ _ is ↦
+              let same : it.toPhysFrame ≡ ordinary (a / 2 ^ 21 * 2 ^ 21) =
+                ap (λ it. it.toPhysFrame) (page_injective (sym reached ∙ is)) ∙ unfold big_page in refl in
+              absurd (none-ne-some _ (sym (ordinary_stays ours _) ∙ rw same at typed_anew))
+        ];
+        tables = λ frame is. absurd (page≢table (sym result ∙ is));
+      }
+
+  reread_agrees : Walk.reread w r ≡ some v → Agrees Table v
+  unfolding Walk.reread WalkResult-retyped
+  reread_agrees is = by_result w.result
+      (λ frame reached.
+        let same = (agrees.tables frame reached).0 in
+        absurd (none-ne-some _ (rw (reached, same, ordinary_stays ours frame.base, ours.nxe, or_true) at is)))
+      (λ it reached. by_option (PhysFrame-retyped it.toPhysFrame r)
+        (λ nothing. absurd (none-ne-some _ (rw (reached, nothing, ours.nxe, or_true) at is)))
+        λ frame anew.
+          let found = just (rw (reached, anew) at is) in
+          reread_page it _ frame reached anew (sym (ap (λ it. it.tag) found)) (sym (ap (λ it. it.level) found))
+            (sym (ap (λ it. it.result) found)))
+      λ reserved reached. absurd (none-ne-some _ (rw (reached, ours.nxe, or_true) at is))
+    where
+      just : {one other : Walk} → some one ≡ some other → one ≡ other
+      just {one} = ap (elim [ some it ↦ it | none ↦ one ])
+
+-- Any change but the one that belongs to 32-bit paging.
+abbrev pub Of_long_mode : TlbOp → Type 0
+Of_long_mode (TlbOp.addPdptes _) = ⊥
+Of_long_mode _ = Unit
+
+without_agrees : {Table : PageLevel → PAddr → Type 0} (w v : Walk) (part : PagePart) → Agrees Table w → Walk.without w part ≡ some v
+    → Agrees Table v
+unfolding Walk.without
+without_agrees w v part agrees is = by_result w.result
+    (λ _ reached. absurd (none-ne-some _ (rw reached at is)))
+    (λ it reached.
+      let same = ap (elim [ some it ↦ it | none ↦ w ]) (rw reached at is) in
+      agrees_same w v (sym (ap (λ it. it.tag) same)) (sym (ap (λ it. it.level) same)) (sym (ap (λ it. it.permissions) same))
+        (sym (ap (λ it. it.result) same) ∙ sym reached) agrees)
+    λ _ reached. absurd (none-ne-some _ (rw reached at is))
+
+-- What a shootdown marks as stale is otherwise the same.
+lingering_agrees : {Table : PageLevel → PAddr → Type 0} (w v : Walk) → Agrees Table w → Walk.lingering w ≡ some v → Agrees Table v
+unfolding Walk.lingering
+lingering_agrees w v agrees is = by_result w.result
+    (λ _ reached. absurd (none-ne-some _ (rw reached at is)))
+    (λ it reached.
+      let same = ap (elim [ some it ↦ it | none ↦ w ]) (rw reached at is) in
+      agrees_same w v (sym (ap (λ it. it.tag) same)) (sym (ap (λ it. it.level) same)) (sym (ap (λ it. it.permissions) same))
+        (sym (ap (λ it. it.result) same) ∙ sym reached) agrees)
+    λ _ reached. absurd (none-ne-some _ (rw reached at is))
+
+settled_change : {Table : PageLevel → PAddr → Type 0} {r : Paging} → Ours r → {t : Tlb} → Settled Table t → (v : TlbOp)
+    → Of_long_mode v → Settled Table (Tlb.change t r v)
+unfolding Tlb.change Tlb.afterFault
+settled_change ours settled TlbOp.newControls _ =
+    settled_append settled (settled_filterMap _ settled λ w v agrees is. reread_agrees ours w v agrees is)
+settled_change ours settled (TlbOp.addPdptes _) never = absurd never
+settled_change {r} ours settled (TlbOp.faulted la access) _ = settled_filterMap _ settled λ w v agrees is.
+    by_cases (Walk.faultedBy w r la access && contains w.failures (Walk.part r la access))
+      (λ yes. without_agrees w v (Walk.part r la access) agrees (rw yes at is))
+      λ no. rw (← (ap (elim [ some it ↦ it | none ↦ w ]) (rw no at is))) agrees
+settled_change ours settled (TlbOp.invlpg _) _ = settled_filter _ settled
+settled_change ours settled (TlbOp.invpcidAddress _ _) _ = settled_filter _ settled
+settled_change ours settled (TlbOp.invpcidContext _) _ = settled_filter _ settled
+settled_change ours settled (TlbOp.flush _) _ = settled_filter _ settled
+settled_change ours settled TlbOp.dropAllButGlobal _ = settled_filter _ settled
+settled_change ours settled TlbOp.dropAll _ = settled_filter _ settled
+settled_change ours settled TlbOp.dropFailedWalks _ = settled_filter _ settled
+settled_change ours settled TlbOp.dropPdptes _ = settled_filter _ settled
+settled_change ours settled (TlbOp.invept _) _ = settled_filter _ settled
+settled_change ours settled TlbOp.vmEntry _ = settled_filter _ settled
+settled_change ours settled (TlbOp.settle _) _ = settled_filter _ settled
+
+mod _ {isRam : PAddr → Bool} {Table : PageLevel → PAddr → Type 0} {memory : Contents} (places : Places isRam Table)
+    (tables : Tables Table memory) {r : Paging} (ours : Ours r) (rooted : Table pml4 (toNat r.cr3.frame * 4096)) (cpu : CpuModel)
+    {t : Tlb} (settled : Settled Table t) where
+  held_agrees : {w : Walk} {la : Bits 64} → w ∈ Tlb.lookup t r la → Agrees Table w × Covers (toNat la) w
+  unfolding Tlb.lookup
+  held_agrees {w} {la} held =
+      let found = mem_filter (λ x. Walk.covers x r la) (Walk.root r ∷ t) (simp ours.pg at held) in
+      (elim (mem-cons found.0) [
+        | inl same ↦ rw same (root_agrees ours rooted)
+        | inr later ↦ settled.each w later
+      ], tag_of_covers ours w la found.1)
+
+  held_stage : {w : Walk} {la : Bits 64} → High (toNat la) → w ∈ Tlb.lookup t r la → Stage Table (toNat la) w
+  held_stage {la} high held = let known = held_agrees held in known.0.path (toNat la) high known.1
+
+  held_table_in_ram : {w : Walk} {la : Bits 64} (frame : PhysFrame) → w ∈ Tlb.lookup t r la → w.result ≡ WalkResult.table frame
+      → (frame.writeBack && isRam frame.base) ≡ true
+  held_table_in_ram frame held reached =
+      let known = (held_agrees held).0.tables frame reached in
+      let back : frame.writeBack ≡ true = ap (λ it. it.writeBack) known.0 ∙ unfold ordinary in refl in
+      rw (back, places.in_ram known.1)
+
+  next_agrees : {w : Walk} {la : Bits 64} (frame : PhysFrame) (e : PageEntry) → w ∈ Tlb.lookup t r la
+      → w.result ≡ WalkResult.table frame → Spells memory (Walk.entryAddress w frame la) e
+      → Agrees Table (Walk.next w cpu r la e)
+  next_agrees {la} frame e held reached spells =
+      let known = held_agrees held in agrees_next places tables ours cpu known.0 reached la known.1 e spells
+
+  held_long : {w : Walk} {la : Bits 64} (frame : PhysFrame) → w ∈ Tlb.lookup t r la → w.result ≡ WalkResult.table frame → Long w.level
+  held_long frame held reached = places.levels ((held_agrees held).0.tables frame reached).1
+
+  held_onward : {w : Walk} {la : Bits 64} (frame : PhysFrame) (e : PageEntry) → (high : High (toNat la)) → (held : w ∈ Tlb.lookup t r la)
+      → w.result ≡ WalkResult.table frame → Spells memory (Walk.entryAddress w frame la) e
+      → Onward places tables ours cpu (toNat la) w la e (held_stage high held)
+  held_onward {w} {la} frame e high held reached spells =
+      onward places tables ours cpu (toNat la) high w la frame e (held_stage high held) reached refl spells
+
+  mod _ {p : Profile} {la : Bits 64} {access : Access} where
+    -- Whatever the processor answers, what it holds still agrees with the tables.
+    settled_translate : {event : Option MemEvent} {answer : Translation} {after : Tlb}
+        → Tlb.Translate p cpu isRam r la access t event answer after
+        → Served? memory event
+        → Settled Table after
+    settled_translate (Tlb.Translate.unpaged off) served = settled
+    settled_translate (Tlb.Translate.tableOutsideRam w frame other held reached outside) served = settled
+    settled_translate (Tlb.Translate.hit w it held reached kept permits marked) served = settled
+    settled_translate (Tlb.Translate.setDirty w last frame it e held reached write clear step leaf permits) served =
+        let known = held_agrees held in
+        let spells = mark_spells w frame la e (held_long frame held reached) served in
+        settled_cons
+          (rw step (agrees_dirty places tables ours cpu known.0 reached la known.1 e it spells clear (rw step at leaf))) settled
+    settled_translate (Tlb.Translate.fault w frame e cause held reached refused) served = settled_noted r la access settled
+    settled_translate (Tlb.Translate.stalePermissions w cause allowed held valid kept refused) served =
+        settled_noted r la access settled
+    settled_translate (Tlb.Translate.staleFailure w cause held invalid usable refused) served = settled_noted r la access settled
+
+    kernel_translate : {event : Option MemEvent} {answer : Translation} {after : Tlb}
+        → Tlb.Translate p cpu isRam r la access t event answer after
+        → Served? memory event
+        → High (toNat la) → Access-isUser access ≡ false → Plain access → isRam (toNat la) ≡ true
+        → (event ≡ none) × (answer ≡ Translation.ok (toNat la)) × (after ≡ t)
+    kernel_translate (Tlb.Translate.unpaged off) served high kernel plain ram = absurd (false≢true (sym off ∙ ours.pg))
+    kernel_translate (Tlb.Translate.tableOutsideRam w frame other held reached outside) served high kernel plain ram =
+        absurd (false≢true (sym outside ∙ held_table_in_ram frame held reached))
+    kernel_translate (Tlb.Translate.hit w it held reached kept permits marked) served high kernel plain ram =
+        (refl, (page_place (held_stage high held) it reached).1 isRam la refl ram, refl)
+    kernel_translate (Tlb.Translate.setDirty w last frame it e held reached write clear step leaf permits)
+        served high kernel plain ram =
+        let spells = mark_spells w frame la e (held_long frame held reached) served in
+        absurd (false≢true (sym clear ∙ (held_onward frame e high held reached spells).dirty))
+    kernel_translate (Tlb.Translate.fault w frame e cause held reached refused) served high kernel plain ram =
+        let spells = read_spells w frame la e (held_long frame held reached) served in
+        absurd (none-ne-some _ (sym (kernel_allowed ours (held_onward frame e high held reached spells).stage access kernel plain) ∙ refused))
+    kernel_translate (Tlb.Translate.stalePermissions w cause allowed held valid kept refused) served high kernel plain ram =
+        absurd (none-ne-some _ (sym (kernel_allowed ours (held_stage high held) access kernel plain) ∙ refused))
+    kernel_translate (Tlb.Translate.staleFailure w cause held invalid usable refused) served high kernel plain ram =
+        absurd (none-ne-some _ (sym (kernel_allowed ours (held_stage high held) access kernel plain) ∙ refused))
+
+    user_translate : {event : Option MemEvent} {answer : Translation} {after : Tlb}
+        → Tlb.Translate p cpu isRam r la access t event answer after
+        → Served? memory event
+        → High (toNat la) → Access-isUser access ≡ true
+        → answer ≡ Translation.pageFault PageFaultCause.permissions
+    user_translate (Tlb.Translate.unpaged off) served high user = absurd (false≢true (sym off ∙ ours.pg))
+    user_translate (Tlb.Translate.tableOutsideRam w frame other held reached outside) served high user =
+        absurd (false≢true (sym outside ∙ held_table_in_ram frame held reached))
+    user_translate (Tlb.Translate.hit w it held reached kept permits marked) served high user =
+        absurd (none-ne-some _ (sym (allowed_of_permits w r access permits) ∙ user_refused ours (held_stage high held) access it user reached))
+    user_translate (Tlb.Translate.setDirty w last frame it e held reached write clear step leaf permits) served high user =
+        let spells = mark_spells w frame la e (held_long frame held reached) served in
+        absurd (false≢true (sym clear ∙ (held_onward frame e high held reached spells).dirty))
+    user_translate (Tlb.Translate.fault w frame e cause held reached refused) served high user =
+        let spells = read_spells w frame la e (held_long frame held reached) served in
+        ap Translation.pageFault (user_cause ours (held_onward frame e high held reached spells).stage access cause user refused)
+    user_translate (Tlb.Translate.stalePermissions w cause allowed held valid kept refused) served high user =
+        ap Translation.pageFault (user_cause ours (held_stage high held) access cause user refused)
+    user_translate (Tlb.Translate.staleFailure w cause held invalid usable refused) served high user =
+        ap Translation.pageFault (user_cause ours (held_stage high held) access cause user refused)
+
+  -- What the processor reads ahead, at any time and for any address, agrees with the tables too.
+  settled_fill : {p : Profile} {event : MemEvent} {after : Tlb} → Tlb.Fill p cpu r t event after → Served memory event
+      → Settled Table after
+  settled_fill (Tlb.Fill.extend w frame la e held reached valid) served =
+      settled_cons (next_agrees frame e held reached (read_spells w frame la e (held_long frame held reached) served)) settled
+  settled_fill (Tlb.Fill.setAccessed w frame la e held reached valid above clear) served =
+      let known = held_agrees held in
+      let spells = mark_spells w frame la e (held_long frame held reached) served in
+      settled_cons (agrees_marked places tables ours cpu known.0 reached la known.1 e spells
+        (entry_clear w cpu r la e (held_long frame held reached) above clear)) settled
+  settled_fill (Tlb.Fill.failEarly w frame la e allowed held reached invalid) served =
+      settled_cons (next_agrees frame e held reached (read_spells w frame la e (held_long frame held reached) served)) settled
+
+  settled_mark : {p : Profile} {la : Bits 64} {access : Access} {event : MemEvent} {after : Tlb}
+      → Tlb.SetDirty p cpu r la access t event after → Settled Table after
+  unfolding Tlb.afterSetDirty
+  settled_mark (Tlb.SetDirty.dirty old w frame it now e allowed old_held old_reached write permits kept unmarked held reached
+      above leaf marks) =
+      by_cases (old.level == w.level && it.base == now.base && now.writable)
+        (λ yes. rw yes (settled_cons (dirty_agrees old it old_reached (held_agrees old_held).0) settled))
+        λ no. rw no settled
+
+-- ## The processor's translations
+
+mod _ {Table : PageLevel → PAddr → Type 0} {r : Paging} (ours : Ours r) {m : Mmu} (settled : Settled Table m.tlb) where
+  -- Losing a cached translation, at any time.
+  pub settled_evict : {after : Mmu} → Mmu.Evict m after → Settled Table after.tlb
+  settled_evict (Mmu.Evict.host before after w held) = record {
+    each = λ v member. elim (mem_append before after member) [
+      | inl here ↦ settled.each v (rw held (mem-append_left _ here))
+      | inr there ↦ settled.each v (rw held (mem-append_right before (◌∈◌.tail there)))
+    ];
+  }
+  settled_evict (Mmu.Evict.linear k held) = settled
+  settled_evict (Mmu.Evict.nested k held) = settled
+
+  no_guest : space r ≡ none
+  unfolding space
+  no_guest = rw ours.host
+
+  -- What an instruction or a page fault changes: INVLPG, writes to CR0, CR3, CR4, EFER and PAT, and more.
+  pub settled_changed : (v : TlbOp) → Of_long_mode v → Settled Table (Mmu.change r m v).tlb
+  unfolding Mmu.change Mmu.Tlb-changeHost
+  settled_changed TlbOp.newControls long = rw no_guest (settled_change ours settled TlbOp.newControls long)
+  settled_changed (TlbOp.faulted la access) long = rw no_guest (settled_change ours settled (TlbOp.faulted la access) long)
+  settled_changed (TlbOp.invlpg la) long = rw no_guest (settled_change ours settled (TlbOp.invlpg la) long)
+  settled_changed (TlbOp.invpcidAddress pcid la) long = rw no_guest (settled_change ours settled (TlbOp.invpcidAddress pcid la) long)
+  settled_changed (TlbOp.invpcidContext pcid) long = rw no_guest (settled_change ours settled (TlbOp.invpcidContext pcid) long)
+  settled_changed TlbOp.dropAllButGlobal long = rw no_guest (settled_change ours settled TlbOp.dropAllButGlobal long)
+  settled_changed TlbOp.dropAll long = rw no_guest (settled_change ours settled TlbOp.dropAll long)
+  settled_changed TlbOp.dropFailedWalks long = rw no_guest (settled_change ours settled TlbOp.dropFailedWalks long)
+  settled_changed TlbOp.dropPdptes long = rw no_guest (settled_change ours settled TlbOp.dropPdptes long)
+  settled_changed (TlbOp.addPdptes entries) long = rw no_guest (settled_change ours settled (TlbOp.addPdptes entries) long)
+  settled_changed (TlbOp.invept base) long = rw no_guest (settled_change ours settled (TlbOp.invept base) long)
+  settled_changed TlbOp.vmEntry long = rw no_guest (settled_change ours settled TlbOp.vmEntry long)
+  settled_changed (TlbOp.settle site) long = rw no_guest (settled_change ours settled (TlbOp.settle site) long)
+  settled_changed (TlbOp.flush f) long = rw no_guest (
+      by_cases (Asids-has (ofNat 32 0) f.asids) (λ yes. rw yes (settled_change ours settled (TlbOp.flush f) long)) λ no. rw no settled)
+
+  -- What a request from another processor changes.
+  pub settled_expire : (f : TlbFlush) → Settled Table (Mmu.expire r m f).tlb
+  unfolding Mmu.expire
+  settled_expire f =
+      settled_append (settled_changed (TlbOp.flush f) tt)
+        (settled_filterMap _ (settled_filter _ settled) λ w v agrees is. lingering_agrees w v agrees is)
+
+  pub settled_sweep : (f : TlbFlush) → Settled Table (Mmu.sweep r m f).tlb
+  unfolding Mmu.sweep
+  settled_sweep f = settled_filter _ settled
+
+  pub settled_stale : Settled Table (Mmu.stale m).tlb
+  unfolding Mmu.stale
+  settled_stale = settled_filter _ settled
+
+mod _ {isRam : PAddr → Bool} {Table : PageLevel → PAddr → Type 0} {memory : Contents} (places : Places isRam Table)
+    (tables : Tables Table memory) {r : Paging} (ours : Ours r) (rooted : Table pml4 (toNat r.cr3.frame * 4096)) {cpu : CpuModel}
+    {p : Profile} {m : Mmu} (settled : Settled Table m.tlb) where
+  -- What the processor reads ahead of its tables, at any time and for any address.
+  pub settled_filled : {event : MemEvent} {after : Mmu} → Mmu.Fill p cpu r m event after → Served memory event
+      → Settled Table after.tlb
+  settled_filled (Mmu.Fill.host fill outside) served = settled_fill places tables ours rooted cpu settled fill served
+  settled_filled (Mmu.Fill.guest fill inside) served = absurd (false≢true (sym ours.host ∙ inside))
+
+  pub settled_marked : {q : Lookup} {nested : Bool} {event : MemEvent} {after : Mmu}
+      → Mmu.SetDirty p cpu r m q nested event after → Settled Table after.tlb
+  settled_marked (Mmu.SetDirty.host marked outside) = settled_mark places tables ours rooted cpu settled marked
+  settled_marked (Mmu.SetDirty.guest marked inside) = settled
+
+  mod _ {la : Bits 64} {access : Access} where
+    not_a_guest : (r.inGuest || Option.isNone (Lookup-linear? (Lookup.linear la access))) ≡ true → ⊥
+    unfolding Lookup-linear?
+    not_a_guest inside = false≢true (sym (rw ours.host) ∙ inside)
+
+    pub settled_answered : {event : Option MemEvent} {answer : Translation} {after : Mmu}
+        → Mmu.Translate p cpu isRam r m (Lookup.linear la access) event answer after
+        → Served? memory event
+        → Settled Table after.tlb
+    settled_answered (Mmu.Translate.host found outside) served = settled_translate places tables ours rooted cpu settled found served
+    settled_answered (Mmu.Translate.guest found inside) served = settled
+
+    -- For the kernel an address from 1 GiB to 4 GiB is its own place. There is no fault, and no table is read or written.
+    pub kernel_answered : {event : Option MemEvent} {answer : Translation} {after : Mmu}
+        → Mmu.Translate p cpu isRam r m (Lookup.linear la access) event answer after
+        → Served? memory event
+        → High (toNat la) → Access-isUser access ≡ false → Plain access → isRam (toNat la) ≡ true
+        → (event ≡ none) × (answer ≡ Translation.ok (toNat la)) × (after ≡ m)
+    kernel_answered (Mmu.Translate.host found outside) served high kernel plain ram =
+        let is = kernel_translate places tables ours rooted cpu settled found served high kernel plain ram in
+        (is.0, is.1, ap (λ t. record m { tlb = t }) is.2)
+    kernel_answered (Mmu.Translate.guest found inside) served high kernel plain ram = absurd (not_a_guest inside)
+
+    -- A program that uses such an address gets a page fault, whatever the access is.
+    pub user_answered : {event : Option MemEvent} {answer : Translation} {after : Mmu}
+        → Mmu.Translate p cpu isRam r m (Lookup.linear la access) event answer after
+        → Served? memory event
+        → High (toNat la) → Access-isUser access ≡ true
+        → answer ≡ Translation.pageFault PageFaultCause.permissions
+    user_answered (Mmu.Translate.host found outside) served high user =
+        user_translate places tables ours rooted cpu settled found served high user
+    user_answered (Mmu.Translate.guest found inside) served high user = absurd (not_a_guest inside)
+
+-- ## This kernel's registers and tables
+
+pub our_registers : (r : Paging) → r.cr0 ≡ Cr0-ofBits (ofNat 64 0x80010033) → r.cr4 ≡ Cr4-ofBits (ofNat 64 0x40620)
+    → r.efer ≡ Efer-known (ofNat 64 0xd01) → r.pat ≡ ofNat 64 0x0007040600070406 → toNat (Cr3-cacheBits r.cr3) ≡ 0
+    → r.inGuest ≡ false → Ours r
+unfolding Cr0-ofBits Cr4-ofBits Efer-known bit lane Bits.slice Bits.zext BitVec.getLsbD BitVec.setWidth BitVec.toNat BitVec.ofNat ◌>>>◌
+our_registers r cr0 cr4 efer pat flags host = record {
+  pg = ap (λ it. it.pg) cr0;
+  wp = ap (λ it. it.wp) cr0;
+  cd = ap (λ it. it.cd) cr0;
+  la57 = ap (λ it. it.la57) cr4;
+  pcide = ap (λ it. it.pcide) cr4;
+  pge = ap (λ it. it.pge) cr4;
+  smep = ap (λ it. it.smep) cr4;
+  smap = ap (λ it. it.smap) cr4;
+  pke = ap (λ it. it.pke) cr4;
+  pks = ap (λ it. it.pks) cr4;
+  lma = ap (λ it. it.lma) efer;
+  nxe = ap (λ it. it.nxe) efer;
+  pat = rw pat;
+  flags = flags;
+  host = host;
+}
+
+-- The 8 bytes of memory at `address` as a number, the lowest first.
+unfoldable pub word : Contents → PAddr → ℕ
+word memory address = toNat (entry_at memory address)
+
+each_holds : (memory : Contents) (e : PageEntry) (start count index : ℕ)
+    → all {A = ℕ × Byte} (map {B = ℕ × Byte} (λ (x : ℕ × ℕ). (x.0, lane e 8 x.1)) (zipIdxFrom (range' start count) index)) (λ x. Table.get memory x.0 == x.1) ≡ true
+    → (i : ℕ) → i < count → Table.get memory (start + i) ≡ lane e 8 (index + i)
+each_holds memory e start zero index holds i inside = absurd omega
+each_holds memory e start (suc count) index holds zero inside =
+    let first = eq_of_beq _ _ (and_left _ _ holds) in
+    ap (Table.get memory) omega ∙ first ∙ ap (lane e 8) omega
+each_holds memory e start (suc count) index holds (suc i) inside =
+    ap (Table.get memory) omega ∙ each_holds memory e (suc start) count (suc index) (and_right _ _ holds) i omega ∙ ap (lane e 8) omega
+
+spells_word : {memory : Contents} {address : PAddr} {e : PageEntry} → Spells memory address e → toNat e ≡ word memory address
+unfolding word
+spells_word {memory} {address} {e} spells = ap toNat (same_lanes 8 e (entry_at memory address) refl λ i inside.
+      let one = each_holds memory e address 8 0 (unfold Contents-holds Loc-place in spells) i inside in
+      let other = each_holds memory (entry_at memory address) address 8 0 (unfold Contents-holds Loc-place in (entry_spells memory address)) i inside in
+      rw zero-add at (sym one ∙ other))
+
+-- An entry of a program's tables that leads to table `t`, one that leads to the kernel's directory `k`, and the first 1536
+-- words of program `who`: `link`, `ours` and `first_word` in kernel/specs/Paging.antt.
+abbrev pub link : ℕ → ℕ
+link t = 0x44000067 + t * 4096
+
+abbrev pub shared : ℕ → ℕ
+shared k = 0x40201063 + k * 4096
+
+abbrev pub first_word : ℕ → ℕ → ℕ
+first_word who i =
+    cond (eqb i 0) (link (who * 515 + 1))
+        (cond (eqb i 512) (link (who * 515 + 2))
+            (cond (ltb 512 i && ltb i 516) (shared (i - 512))
+                (cond (leb 1024 i && ltb i 1536) (link (who * 515 + (i - 1021))) 0)))
+
+-- What is assumed of memory: the words that `start` in stub.S writes, where `pointers` is the address of `kernel_pointers`, and
+-- what the kernel proves of the programs' tables (`Laid`). Nothing is assumed of the programs' own pages.
+pub record Words (pointers : PAddr) (memory : Contents) : Type 0 where
+  pub page : ℕ
+  pub is_page : pointers ≡ page * 4096
+  pub low : page < 2 ^ 20
+  pub root : word memory 0x40205000 ≡ pointers + 0x63
+  pub root_rest : (i : ℕ) → 0 < i → i < 512 → word memory (0x40205000 + 8 * i) ≡ 0
+  pub to_directories : (i : ℕ) → i < 4 → word memory (pointers + 8 * i) ≡ shared i
+  pub pointers_rest : (i : ℕ) → 4 ≤ i → i < 512 → word memory (pointers + 8 * i) ≡ 0
+  pub directories : (i j : ℕ) → i < 4 → j < 512
+      → word memory (0x40201000 + i * 4096 + 8 * j) ≡ (i * 512 + j) * 0x200000 + 0xe3
+  pub programs : (who i : ℕ) → who < 16 → i < 1536 → word memory (0x44000000 + (who * 263680 + i) * 8) ≡ first_word who i
+
+-- Where the tables are.
+abbrev pub Our_table : PAddr → PageLevel → PAddr → Type 0
+Our_table kernel PageLevel.pml4 base = (base ≡ 0x40205000) ⊎ ((who : ℕ) × (who < 16) × (base ≡ 0x44000000 + who * 515 * 4096))
+Our_table kernel PageLevel.pdpt base = (base ≡ kernel) ⊎ ((who : ℕ) × (who < 16) × (base ≡ 0x44000000 + (who * 515 + 1) * 4096))
+Our_table kernel PageLevel.pd base =
+    ((k : ℕ) × (k < 4) × (base ≡ 0x40201000 + k * 4096))
+    ⊎ ((who : ℕ) × (who < 16) × (base ≡ 0x44000000 + (who * 515 + 2) * 4096))
+Our_table kernel PageLevel.pt base =
+    (who t : ℕ) × (who < 16) × (3 ≤ t) × (t < 515) × (base ≡ 0x44000000 + (who * 515 + t) * 4096)
+Our_table kernel _ base = ⊥
+
+our_levels : (kernel : PAddr) (level : PageLevel) (base : PAddr) → Our_table kernel level base → Long level
+our_levels kernel PageLevel.pml4 base is_table = of_root
+our_levels kernel PageLevel.pdpt base is_table = of_pointers
+our_levels kernel PageLevel.pd base is_table = of_directory
+our_levels kernel PageLevel.pt base is_table = of_last
+our_levels kernel PageLevel.pml5 base is_table = absurd is_table
+our_levels kernel PageLevel.paePdpt base is_table = absurd is_table
+our_levels kernel PageLevel.pt32 base is_table = absurd is_table
+our_levels kernel PageLevel.pd32 base is_table = absurd is_table
+
+pub our_places : (isRam : PAddr → Bool) (kernel : PAddr)
+    → ((level : PageLevel) (base : PAddr) → Our_table kernel level base → isRam base ≡ true)
+    → Places isRam (Our_table kernel)
+our_places isRam kernel ram = record {
+  in_ram = λ is_table. ram _ _ is_table;
+  levels = λ is_table. our_levels kernel _ _ is_table;
+  directory = λ i above below. inl (i, below, refl);
+}
+
+-- The first words of a program's three upper tables.
+first_root : (who i : ℕ) → 0 < i → i < 512 → first_word who i ≡ 0
+first_root who i above below = grind_qf
+
+first_shared : (who i : ℕ) → 0 < i → i < 4 → first_word who (512 + i) ≡ shared i
+first_shared who i above below = grind_qf
+
+first_none : (who i : ℕ) → 4 ≤ i → i < 512 → first_word who (512 + i) ≡ 0
+first_none who i above below = grind_qf
+
+first_last : (who i : ℕ) → i < 512 → first_word who (1024 + i) ≡ link (who * 515 + (3 + i))
+first_last who i below = grind_qf
+
+mod _ {kernel : PAddr} {memory : Contents} (words : Words kernel memory) where
+  program_word : (who t i : ℕ) → who < 16 → t < 3 → i < 512
+      → word memory (0x44000000 + (who * 515 + t) * 4096 + 8 * i) ≡ first_word who (t * 512 + i)
+  program_word who t i is_program is_upper inside =
+      ap (word memory) omega ∙ words.programs who (t * 512 + i) is_program omega
+
+  -- What an entry above the last level is.
+  data Kind (lower : PageLevel) (value : ℕ) : Type 0 where
+    absent : value ≡ 0 → Kind lower value
+    linked : (page : ℕ) (user : Bool) → page < 2 ^ 20 → Our_table kernel lower (page * 4096)
+        → value ≡ page * 4096 + cond user 0x67 0x63 → Kind lower value
+    large : (number : ℕ) → number < 2048 → value ≡ number * 2097152 + 0xe3 → Kind lower value
+
+  kinds : (level lower : PageLevel) (base : PAddr) → Below level lower → Our_table kernel level base → (i : ℕ) → i < 512
+      → Kind lower (word memory (base + 8 * i))
+  kinds _ _ base top (inl is_base) zero inside =
+      linked words.page false words.low (inl (sym words.is_page))
+        (ap (word memory) omega ∙ words.root ∙ omega words.is_page)
+  kinds _ _ base top (inl is_base) (suc i) inside = absent (rw is_base (words.root_rest (suc i) omega inside))
+  kinds _ _ base top (inr (who, is_program, is_base)) zero inside =
+      linked (0x44000 + (who * 515 + 1)) true omega (inr (who, is_program, omega))
+        (ap (word memory) omega ∙ program_word who 0 0 is_program omega omega ∙ omega)
+  kinds _ _ base top (inr (who, is_program, is_base)) (suc i) inside =
+      absent (ap (word memory) omega ∙ program_word who 0 (suc i) is_program omega inside ∙ ap (first_word who) {x = 0 * 512 + suc i} {y = suc i} omega
+        ∙ first_root who (suc i) omega inside)
+  kinds _ _ base middle (inl is_base) i inside = elim (dec_lt i 4) [
+    | yes few ↦ linked (0x40201 + i) false omega (inl (i, few, omega)) (ap (word memory) omega ∙ words.to_directories i few ∙ omega)
+    | no many ↦ absent (rw is_base (words.pointers_rest i omega inside))
+  ]
+  kinds _ _ base middle (inr (who, is_program, is_base)) zero inside =
+      linked (0x44000 + (who * 515 + 2)) true omega (inr (who, is_program, omega))
+        (ap (word memory) omega ∙ program_word who 1 0 is_program omega omega ∙ omega)
+  kinds _ _ base middle (inr (who, is_program, is_base)) (suc i) inside = elim (dec_lt (suc i) 4) [
+    | yes few ↦ linked (0x40201 + suc i) false omega (inl (suc i, few, omega))
+        (ap (word memory) omega ∙ program_word who 1 (suc i) is_program omega inside ∙ first_shared who (suc i) omega few ∙ omega)
+    | no many ↦ absent
+        (ap (word memory) omega ∙ program_word who 1 (suc i) is_program omega inside ∙ first_none who (suc i) omega inside)
+  ]
+  kinds _ _ base low (inl (k, is_one, is_base)) i inside =
+      large (k * 512 + i) omega (rw is_base (words.directories k i is_one inside))
+  kinds _ _ base low (inr (who, is_program, is_base)) i inside =
+      linked (0x44000 + (who * 515 + (3 + i))) true omega (who, 3 + i, is_program, omega, omega, omega)
+        (ap (word memory) omega ∙ program_word who 2 i is_program omega inside ∙ first_last who i inside ∙ omega)
+
+  others_so : (level lower : PageLevel) (base : PAddr) → Our_table kernel level base → Below level lower → (i : ℕ) → i < 512
+      → (e : PageEntry) → Spells memory (base + 8 * i) e
+      → PageEntry.present e ≡ true → PageEntry.large e ≡ false
+      → (PageEntry.accessed e ≡ true) × (PageEntry.tableType e ≡ 0) × Our_table kernel lower (PageEntry.frame e 12)
+  others_so level lower base is_table below i inside e spells present small =
+      let is = spells_word spells in
+      elim (kinds level lower base below is_table i inside) [
+        | absent nothing ↦ absurd (false≢true (sym (flag e 0 false (omega (is, nothing))) ∙ present))
+        | linked number user fits next value ↦
+            let link : Link e user (number * 4096) = record { page = number; is_page = refl; low = fits; value = is ∙ value } in
+            let found = link_basic user link in
+            (found.0, found.1, rw found.2 next)
+        | large number fits value ↦ absurd (false≢true (sym small ∙ flag e 7 true (omega (is, value))))
+      ]
+
+  root_so : (base : PAddr) → Our_table kernel pml4 base
+      → (next : PAddr) × (user : Bool) × Our_table kernel pdpt next × ((e : PageEntry) → Spells memory base e → Link e user next)
+  root_so base (inl is_base) =
+      (kernel, false, inl refl, λ e spells. record {
+        page = words.page;
+        is_page = words.is_page;
+        low = words.low;
+        value = spells_word spells ∙ rw is_base words.root;
+      })
+  root_so base (inr (who, is_program, is_base)) =
+      (0x44000000 + (who * 515 + 1) * 4096, true, inr (who, is_program, refl), λ e spells. record {
+        page = 0x44000 + (who * 515 + 1);
+        is_page = omega;
+        low = omega;
+        value = spells_word spells ∙ ap (word memory) omega ∙ program_word who 0 0 is_program omega omega ∙ omega;
+      })
+
+  pointers_so : (base : PAddr) → Our_table kernel pdpt base → (i : ℕ) → 1 ≤ i → i < 4 → (e : PageEntry)
+      → Spells memory (base + 8 * i) e → Link e false (0x40201000 + i * 4096)
+  pointers_so base (inl is_base) i above below e spells = record {
+    page = 0x40201 + i;
+    is_page = omega;
+    low = omega;
+    value = spells_word spells ∙ ap (word memory) omega ∙ words.to_directories i below ∙ omega;
+  }
+  pointers_so base (inr (who, is_program, is_base)) i above below e spells = record {
+    page = 0x40201 + i;
+    is_page = omega;
+    low = omega;
+    value = spells_word spells ∙ ap (word memory) omega ∙ program_word who 1 i is_program omega omega ∙ first_shared who i above below ∙ omega;
+  }
+
+  -- So the words that this kernel keeps are such tables: its own, and those of its 16 programs.
+  pub our_tables : Tables (Our_table kernel) memory
+  our_tables = record {
+    root = λ is_table. root_so _ is_table;
+    pointers = λ is_table i above below e spells. pointers_so _ is_table i above below e spells;
+    directories = λ i j above below inside e spells. record {
+      low = omega;
+      value = spells_word spells ∙ words.directories i j below inside;
+    };
+    others = λ is_table below i inside e spells present small. others_so _ _ _ is_table below i inside e spells present small;
+  }
+
+-- All together, as `kernel_space` in Stub/World.antt has it: whatever the processor holds or reads ahead, an access of the
+-- kernel's code to RAM from 1 GiB to 4 GiB finds its own place, and never faults.
+pub kernel_finds : {isRam : PAddr → Bool} {kernel : PAddr} {memory : Contents} {r : Paging} {cpu : CpuModel} {p : Profile} {m : Mmu}
+    → ((level : PageLevel) (base : PAddr) → Our_table kernel level base → isRam base ≡ true)
+    → Words kernel memory
+    → Ours r
+    → Our_table kernel pml4 (toNat r.cr3.frame * 4096)
+    → Settled (Our_table kernel) m.tlb
+    → (ac : Bool) (kind : AccessKind) (la : Bits 64) {event : Option MemEvent} {answer : Translation} {after : Mmu}
+    → Access-isShadow (kernel_access ac kind) ≡ false
+    → High (toNat la)
+    → isRam (toNat la) ≡ true
+    → Mmu.Translate p cpu isRam r m (Lookup.linear la (kernel_access ac kind)) event answer after
+    → Served? memory event
+    → (IsPermitted : Type 0) → IsRightTranslation (toNat la) IsPermitted ⊥ answer
+kernel_finds {isRam} {kernel} ram words ours rooted settled ac kind la plain high in_ram answers served IsPermitted =
+    let is = kernel_answered (our_places isRam kernel ram) (our_tables words) ours rooted settled answers served high
+      (unfold Access-isUser in refl) plain in_ram in
+    rw is.1 (λ _. refl)
+
+-- The first step after boot, and any step after that: `settled_empty`, then `settled_filled`, `settled_marked`, `settled_answered`,
+-- `settled_evict`, `settled_changed`, `settled_expire` and `settled_sweep`. None of them speaks of CR3 but through `rooted`, so
+-- they hold with what was cached for one of our address spaces while CR3 names another.

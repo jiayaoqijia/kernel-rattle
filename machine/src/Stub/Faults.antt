@@ -1,0 +1,312 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A program divides by zero, runs an instruction that isn't one, or does anything else that raises an exception.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌-◌, ◌/◌, ◌≤◌
+from Ring0.Execution.Environment use Environment, Post
+from Ring0.Execution.Sharing use read_only
+from Ring0.Execution.Trees use Space, TreeWp
+from Ring0.Stub.Acts use Acts, Acts-bind, Acts-persist, Acts-pure, Acts-regs
+from Ring0.Stub.Arrive use Program, Settings
+from Ring0.Stub.Deliver use Event, frame_of, words_of
+from Ring0.Stub.Interrupted use AtHandler, Holds, MayUse, SetUp, runs, stays_itself, step_is
+from Ring0.Stub.Keeps use
+    Keeps-if, Keeps-no, Keeps-pure, Keeps_after, Keeps_regs, Keeps_startRegs, Learns,
+    Learns-showsIf, Learns-showsIf_false
+from Ring0.Stub.World use Layout, kernel_space
+from X86.Base.Address use Contents
+use X86.Base.Bits
+from X86.Base.Bits use Bits, toNat
+from X86.Config.Config use CpuModel
+from X86.Config.Profile use Profile
+use X86.Delivery.Delivery
+use X86.Delivery.Gate
+use X86.Delivery.Yield
+from X86.Init use Bool, Option, false, none, some, true, ◌||◌
+from X86.Isa use EntryPoint-run, x86Isa
+from X86.Machine.Processor use EntryPoint
+use X86.Sem.Breakpoint
+use X86.Sem.PageRoot
+use X86.Sem.Sem
+use X86.State.Interrupt as Interrupts
+from X86.State.Interrupt use
+    ControlFault-toBits, ErrorCode-toBits, Exception, Exception-report, Exception-vector, Interrupt
+from X86.State.Regs use Regs
+from X86.State.Segment use Selector
+from X86.State.Translation use AccessKind
+from X86.Std.List use length
+from std.Path use refl, ◌∙◌, ◌≡◌
+
+-- ## Which exceptions
+
+-- All but a debug exception, a double fault, a page fault (see `Interrupted`), and one that only a host's guest gets. The model has
+-- no exception for a machine check; `int3` and `into` ask for theirs as instructions.
+abbrev pub Raised : Exception → Type 0
+Raised (Exception.debug _) = ⊥
+Raised Exception.doubleFault = ⊥
+Raised (Exception.pageFault _ _ _) = ⊥
+Raised Exception.virtualization = ⊥
+Raised _ = Unit
+
+abbrev pub vector_of : Exception → ℕ
+vector_of Exception.divideError = 0
+vector_of (Exception.debug _) = 1
+vector_of Exception.boundRange = 5
+vector_of Exception.invalidOpcode = 6
+vector_of Exception.deviceNotAvailable = 7
+vector_of (Exception.xfd _) = 7
+vector_of Exception.doubleFault = 8
+vector_of (Exception.invalidTss _) = 10
+vector_of (Exception.segmentNotPresent _) = 11
+vector_of (Exception.stackFault _) = 12
+vector_of (Exception.generalProtection _) = 13
+vector_of (Exception.pageFault _ _ _) = 14
+vector_of Exception.x87Error = 16
+vector_of (Exception.alignmentCheck _) = 17
+vector_of Exception.simdError = 19
+vector_of Exception.virtualization = 20
+vector_of (Exception.controlProtection _) = 21
+
+-- The error code that is saved, if any.
+abbrev pub code_of : Exception → Option (Bits 64)
+code_of (Exception.invalidTss code) = some (ErrorCode-toBits code)
+code_of (Exception.segmentNotPresent code) = some (ErrorCode-toBits code)
+code_of (Exception.stackFault code) = some (ErrorCode-toBits code)
+code_of (Exception.generalProtection code) = some (ErrorCode-toBits code)
+code_of (Exception.alignmentCheck external) = some (Bits.ofBool 64 external)
+code_of (Exception.controlProtection cause) = some (ControlFault-toBits cause)
+code_of _ = none
+
+-- The saved flag RF is one, but the manuals leave it open for #TS and #GP.
+abbrev pub SavesFlag : Exception → (saved : Bool) → Type 0
+SavesFlag (Exception.invalidTss _) _ = Unit
+SavesFlag (Exception.generalProtection _) _ = Unit
+SavesFlag _ saved = saved ≡ true
+
+-- How many bytes are saved: five words, or six with an error code.
+abbrev pub frame_size : Option (Bits 64) → ℕ
+frame_size none = 40
+frame_size (some _) = 48
+
+size_is : (regs : Regs) (resume : Bool) (code : Option (Bits 64))
+    → 8 * length (words_of regs resume code) ≡ frame_size code
+unfolding Gate.ReturnFrame-words
+size_is _ _ none = refl
+size_is _ _ (some _) = refl
+
+has_vector_of : (e : Exception) → toNat (Exception-vector e) ≡ vector_of e
+unfolding Exception-vector X86.Std.BitVec.toNat X86.Std.BitVec.ofNat
+has_vector_of Exception.divideError = refl
+has_vector_of _ = refl
+
+-- ## What is saved
+
+mod _ (env : Environment) (context : Sem.Env) (now : Contents)
+    (starts : Settings context.start) where
+  mod _ {regs : Regs} (settings : Settings regs) where
+    Learns-faultResumeFlag : (may_clear notified : Bool)
+        → Learns env read_only context regs
+            (Gate.Delivery-faultResumeFlag may_clear notified)
+            now
+            λ _. Unit
+    unfolding Gate.Delivery-faultResumeFlag Gate.Delivery-mayBeInNewTask
+        Gate.Delivery-mayKeepResumeFlag
+    Learns-faultResumeFlag may_clear notified =
+        let never_kept : (notified long : Bool)
+            → (Gate.Delivery-mayBeInNewTask context.start
+                || Gate.Delivery-mayKeepResumeFlag regs notified long)
+              ≡ false =
+          λ _ _. grind_qf only (starts.long, settings.no_user_interrupts) in
+        Keeps_regs (Keeps_startRegs (
+          Keeps_after (Learns-showsIf _ _) λ clears _.
+            Keeps-if clears (λ _. Keeps-pure λ _ _. tt)
+              λ _. Keeps-no (never_kept _ _) (Keeps-pure λ _ _. tt)))
+
+    Learns-setResumeFlag : (may_clear notified : Bool)
+        → may_clear ≡ false
+        → Learns env read_only context regs
+            (Gate.Delivery-faultResumeFlag may_clear notified)
+            now
+            (◌≡ true)
+    unfolding Gate.Delivery-faultResumeFlag Gate.Delivery-mayBeInNewTask
+        Gate.Delivery-mayKeepResumeFlag
+    Learns-setResumeFlag may_clear notified is_set =
+        let never_kept : (notified long : Bool)
+            → (Gate.Delivery-mayBeInNewTask context.start
+                || Gate.Delivery-mayKeepResumeFlag regs notified long)
+              ≡ false =
+          λ _ _. grind_qf only (starts.long, settings.no_user_interrupts) in
+        Keeps_regs (Keeps_startRegs (
+          Keeps_after (Learns-showsIf_false _ is_set)
+            λ _ no. rw no (Keeps-no (never_kept _ _) (Keeps-pure λ _ _. refl))))
+
+    Learns-savedResumeFlag : (e : Exception)
+        → Raised e
+        → Learns env read_only context regs
+            (Gate.Delivery-savedResumeFlag (Interrupt.exception e))
+            now
+            (SavesFlag e)
+    unfolding Gate.Delivery-savedResumeFlag
+    Learns-savedResumeFlag (Exception.debug _) never = absurd never
+    Learns-savedResumeFlag Exception.doubleFault never = absurd never
+    Learns-savedResumeFlag (Exception.pageFault _ _ _) never = absurd never
+    Learns-savedResumeFlag (Exception.invalidTss _) _ = Learns-faultResumeFlag _ _
+    Learns-savedResumeFlag (Exception.generalProtection _) _ = Learns-faultResumeFlag _ _
+    Learns-savedResumeFlag (Exception.segmentNotPresent _) _ =
+        Keeps_regs (Learns-setResumeFlag _ _ (grind_qf only settings.long))
+    Learns-savedResumeFlag (Exception.stackFault _) _ =
+        Keeps_regs (Learns-setResumeFlag _ _ (grind_qf only settings.long))
+    Learns-savedResumeFlag (Exception.alignmentCheck _) _ =
+        Keeps_regs (Learns-setResumeFlag _ _ (grind_qf only settings.long))
+    Learns-savedResumeFlag _ _ = Learns-setResumeFlag _ _ refl
+
+    Learns-savedFrame : (e : Exception)
+        → Raised e
+        → (cs : Selector)
+        → Learns env read_only context regs
+            (Gate.Delivery-savedFrame (Interrupt.exception e) cs)
+            now
+            λ frame.
+              (resume : Bool) × SavesFlag e resume
+              × (frame ≡ record (frame_of regs resume) { cs = cs })
+    unfolding Gate.Delivery-savedFrame
+    Learns-savedFrame Exception.doubleFault never _ = absurd never
+    Learns-savedFrame e raised _ = Keeps_regs (
+        Keeps_after (Learns-savedResumeFlag e raised)
+          λ resume saves. Keeps-pure λ _ _. (resume, saves, refl))
+
+    Learns-errorCode : (e : Exception)
+        → Raised e
+        → Learns env read_only context regs
+            (Gate.Delivery-errorCode (Interrupt.exception e))
+            now
+            (◌≡ code_of e)
+    unfolding Gate.Delivery-errorCode
+    Learns-errorCode Exception.doubleFault never = absurd never
+    Learns-errorCode (Exception.pageFault _ _ _) never = absurd never
+    Learns-errorCode _ _ = Keeps-pure λ _ _. refl
+
+  raises : (e : Exception)
+      → Raised e
+      → Event env context now (vector_of e) (Interrupt.exception e) (code_of e) λ _. SavesFlag e
+  unfolding Interrupts.vector Interrupts.isSoftware Interrupts.isNmi Delivery.isDebug
+      Breakpoint.reportDebug Delivery.forgetTag
+  raises (Exception.debug _) never = absurd never
+  raises (Exception.pageFault _ _ _) never = absurd never
+  raises e raised = record {
+    has_vector = has_vector_of e;
+    not_software = refl;
+    not_nmi = refl;
+    not_debug = refl;
+    no_report = refl;
+    keeps_tag = λ _. Keeps-pure λ _ _. tt;
+    finds_code = λ settings. Learns-errorCode settings e raised;
+    finds_frame = λ settings. Learns-savedFrame settings e raised;
+  }
+
+-- ## The theorem
+
+mod _ (e : Exception) (raised : Raised e) {space : Space} {context : Sem.Env} {regs : Regs}
+    {memory : Contents} {Then : Post Unit} where
+  Acts-dropFaulted :
+      Then tt regs memory → Acts space context (PageRoot.dropFaulted e) regs memory Then
+  unfolding PageRoot.dropFaulted
+  Acts-dropFaulted = by_case e raised
+    where
+      by_case : (e : Exception)
+          → Raised e
+          → Then tt regs memory
+          → Acts space context (PageRoot.dropFaulted e) regs memory Then
+      by_case (Exception.pageFault _ _ _) never _ = absurd never
+      by_case _ _ rest = Acts-pure rest
+
+  Acts-yieldToInit : Then tt regs memory → Acts space context (Yield.yieldToInit e) regs memory Then
+  unfolding Yield.yieldToInit
+  Acts-yieldToInit = by_case e raised
+    where
+      by_case : (e : Exception)
+          → Raised e
+          → Then tt regs memory
+          → Acts space context (Yield.yieldToInit e) regs memory Then
+      by_case (Exception.debug _) never _ = absurd never
+      by_case _ _ rest = Acts-pure rest
+
+-- Only #NM for a disabled part of the vector registers leaves a mark: XFD_ERR has the parts.
+mod _ {regs : Regs} where
+  unfolding Exception-report
+
+  report_program : (e : Exception) → Program regs → Program (Exception-report regs e)
+  report_program (Exception.pageFault _ _ _) program = record {
+    settings = program.settings;
+    level = program.level;
+    code = program.code;
+    no_breakpoint_due = program.no_breakpoint_due;
+    no_bus_lock_due = program.no_bus_lock_due;
+  }
+  report_program (Exception.xfd _) program = record {
+    settings = program.settings;
+    level = program.level;
+    code = program.code;
+    no_breakpoint_due = program.no_breakpoint_due;
+    no_bus_lock_due = program.no_bus_lock_due;
+  }
+  report_program _ program = program
+
+  report_set_up : {layout : Layout} {bytes : ℕ → ℕ} {vector target stack : ℕ} (e : Exception)
+      → SetUp layout bytes regs vector target stack
+      → SetUp layout bytes (Exception-report regs e) vector target stack
+  report_set_up (Exception.pageFault _ _ _) set_up = set_up
+  report_set_up (Exception.xfd _) set_up = set_up
+  report_set_up _ set_up = set_up
+
+  report_delivering : (e : Exception) → (Exception-report regs e).delivering ≡ regs.delivering
+  report_delivering (Exception.pageFault _ _ _) = refl
+  report_delivering (Exception.xfd _) = refl
+  report_delivering _ = refl
+
+-- The program raises the exception. Whatever the machine may answer, nothing else faults and nothing is stuck, and the kernel's
+-- handler for `vector_of e` comes next, with the frame and the error code `code_of e` on its stack. For all but `xfd` the
+-- registers `Exception-report regs e` are just `regs`.
+pub exception_arrives :
+    (layout : Layout) (profile : Profile) (cpu : CpuModel) {bytes : ℕ → ℕ} {memory : Contents}
+    → Holds layout bytes memory
+    → {regs : Regs} → Program regs
+    → {target stack : ℕ} (e : Exception) → Raised e
+    → regs.delivering ≡ none
+    → SetUp layout bytes regs (vector_of e) target stack
+    → frame_size (code_of e) ≤ stack / 16 * 16
+    → MayUse layout AccessKind.write
+        (stack / 16 * 16 - frame_size (code_of e))
+        (frame_size (code_of e))
+    → TreeWp
+        (kernel_space layout profile)
+        (λ _ _. ⊥)
+        (x86Isa cpu regs (EntryPoint.exception e))
+        memory
+        λ after last.
+          (resume : Bool) × SavesFlag e resume
+          × AtHandler layout bytes
+              (Exception-report regs e)
+              target stack
+              (code_of e)
+              resume after last
+unfolding EntryPoint-run kernel_space Delivery.afterRaise
+exception_arrives layout profile cpu {bytes} {memory} holds {regs} program {target} {stack} e raised
+      not_delivering set_up fits writable =
+    let context : Sem.Env = record { cpu = cpu; start = regs } in
+    let faulted = Exception-report regs e in
+    let size = λ (resume : Bool). size_is faulted resume (code_of e) in
+    let delivered =
+      runs layout profile cpu holds (report_program e program) (report_set_up e set_up)
+        {context = context} (λ env. raises env context memory program.settings e raised)
+        (λ resume. rw (size resume) fits) λ resume. rw (size resume) writable in
+    step_is _ program λ _. Acts-bind (
+      Acts-yieldToInit e raised (
+        Acts-bind (
+          Acts-dropFaulted e raised (
+            Acts-bind (
+              Acts-persist tt (
+                Acts-bind (Acts-regs (
+                  rw (stays_itself e faulted.delivering (report_delivering e ∙ not_delivering))
+                    delivered))))))))

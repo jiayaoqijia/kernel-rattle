@@ -1,5 +1,6 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
+-- Changed by the kernel-rattle Authors: these are the rules for code at privilege level 0, and Rattle has them for user code.
 
 -- Each piece of a store gives some bytes their final values. So a byte that is right stays right,
 -- and it doesn't matter in what order the pieces land, or how often.

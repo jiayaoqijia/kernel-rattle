@@ -1,0 +1,128 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the processor reads for itself from the kernel's tables.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleLemmas.Memory use load_bytes
+from RattleX86Words.Proofs.Addresses use canonical_of_low
+from RattleX86Words.Proofs.Words use toNat-add-ofNat_of_lt
+from Ring0.Execution.Environment use Environment, HasBytes, Permits, places_of
+from Ring0.Execution.Proofs.Addresses use wrap-b64
+from Ring0.Execution.Proofs.Loads use Finds-load
+from Ring0.Execution.Proofs.Places use Permits_ends_low
+from Ring0.Execution.Sharing use Rely, read_only
+from Ring0.Stub.Arrive use Settings
+from Ring0.Stub.Found use Alone, Finds-locate
+from Ring0.Stub.Keeps use
+    Keeps-lift, Keeps-pure, Keeps_after, Keeps_cpu, Keeps_past, Keeps_regs, Learns
+from X86.Base.Address use Contents
+from X86.Base.Bits use Bits, ofNat, toNat
+from X86.Base.Size use Size32Up
+from X86.Init use false, true
+use X86.Sem.Access
+from X86.Sem.SegmentLoad use SystemTable-locate, SystemTable-read
+use X86.Sem.Segmentation
+use X86.Sem.Sem
+from X86.Sem.Sem use Sem
+from X86.State.Interrupt use Exception
+from X86.State.Mode use Regs-ignoresTags, Regs-systemWidth
+from X86.State.Regs use Regs
+from X86.State.Segment use SystemTable
+from X86.State.Translation use Access, Access-isShadow, Access-isUser, AccessKind, Privilege
+from X86.Std.BitVec use add
+from std.Path use refl, ◌≡◌
+
+mod _ {regs : Regs} (settings : Settings regs) where
+  no_tags : Regs-ignoresTags regs ≡ false
+  unfolding Regs-ignoresTags
+  no_tags =
+      rw (settings.no_kernel_tags, settings.no_tags_57, settings.no_tags_48,
+          settings.no_pointer_masking)
+        refl
+
+  not_tagged : (linear : Bits 64) → Segmentation.tagged regs linear ≡ false
+  unfolding Segmentation.tagged
+  not_tagged _ = rw no_tags refl
+
+  system_width : Regs-systemWidth regs ≡ Size32Up.b64
+  unfolding Regs-systemWidth
+  system_width = rw settings.long refl
+
+  canonical_base :
+      (base : Bits 64) → toNat base < 2 ^ 47 → Segmentation.canonicalBase regs base ≡ true
+  unfolding Segmentation.canonicalBase Segmentation.canonical
+  canonical_base base low = rw (settings.long, canonical_of_low base low regs) refl
+
+  pub no_violation : (access : Access) (linear : Bits 64) (size : ℕ)
+      → Segmentation.lassViolation regs access linear size ≡ false
+  unfolding Segmentation.lassViolation
+  no_violation _ _ _ = rw settings.no_separation refl
+
+  in_range : (linear : Bits 64) (size : ℕ)
+      → toNat linear + size < 2 ^ 47
+      → Segmentation.canonicalRange regs linear size ≡ true
+  unfolding Segmentation.canonicalRange
+  in_range linear size low =
+      rw (canonical_of_low linear omega regs,
+          canonical_of_low (Segmentation.lastByte linear size)
+            (omega (toNat-add-ofNat_of_lt linear (size - 1) omega)) regs)
+        refl
+
+  mod _ {env : Environment} (alone : Alone env) {rely : Rely} {context : Sem.Env}
+      {now : Contents} where
+    -- An address in the kernel's memory finds its places. `refused` never runs.
+    pub Learns-locateLinear :
+        (access : Access) (linear : Bits 64) {address : ℕ} (size : ℕ) (refused : Sem Unit)
+        → toNat linear ≡ address
+        → Access-isUser access ≡ false
+        → Access-isShadow access ≡ false
+        → access.width ≡ Size32Up.b64
+        → 0 < size × size ≤ 16
+        → Permits env access.kind address size
+        → Learns env rely context regs
+            (Access.locateLinear regs linear size access refused)
+            now
+            (◌≡ places_of env address size)
+    unfolding Access.locateLinear
+    Learns-locateLinear access linear size refused is_at not_user not_shadow width small permitted =
+        let ends = Permits_ends_low permitted small.0 in
+        rw (not_tagged linear) (
+          Keeps_after {Fact = ◌≡ linear} (Keeps-pure λ _ _. refl) λ found same. rw same (
+            Keeps_past (not_tagged _) (
+              Keeps_past (rw (in_range linear size omega, no_violation access linear size) refl) (
+                Keeps-lift (
+                  Finds-locate alone.no_pages (alone.answered access not_user not_shadow width)
+                    linear is_at permitted small.0 omega)))))
+
+  mod _ {env : Environment} (alone : Alone env) {context : Sem.Env} {now : Contents} {bytes : ℕ → ℕ}
+      (has_bytes : HasBytes env bytes now) (table : SystemTable) (offset : ℕ)
+      (outside : Exception) where
+    -- Eight bytes of a table, inside its limit.
+    pub Learns-SystemTable-read :
+        offset + 8 ≤ toNat table.limit + 1
+        → Permits env AccessKind.read (toNat table.base + offset) 8
+        → Learns env read_only context regs
+            (SystemTable-read table 64 offset outside)
+            now
+            (◌≡ ofNat 64 (load_bytes bytes 8 (toNat table.base + offset)))
+    unfolding SystemTable-read SystemTable-locate Sem.raiseIf Access.load Access.loadAs
+        Access-isUser Access-isShadow
+    Learns-SystemTable-read inside permitted =
+        let ends = Permits_ends_low permitted omega in
+        let is_at = toNat-add-ofNat_of_lt table.base offset omega in
+        Keeps_after {Fact = ◌≡ places_of env (toNat table.base + offset) 8}
+          (Keeps_regs (
+            Keeps_past (grind only inside) (
+              rw (system_width, wrap-b64)
+                (Keeps_past (rw (canonical_base table.base omega) refl) (
+                  Learns-locateLinear alone
+                    (record {
+                      kind = AccessKind.read;
+                      privilege = Privilege.implicit;
+                      width = Size32Up.b64;
+                    })
+                    (add table.base (ofNat 64 offset)) 8 _ is_at refl refl refl (omega, omega)
+                    permitted)))))
+          λ places found.
+            rw found (Keeps_cpu (Keeps-lift (Finds-load has_bytes permitted context.cpu _ 64)))

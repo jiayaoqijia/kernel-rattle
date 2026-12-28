@@ -1,0 +1,602 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- An interrupt or a fault takes the processor from a program to the kernel's handler.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleX86Words.Proofs.Addresses use canonical_of_low
+from RattleX86Words.Proofs.Words use toNat-and, toNat-not, toNat-ofNat_of_lt, toNat-sub
+from Ring0.Execution.Environment use Environment, HasBytes, Permits, Post
+from Ring0.Execution.Pieces use in_range
+from Ring0.Execution.Sharing use Rely, read_only
+from Ring0.Stub.Acts use
+    Acts, Acts-ask, Acts-bind, Acts-fence, Acts-modifyRegs, Acts-no, Acts-onFault, Acts-persist,
+    Acts-pure, Acts-quirk, Acts-regs, Acts-showsIf, Acts-skip, Acts-startRegs, Acts-unlessShown,
+    Acts-when, Acts-yes
+from Ring0.Stub.Arrive use
+    Acts-setCode, Program, Settings, code_selector, in_64_bit, kernel_code, mode_of_64_bit,
+    no_tracking, no_trap_due
+from Ring0.Stub.Entry use gate_selector, gate_stack, gate_target, gate_type, lower, upper
+from Ring0.Stub.Found use Alone
+from Ring0.Stub.Frame use Stored, filling, with_words
+from Ring0.Stub.Keeps use
+    Acts-Keeps, Acts-Learns, Keeps, Keeps-if, Keeps-no, Keeps-pure, Keeps-skip, Keeps_after,
+    Keeps_cpu, Keeps_regs, Learns, Learns-loadLate, Learns-quirk, Learns-showsIf_false,
+    Learns-usually, NeverPages
+from Ring0.Stub.Lookup use
+    Learns-gateHalf_high, Learns-loadSegment, Learns-longModeStack, Learns-readGate, Tables
+from Ring0.Stub.Pushes use Keeps-saveFrames, Keeps-writeWords, covers_frame, filled
+from X86.Base.Address use Contents, Loc
+use X86.Base.Bits
+from X86.Base.Bits use Bits, ofNat, slice, toNat, zext
+from X86.Base.Size use Size
+use X86.Base.Table
+from X86.Config.Choice use Choice, interruptKeepsPrefetch
+use X86.Delivery.Delivery
+use X86.Delivery.Gate
+from X86.Delivery.Gate use Delivery-errorCode, Delivery-savedFrame, ReturnFrame, ReturnFrame-words
+from X86.Delivery.LongDelivery use Delivery-enterLong, Delivery-handlerShadow, Delivery-handlerStack
+use X86.Delivery.Tss
+from X86.Init use
+    Bool, List, Option, [], eqBits, false, none, some, true, !◌, if◌then◌else◌, ~~~◌, ◌!=◌, ◌#◌,
+    ◌&&&◌, ◌&&◌, ◌++◌, ◌==◌, ◌|||◌, ◌≢◌
+from X86.Machine.Memory use Fence
+from X86.Machine.Request use Req
+use X86.Sem.Access
+use X86.Sem.Breakpoint
+from X86.Sem.Breakpoint use
+    activeBreakpoints, breakpoints, comparedSlots, reportDebug, resetDue, watchingAccesses
+use X86.Sem.ControlFlow
+use X86.Sem.Registers
+use X86.Sem.SegmentLoad
+from X86.Sem.Segmentation use canonical
+use X86.Sem.Sem
+from X86.State.Control use Flags-toBits, SystemFlags-toBits
+use X86.State.Debug
+from X86.State.Debug use BreakpointKind, PendingBreakpoint
+use X86.State.Descriptor
+from X86.State.Interrupt use
+    Exception, Interrupt, exceptionClass as Interrupt-exceptionClass, isNmi as Interrupt-isNmi,
+    isSoftware as Interrupt-isSoftware, vector as Interrupt-vector
+from X86.State.Mode use Regs-trapPending
+from X86.State.Regs use Gpr, InterruptShadow, Regs, Seg, eqGpr
+use X86.State.Segment as Seg-of
+from X86.State.Segment use Selector, eqCodeSize, ring0, ring3
+from X86.State.Translation use AccessKind, Privilege, TlbOp, eqPrivilege
+use X86.State.Virt
+from X86.Std.BitVec use sub, toNat_lt
+use X86.Std.List
+from X86.Std.List use length, ofOption
+from native.Bits use bit_and-bit_not-add, bit_and-two-pow-sub-one, bit_not, bit_not_of_lt
+from std.Bool use and-false, or-false
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- What the processor saves of the program: where it goes on, its flags, and its stack. `resume` is the flag RF in the saved word.
+abbrev pub frame_of : Regs → (resume : Bool) → ReturnFrame
+frame_of regs resume = record {
+  rip = regs.rip;
+  cs = regs.cs.selector;
+  rflags = Flags-toBits regs.flags ||| SystemFlags-toBits (record regs.systemFlags { rf = resume });
+  rsp = Table.get regs.gpr Gpr.rsp;
+  ss = regs.ss.selector;
+}
+
+abbrev pub words_of : Regs → (resume : Bool) (code : Option (Bits 64)) → List (Bits 64)
+words_of regs resume code = ofOption code ++ ReturnFrame-words (frame_of regs resume)
+
+-- The registers at the handler's entry.
+abbrev pub at_handler : Regs → (target top : Bits 64) → Loc → Regs
+at_handler regs target top line = record regs {
+  user.gpr = Table.set regs.gpr Gpr.rsp top;
+  user.rip = target;
+  user.systemFlags = record regs.systemFlags {
+    tf = false;
+    ie = false;
+    nt = false;
+    rf = false;
+    vm = false;
+  };
+  user.cs = kernel_code;
+  user.ss = Seg-of.null ring0;
+  system.cpl = ring0;
+  hidden.monitored = line;
+}
+
+-- With the traps that were held dropped, and the delivery over.
+abbrev pub arrived : Regs → (target top : Bits 64) → Loc → Regs
+arrived regs target top line = record (at_handler regs target top line) {
+  hidden.interruptShadow = InterruptShadow.none;
+  hidden.breakpointDue = PendingBreakpoint.no;
+  hidden.busLockDue = false;
+  hidden.delivering = none;
+}
+
+-- ## Small facts
+
+-- Where the frame of `count` words begins: below the stack's top, once that is aligned to 16 bytes.
+abbrev pub frame_at : (stack count : ℕ) → ℕ
+frame_at stack count = stack / 16 * 16 - 8 * count
+
+aligned_down : (value : Bits 64) → toNat (value &&& ~~~ (15 # 64)) ≡ toNat value / 16 * 16
+aligned_down value =
+    rw (toNat-and, toNat-not, toNat-ofNat_of_lt 64 15 omega)
+      let inverse : bit_not 64 15 ≡ 2 ^ 64 - 1 - 15 = bit_not_of_lt 64 15 omega in
+        rw (← inverse) (
+          omega (bit_and-bit_not-add 64 (toNat value) 15, bit_and-two-pow-sub-one 4 (toNat value),
+            toNat_lt value))
+
+pub top_is : (stack count : ℕ)
+    → stack < 2 ^ 47
+    → 8 * count ≤ stack / 16 * 16
+    → toNat (sub (ofNat 64 stack &&& ~~~ (15 # 64)) (ofNat 64 (8 * count))) ≡ frame_at stack count
+top_is stack count low fits =
+    let start = aligned_down (ofNat 64 stack) in
+    let value = toNat-ofNat_of_lt 64 stack omega in
+    let length = toNat-ofNat_of_lt 64 (8 * count) omega in
+    rw (toNat-sub, start, value, length) omega
+
+the_gate : (target : ℕ) → Gate.Gate
+the_gate target = record {
+  selector = code_selector;
+  target = ofNat 64 target;
+  isTrap = false;
+  stack = 0 # 3;
+}
+
+not_a_trap : {regs : Regs} (target : ℕ) (low : target < 2 ^ 47)
+    → Settings regs
+    → Descriptor.hasType (lower target low) regs Descriptor.trapGate ≡ false
+unfolding Descriptor.hasType Descriptor.trapGate X86.Std.BitVec.toNat X86.Std.BitVec.ofNat
+not_a_trap target low settings = rw (gate_type target low, settings.long) refl
+
+usual_stack : (long : Bool) (target : ℕ) (low : target < 2 ^ 47)
+    → long ≡ true
+    → (if long then slice (lower target low).bits 32 3 else 0 # 3) ≡ 0 # 3
+usual_stack _ target low is_long = rw is_long (gate_stack target low)
+
+gate_is : {regs : Regs} (target : ℕ) (low : target < 2 ^ 47)
+    → Settings regs
+    → Gate.ofEntry regs (lower target low) (upper target low) ≡ the_gate target
+unfolding Gate.ofEntry the_gate
+gate_is {regs} target low settings =
+    rw (gate_selector target low, gate_target target low settings, not_a_trap target low settings,
+        usual_stack regs.efer.lma target low settings.long)
+      refl
+
+handler_level : (level : Bits 2) → Gate.Segment-handlerLevel kernel_code level ≡ ring0
+unfolding Gate.Segment-handlerLevel Seg-of.conforming Seg-of.flatCode64 Seg-of.flat
+handler_level _ = refl
+
+kernel_is_code : (level : Bits 2)
+    → Seg-of.codeSize (record kernel_code { selector.rpl = level }) ≡ Seg-of.CodeSize.code64
+unfolding Seg-of.codeSize Seg-of.flatCode64 Seg-of.flat
+kernel_is_code _ = refl
+
+changes_level : (level : Bits 2) → level ≡ ring3 → (ring0 == level) ≡ false
+unfolding X86.Std.BitVec.toNat X86.Std.BitVec.ofNat
+changes_level _ is_user = rw is_user refl
+
+valid_segment : (level : Bits 2)
+    → level ≡ ring3
+    → (Seg-of.codeSize kernel_code == Seg-of.CodeSize.code64 && Bits.ule kernel_code.dpl level)
+      ≡ true
+unfolding Seg-of.codeSize Seg-of.flatCode64 Seg-of.flat Bits.ule X86.Std.BitVec.ofNat
+    X86.Std.BitVec.toNat
+valid_segment _ is_user = rw is_user refl
+
+-- What an event saves, and that no program asked for it.
+pub record Event (env : Environment) (context : Sem.Env) (now : Contents) (vector : ℕ)
+    (e : Interrupt) (code : Option (Bits 64)) (Resumes : (old saved : Bool) → Type 0) : Type 0 where
+  pub has_vector : toNat (Interrupt-vector e) ≡ vector
+  pub not_software : Interrupt-isSoftware e ≡ false
+  pub not_nmi : Interrupt-isNmi e ≡ false
+  pub not_debug : Delivery.isDebug e ≡ false
+  pub no_report : reportDebug e ≡ Sem.pure tt
+  pub keeps_tag : {regs : Regs}
+      → Settings regs
+      → Learns env read_only context regs (Delivery.forgetTag e) now λ _. Unit
+  pub finds_code : {regs : Regs}
+      → Settings regs
+      → Learns env read_only context regs (Delivery-errorCode e) now (◌≡ code)
+  pub finds_frame : {regs : Regs}
+      → Settings regs
+      → (cs : Selector)
+      → Learns env read_only context regs (Delivery-savedFrame e cs) now λ frame.
+        (resume : Bool) × Resumes regs.systemFlags.rf resume
+        × (frame ≡ record (frame_of regs resume) { cs = cs })
+
+mod _ {env : Environment} (alone : Alone env) {context : Sem.Env} {now : Contents} {bytes : ℕ → ℕ}
+    (has_bytes : HasBytes env bytes now) {vector target stack : ℕ} (low : target < 2 ^ 47)
+    (stack_low : stack < 2 ^ 47) where
+  mod _ {e : Interrupt} {code : Option (Bits 64)} {Resumes : (old saved : Bool) → Type 0}
+      (event : Event env context now vector e code Resumes) {regs : Regs} (program : Program regs)
+      (tables : Tables env bytes regs.idtr regs.gdtr regs.tr vector target stack) where
+    settings : Settings regs
+    settings = program.settings
+
+    -- The registers once the code segment is in place: first still at the program's level, then at the kernel's.
+    abbrev midway : (level : Bits 2) → Loc → Regs
+    midway level line = record regs {
+      user.cs = record kernel_code { selector.rpl = level };
+      system.cpl = level;
+      hidden.monitored = line;
+    }
+
+    Learns-handlerStack : (line : Loc)
+        → Learns env read_only context
+            (midway regs.cpl line)
+            (Delivery-handlerStack e (the_gate target) ring0)
+            now
+            (◌≡ ofNat 64 stack)
+    unfolding Delivery-handlerStack the_gate Tss.levelSlot X86.Std.BitVec.toNat X86.Std.BitVec.ofNat
+    Learns-handlerStack line = Keeps_regs (
+        Keeps-no (changes_level regs.cpl program.level) (
+          Learns-longModeStack alone has_bytes {regs = midway regs.cpl line} settings tables low _))
+
+    -- What is saved, once it is known which RF that is.
+    mod _ (resume : Bool) where
+      abbrev words : List (Bits 64)
+      words = words_of regs resume code
+
+      abbrev top : Bits 64
+      top = sub (ofNat 64 stack &&& ~~~ (15 # 64)) (ofNat 64 (8 * length words))
+
+      abbrev base : ℕ
+      base = frame_at stack (length words)
+
+      abbrev Done : Post Unit → Type 0
+      Done Then =
+          (line : Loc) (last : Contents)
+          → HasBytes env (with_words bytes base words) last
+          → Then tt (at_handler regs (ofNat 64 target) top line) last
+
+      Learns-framePrivilege : {rely : Rely} (inner : Regs) (later : Contents)
+          → Learns env rely context inner
+              (Gate.framePrivilege false ring0)
+              later
+              λ it. (it == Privilege.user) ≡ false
+      unfolding Gate.framePrivilege Sem.usuallyIf X86.Std.BitVec.toNat X86.Std.BitVec.ofNat
+      Learns-framePrivilege _ _ = Keeps_regs (
+          Keeps_after {Fact = λ _. Unit}
+            (Keeps-if _ (λ _. Learns-usually _ _) λ _. Keeps-pure λ _ _. tt)
+            λ by_itself _.
+              Keeps-if by_itself (λ _. Keeps-pure λ _ _. refl) λ _. Keeps-pure λ _ _. refl)
+
+      mod _ (fits : 8 * length words ≤ stack / 16 * 16)
+          (writable : Permits env AccessKind.write base (8 * length words)) where
+        aligned : base % 8 ≡ 0
+        aligned = omega
+
+        Keeps-saves : (line : Loc) {refused : Sem.Sem Unit} (fault : Exception)
+            → Keeps env
+                (filling {env = env} (with_words bytes base words) writable aligned)
+                context
+                (midway ring0 line)
+                (Gate.Delivery-saveFrames e
+                  (Gate.ReturnFrame-interrupted (frame_of regs resume) regs)
+                  Size.b64
+                  (Delivery-handlerShadow (the_gate target))
+                  (Gate.Delivery-writeWords
+                    (Gate.framePrivilege false ring0)
+                    refused top words
+                    (Sem.raiseIf (! canonical regs (the_gate target).target) fault)))
+                now
+                λ _.
+                  Stored {env = env}
+                    (with_words bytes base words)
+                    writable aligned
+                    (in_range 0 (8 * length words))
+        unfolding Sem.raiseIf the_gate Gate.ReturnFrame-interrupted ReturnFrame-words
+        Keeps-saves line fault =
+            Keeps-saveFrames alone.never settings.no_cet settings.no_cet e Size.b64 now (
+              Keeps-writeWords (with_words bytes base words) writable aligned settings alone words
+                top (top_is stack (length words) stack_low fits)
+                (covers_frame bytes code _ _ _ _ _ writable aligned)
+                (Learns-framePrivilege (midway ring0 line))
+                (λ _.
+                  Keeps-skip
+                    (rw
+                      (canonical_of_low (ofNat 64 target)
+                        (omega (toNat-ofNat_of_lt 64 target omega)) regs)
+                      refl)
+                    λ _ _. tt)
+                now)
+
+        leaves_user : (ring0 != regs.cpl) ≡ true
+        leaves_user = rw (changes_level regs.cpl program.level) refl
+
+        -- The new stack, and the handler's first instruction.
+        Acts-switches : {Then : Post Unit} (line : Loc) (last : Contents)
+            → Then tt (at_handler regs (ofNat 64 target) top line) last
+            → Acts env.space context
+                (Sem.◌>>◌
+                  (Sem.when (ring0 != regs.cpl) (SegmentLoad.setSegment Seg.ss (Seg-of.null ring0)))
+                  (Sem.◌>>◌
+                    (Registers.setGpr Gpr.rsp top)
+                    (Gate.Delivery-startHandler (the_gate target))))
+                (midway ring0 line)
+                last Then
+        unfolding SegmentLoad.setSegment X86.State.Regs.setSegment Registers.setGpr
+            Gate.Delivery-startHandler Registers.setSystemFlags the_gate ControlFlow.setTracker
+            Seg-of.flatCode64 Seg-of.flat
+        Acts-switches line last rest = Acts-bind (
+            Acts-when _
+              (λ _. Acts-modifyRegs (Acts-bind (Acts-modifyRegs (Acts-bind (Acts-modifyRegs (
+                Acts-bind (Acts-modifyRegs (Acts-bind (Acts-regs (
+                  Acts-skip (no_tracking _ settings.no_cet)
+                    (rw (and-false regs.systemFlags.ie) rest)))))))))))
+              λ never. absurd (grind_qf only (never, leaves_user)))
+
+    Acts-enterLong : {Then : Post Unit}
+        → ((resume : Bool) → 8 * length (words resume) ≤ stack / 16 * 16)
+        → ((resume : Bool) → Permits env AccessKind.write (base resume) (8 * length (words resume)))
+        → ((resume : Bool) → Resumes regs.systemFlags.rf resume → Done resume Then)
+        → Acts env.space context (Delivery-enterLong e) regs now Then
+    unfolding Delivery-enterLong
+    Acts-enterLong fits writable rest =
+        let in_long = in_64_bit settings program.code in
+        Acts-bind (Acts-regs (Acts-bind (
+          Acts-Learns alone.never
+            (Learns-readGate alone has_bytes settings tables low e event.has_vector
+              event.not_software)
+            λ _ found.
+              rw (found, gate_selector target low)
+                (Acts-bind (
+                  Acts-Learns alone.never
+                    (Learns-loadSegment alone has_bytes settings tables low _ _ _
+                      (valid_segment regs.cpl program.level))
+                    λ _ is_code.
+                      rw (is_code, handler_level regs.cpl, gate_is target low settings)
+                        (Acts-bind (
+                          Acts-setCode _ _ in_long λ line. Acts-bind (
+                            Acts-Learns alone.never
+                              (event.finds_frame {regs = midway regs.cpl line} settings
+                                regs.cs.selector)
+                              λ _ (saved, resumes, is_frame). rw is_frame (
+                                Acts-bind (
+                                  Acts-Learns alone.never
+                                    (event.finds_code {regs = midway regs.cpl line} settings)
+                                    λ _ is_error. rw is_error (
+                                      Acts-bind (
+                                        Acts-Learns alone.never (Learns-handlerStack line)
+                                          λ _ is_stack. rw is_stack (
+                                            Acts-bind (
+                                              Acts-Learns alone.never
+                                                (Learns-loadLate alone.never (
+                                                  Learns-gateHalf_high alone has_bytes
+                                                    {regs = midway regs.cpl line} settings tables
+                                                    low e event.has_vector event.not_software))
+                                                λ _ is_upper.
+                                                  rw (is_upper, gate_is target low settings)
+                                                    (Acts-bind (
+                                                      Acts-quirk _ λ _. Acts-bind (
+                                                        Acts-skip
+                                                          (rw
+                                                            (canonical_of_low (ofNat 64 stack)
+                                                            (omega
+                                                            (toNat-ofNat_of_lt 64 stack omega))
+                                                            regs)
+                                                            refl)
+                                                          (Acts-bind (
+                                                            Acts-setCode _ _
+                                                            (in_64_bit {regs = midway regs.cpl line}
+                                                            settings (kernel_is_code regs.cpl))
+                                                            λ last_line. Acts-bind (
+                                                            Acts-Keeps alone.never
+                                                            (Keeps-saves saved (fits saved)
+                                                            (writable saved) last_line _)
+                                                            λ _ last stored step.
+                                                            Acts-switches saved (fits saved)
+                                                            (writable saved) last_line last
+                                                            (rest saved resumes last_line last (
+                                                            filled (words saved) (writable saved)
+                                                            (aligned saved (fits saved)
+                                                            (writable saved))
+                                                            has_bytes step
+                                                            stored))))))))))))))))))))))
+
+-- ## No breakpoint is enabled
+
+none_enabled : (debug : Debug.Debug) (kind : BreakpointKind)
+    → kind ≢ BreakpointKind.off
+    → Debug.watching (record debug { dr7.enables = 0 # 8 }) kind ≡ []
+unfolding Debug.watching Debug.Dr7-kind X86.Base.Bits.bit X86.Std.BitVec.getLsbD X86.Base.Bits.lane
+    slice zext X86.Std.BitVec.setWidth X86.Std.BitVec.◌>>>◌ X86.Std.BitVec.toNat
+    X86.Std.BitVec.ofNat
+none_enabled _ BreakpointKind.off is_on = absurd (is_on refl)
+none_enabled _ _ _ = refl
+
+pub nothing_watched : (debug : Debug.Debug) (kind : BreakpointKind)
+    → kind ≢ BreakpointKind.off
+    → debug.dr7.enables ≡ 0 # 8
+    → Debug.watching debug kind ≡ []
+nothing_watched debug kind is_on is_zero =
+    ap (λ bits. Debug.watching (record debug { dr7.enables = bits }) kind) is_zero
+    ∙ none_enabled debug kind is_on
+
+pub all_off : (enables : Bits 8) → enables ≡ 0 # 8 → (enables != 0 # 8) ≡ false
+unfolding X86.Std.BitVec.toNat X86.Std.BitVec.ofNat
+all_off _ is_zero = rw is_zero refl
+
+mod _ {env : Environment} {rely : Rely} {context : Sem.Env} {regs : Regs} (settings : Settings regs)
+    {now : Contents} where
+  Learns-comparedSlots : Learns env rely context regs comparedSlots now (◌≡ regs.debug)
+  unfolding comparedSlots
+  Learns-comparedSlots = Keeps_regs (
+      Keeps_after (Learns-showsIf_false _ (all_off regs.debug.dr7.enables settings.no_breakpoints))
+        λ _ no_more. rw no_more (Keeps-pure λ _ _. refl))
+
+  pub Learns-breakpoints : (kind : BreakpointKind)
+      → kind ≢ BreakpointKind.off
+      → Learns env rely context regs (breakpoints kind) now (◌≡ [])
+  unfolding breakpoints Sem.quirkIf
+  Learns-breakpoints kind is_on = Keeps_cpu (
+      Keeps_after Learns-comparedSlots λ _ same. rw same (
+        Keeps_regs (Keeps_regs (
+          Keeps_after {Fact = λ _. Unit}
+            (Keeps-if _ (λ _. Learns-quirk _) λ _. Keeps-pure λ _ _. tt)
+            λ _ _.
+              Keeps-pure
+                λ _ _. rw (nothing_watched regs.debug kind is_on settings.no_breakpoints) refl))))
+
+-- An action runs as it is.
+pub Acts-watchingAccesses : {env : Environment}
+    → NeverPages env
+    → {context : Sem.Env} {regs : Regs} (settings : Settings regs) {now : Contents}
+      {Then : Post Unit} (doubt : Choice) {action : Sem.Sem Unit}
+    → Acts env.space context action regs now Then
+    → Acts env.space context (watchingAccesses doubt action) regs now Then
+unfolding watchingAccesses activeBreakpoints
+Acts-watchingAccesses {env} never {regs} controls doubt runs = Acts-bind (
+    Acts-Learns {env = env} never
+      {Fact = λ (all : Breakpoint.ActiveBreakpoints). (all.stores ≡ []) × (all.ports ≡ [])}
+      (Keeps_regs (
+        Keeps_after (Learns-breakpoints controls BreakpointKind.memory λ same. cc same)
+          λ _ none_stored. rw none_stored (
+            Keeps_after (Learns-breakpoints controls BreakpointKind.port λ same. cc same)
+              λ _ no_ports. rw no_ports (Keeps-pure λ _ _. (refl, refl)))))
+      λ all are_none.
+        let nothing : (List.isEmpty all.stores && List.isEmpty all.ports) ≡ true =
+          rw (are_none.0, are_none.1) refl in
+        Acts-yes nothing runs)
+
+-- ## The whole delivery
+
+pub not_pending : (regs : Regs)
+    → regs.breakpointDue ≡ PendingBreakpoint.no
+    → regs.busLockDue ≡ false
+    → Regs-trapPending regs ≡ false
+unfolding Regs-trapPending
+not_pending _ no_breakpoint no_lock = rw (no_breakpoint, no_lock) refl
+
+not_guest : (virt : Virt.Virt) → Virt.isBare virt ≡ true → Virt.inGuest virt ≡ false
+unfolding Virt.isBare Virt.inGuest
+not_guest (record { mode = Virt.bare; .. }) _ = refl
+not_guest _ is_bare = absurd (grind_qf only is_bare)
+
+mod _ {env : Environment} (alone : Alone env) {context : Sem.Env} {now : Contents} {bytes : ℕ → ℕ}
+    (has_bytes : HasBytes env bytes now) {vector target stack : ℕ} (low : target < 2 ^ 47)
+    (stack_low : stack < 2 ^ 47) {e : Interrupt} {code : Option (Bits 64)}
+    {Resumes : (old saved : Bool) → Type 0} (event : Event env context now vector e code Resumes)
+    {regs : Regs} (program : Program regs)
+    (tables : Tables env bytes regs.idtr regs.gdtr regs.tr vector target stack)
+    (no_branch_steps : regs.debug.debugCtl.btf ≡ false)
+    (harmless : (change : Regs → Regs) → env.space.IsHarmless change) where
+  -- While the event is delivered.
+  abbrev during : Regs
+  during = record regs {
+    hidden.breakpointDue = PendingBreakpoint.no;
+    hidden.busLockDue = false;
+    hidden.interruptShadow = InterruptShadow.none;
+    hidden.delivering = some (Interrupt-exceptionClass e);
+  }
+
+  program_during : Program during
+  program_during = record {
+    settings = program.settings;
+    level = program.level;
+    code = program.code;
+    no_breakpoint_due = refl;
+    no_bus_lock_due = refl;
+  }
+
+  abbrev saved_words : (resume : Bool) → List (Bits 64)
+  saved_words resume = words_of regs resume code
+
+  abbrev new_top : (resume : Bool) → Bits 64
+  new_top resume =
+      sub (ofNat 64 stack &&& ~~~ (15 # 64)) (ofNat 64 (8 * length (saved_words resume)))
+
+  Acts-enter : {Then : Post Unit}
+      → ((resume : Bool) → 8 * length (saved_words resume) ≤ stack / 16 * 16)
+      → ((resume : Bool)
+          → Permits env AccessKind.write
+              (frame_at stack (length (saved_words resume)))
+              (8 * length (saved_words resume)))
+      → ((resume : Bool)
+          → Resumes regs.systemFlags.rf resume
+          → (line : Loc) (last : Contents)
+          → HasBytes env
+              (with_words bytes (frame_at stack (length (saved_words resume))) (saved_words resume))
+              last
+          → Then tt (at_handler during (ofNat 64 target) (new_top resume) line) last)
+      → Acts env.space context (Delivery.enter e) during now Then
+  unfolding Delivery.enter Delivery.enterByMode Sem.notifyHost
+  Acts-enter fits writable rest =
+      let mode = mode_of_64_bit (in_64_bit {regs = during} program.settings program.code) in
+      let no_guest = not_guest regs.virt program.settings.is_bare in
+      Acts-bind (Acts-regs (Acts-bind (Acts-bind (Acts-regs (
+        Acts-skip no_guest (
+          Acts-bind (Acts-onFault (Acts-bind (Acts-regs (
+            rw mode (
+              Acts-bind (Acts-regs (
+                Acts-no program.settings.no_fred (
+                  Acts-enterLong alone has_bytes low stack_low event program_during tables fits
+                    writable
+                    λ resume resumes line last held. Acts-bind (
+                      Acts-skip event.not_debug (
+                        Acts-bind (Acts-regs
+                          (Acts-skip no_guest (rest resume resumes line last held)))))))))))))))))))
+
+  pub Acts-run : {Then : Post Unit}
+      → ((resume : Bool) → 8 * length (saved_words resume) ≤ stack / 16 * 16)
+      → ((resume : Bool)
+          → Permits env AccessKind.write
+              (frame_at stack (length (saved_words resume)))
+              (8 * length (saved_words resume)))
+      → ((resume : Bool)
+          → Resumes regs.systemFlags.rf resume
+          → (line : Loc) (last : Contents)
+          → HasBytes env
+              (with_words bytes (frame_at stack (length (saved_words resume))) (saved_words resume))
+              last
+          → Then tt (arrived regs (ofNat 64 target) (new_top resume) line) last)
+      → Acts env.space context (Delivery.run e) regs now Then
+  unfolding Delivery.run resetDue Access.discardPrefetch
+  Acts-run {Then} fits writable rest =
+      let settings = program.settings in
+      let no_trap =
+        no_trap_due {regs = regs} settings program.no_breakpoint_due program.no_bus_lock_due in
+      let no_pending = not_pending regs program.no_breakpoint_due program.no_bus_lock_due in
+      rw event.no_report (
+        Acts-bind (Acts-pure (Acts-bind (
+          Acts-Learns alone.never (event.keeps_tag settings) λ _ _. Acts-bind (Acts-regs (
+            Acts-bind (Acts-regs (Acts-bind (
+              Acts-showsIf _ _ λ _. Acts-bind (
+                Acts-persist (harmless _) (
+                  rw (no_pending, event.not_nmi, or-false regs.nmiBlocked)
+                    (Acts-bind (drains (Acts-bind (keeps_code (Acts-bind (
+                        Acts-watchingAccesses alone.never settings _ (
+                          Acts-enter fits writable λ resume resumes line last held. Acts-bind (
+                            Acts-modifyRegs
+                              let still : (is_branch : Bool)
+                                    → (context.start.systemFlags.tf && regs.debug.debugCtl.btf
+                                        && is_branch)
+                                      ≡ false =
+                                  λ _. grind_qf only no_branch_steps in
+                                let ends : Acts env.space context _ _ last Then = Acts-bind (
+                                  Acts-startRegs (Acts-bind (Acts-regs (Acts-bind (
+                                    Acts-quirk _ λ is_branch.
+                                      Acts-skip (still is_branch)
+                                        (rest resume resumes line last held)))))) in
+                                Acts-bind (
+                                  Acts-unlessShown
+                                    (Acts-bind (drains (Acts-bind (
+                                        Acts-fence Fence.discardPrefetch (
+                                          Acts-ask (Req.changeTlb TlbOp.dropFailedWalks) tt
+                                            λ _ _. ends)))))
+                                    ends _))))))))))))))))))))
+    where
+      drains : {inner : Regs} {later : Contents} {Next : Post Unit}
+          → Next tt inner later
+          → Acts env.space context
+              (Sem.unlessShown (Delivery.keepsBuffer e) (Access.fence Fence.drain))
+              inner later Next
+      drains next = Acts-unlessShown (Acts-fence _ next) next _
+
+      keeps_code : {inner : Regs} {later : Contents} {Next : Post Unit}
+          → Next tt inner later
+          → Acts env.space context
+              (Sem.unlessShown interruptKeepsPrefetch (Access.fence Fence.discardPrefetch))
+              inner later Next
+      keeps_code next = Acts-unlessShown (Acts-fence _ next) next _

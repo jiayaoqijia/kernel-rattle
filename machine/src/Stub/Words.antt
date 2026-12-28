@@ -1,0 +1,113 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- MXCSR and the x87 unit's control, status and tag words come back from the bits that they are saved as.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleX86Words.Proofs.Bits use bit-lane, bitwise_rules, same_bits
+from RattleX86Words.Proofs.Lanes use lane-ofLanes, lane-zext, same_lanes
+from RattleX86Words.Proofs.Words use ofNat-toNat
+from X86.Std.BitVec use toNat_lt
+from X86.Base.Bits use Bits, bit, lane, ofBool, ofFlags, ofLanes, ofNat, slice, toNat, zext
+use X86.Base.Table
+from X86.Init use eqBits, refl, ◌≡◌
+use X86.Proofs.Unfold
+use X86.State.Mxcsr
+from X86.State.Mxcsr use
+    FloatException, FloatExceptions, FloatExceptions-ofBits, FloatExceptions-toBits, Mxcsr, RoundMode, RoundMode-ofBits,
+    RoundMode-toBits
+use X86.State.X87
+from X86.State.X87 use X87, X87Control, X87Control-ofBits, X87Control-toBits, X87Status-ofBits
+from std.Path use ap, sym, ◌∙◌
+
+-- The number that some first bytes of a wider word give.
+pub first_bytes : {n : ℕ} (value : Bits n) (word : Bits 512) → 8 * (n / 8) ≡ n → n ≤ 512
+    → ((index : ℕ) → index < n / 8 → lane word 8 index ≡ lane (zext 512 value) 8 index)
+    → zext n word ≡ value
+first_bytes {n} value word whole small agree = same_lanes 8 (zext n word) value whole λ index inside.
+    lane-zext n 8 index word omega ∙ agree index inside ∙ lane-zext 512 8 index value omega
+
+rounding_back : (m : RoundMode) → RoundMode-ofBits (RoundMode-toBits m) ≡ m
+unfolding X86.Proofs.Unfold.all
+rounding_back RoundMode.nearest = refl
+rounding_back RoundMode.down = refl
+rounding_back RoundMode.up = refl
+rounding_back RoundMode.towardZero = refl
+
+each_back : (s : FloatExceptions) (e : FloatException)
+    → Table.get (FloatExceptions-ofBits (FloatExceptions-toBits s)) e ≡ Table.get s e
+unfolding FloatExceptions-ofBits FloatExceptions-toBits X86.State.Mxcsr.FloatException-positions Table.get Table.set Table.const ofFlags
+each_back s FloatException.invalid = simp bitwise_rules grind_qf
+each_back s FloatException.denormal = simp bitwise_rules grind_qf
+each_back s FloatException.zeroDivide = simp bitwise_rules grind_qf
+each_back s FloatException.overflow = simp bitwise_rules grind_qf
+each_back s FloatException.underflow = simp bitwise_rules grind_qf
+each_back s FloatException.inexact = simp bitwise_rules grind_qf
+
+exceptions_back : (s : FloatExceptions) → FloatExceptions-ofBits (FloatExceptions-toBits s) ≡ s
+exceptions_back s = Table.ext _ _ (each_back s)
+
+pub control_back : (c : X87Control) → X87Control-ofBits (X87Control-toBits c) ≡ c
+unfolding X87Control-ofBits X87Control-toBits ofFlags
+control_back c =
+    let word = X87Control-toBits c in
+    let masked : slice word 0 6 ≡ FloatExceptions-toBits c.masked = same_bits _ _ λ i small. simp bitwise_rules grind_qf in
+    let precision : slice word 8 2 ≡ c.precision = same_bits _ _ λ i small. simp bitwise_rules grind_qf in
+    let mode : slice word 10 2 ≡ RoundMode-toBits c.mode = same_bits _ _ λ i small. simp bitwise_rules grind_qf in
+    let infinity : bit word 12 ≡ c.infinity = simp bitwise_rules grind_qf in
+    λ i. record {
+      masked = (ap FloatExceptions-ofBits masked ∙ exceptions_back c.masked) i;
+      precision = precision i;
+      mode = (ap RoundMode-ofBits mode ∙ rounding_back c.mode) i;
+      infinity = infinity i;
+    }
+
+pub status_back : (f : X87) → X87Status-ofBits (X86.State.X87.statusWord f) ≡ f.status
+unfolding X87Status-ofBits X86.State.X87.statusWord ofFlags
+status_back f =
+    let word = X86.State.X87.statusWord f in
+    let raised : slice word 0 6 ≡ FloatExceptions-toBits f.status.raised = same_bits _ _ λ i small. simp bitwise_rules grind_qf in
+    let top : slice word 11 3 ≡ f.status.top = same_bits _ _ λ i small. simp bitwise_rules grind_qf in
+    let stack : bit word 6 ≡ f.status.stackFault = simp bitwise_rules grind_qf in
+    let c0 : bit word 8 ≡ f.status.c0 = simp bitwise_rules grind_qf in
+    let c1 : bit word 9 ≡ f.status.c1 = simp bitwise_rules grind_qf in
+    let c2 : bit word 10 ≡ f.status.c2 = simp bitwise_rules grind_qf in
+    let c3 : bit word 14 ≡ f.status.c3 = simp bitwise_rules grind_qf in
+    λ i. record {
+      raised = (ap FloatExceptions-ofBits raised ∙ exceptions_back f.status.raised) i;
+      stackFault = stack i;
+      c0 = c0 i;
+      c1 = c1 i;
+      c2 = c2 i;
+      c3 = c3 i;
+      top = top i;
+    }
+
+pub tags_back : (f : X87) → Table.ofFn (λ (r : Bits 3). bit (X86.State.X87.shortTags f) (toNat r)) ≡ f.inUse
+unfolding X86.State.X87.shortTags
+tags_back f = Table.ext _ _ λ r.
+    let tag_of = λ (i : ℕ). ofBool 1 (Table.get f.inUse (ofNat 3 i)) in
+    let at = toNat r in
+    let in_lane : bit (lane (ofLanes 8 1 tag_of) 1 at) 0 ≡ bit (ofLanes 8 1 tag_of) at = simp bit-lane (grind_qf (ap (bit (ofLanes 8 1 tag_of)) (let same : 1 * at + 0 ≡ at = omega in same))) in
+    Table.get_ofFn _ r ∙ sym in_lane
+      ∙ ap (λ (it : Bits 1). bit it 0) (lane-ofLanes 8 1 tag_of at (omega (toNat_lt r)))
+      ∙ rw (ofNat-toNat) (simp bitwise_rules grind_qf)
+
+pub mxcsr_back : (m : Mxcsr) → X86.State.Mxcsr.ofBits (X86.State.Mxcsr.toBits m) ≡ m
+unfolding X86.State.Mxcsr.ofBits X86.State.Mxcsr.toBits ofFlags
+mxcsr_back m =
+    let word = X86.State.Mxcsr.toBits m in
+    let raised : slice word 0 6 ≡ FloatExceptions-toBits m.raised = same_bits _ _ λ i small. simp bitwise_rules grind_qf in
+    let masked : slice word 7 6 ≡ FloatExceptions-toBits m.masked = same_bits _ _ λ i small. simp bitwise_rules grind_qf in
+    let mode : slice word 13 2 ≡ RoundMode-toBits m.mode = same_bits _ _ λ i small. simp bitwise_rules grind_qf in
+    let denormals : bit word 6 ≡ m.denormalsAreZero = simp bitwise_rules grind_qf in
+    let flush : bit word 15 ≡ m.flushToZero = simp bitwise_rules grind_qf in
+    let misaligned : bit word 17 ≡ m.allowsMisaligned = simp bitwise_rules grind_qf in
+    λ i. record {
+      raised = (ap FloatExceptions-ofBits raised ∙ exceptions_back m.raised) i;
+      masked = (ap FloatExceptions-ofBits masked ∙ exceptions_back m.masked) i;
+      mode = (ap RoundMode-ofBits mode ∙ rounding_back m.mode) i;
+      denormalsAreZero = denormals i;
+      flushToZero = flush i;
+      allowsMisaligned = misaligned i;
+    }

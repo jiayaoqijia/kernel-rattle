@@ -49,9 +49,10 @@ From that follows, for any programs that are loaded and whatever they do:
 
 ## What it rests on
 
-- **The assembly.** [`stub.S`](stub/stub.S) has no proof. In particular, nothing proves that a processor in user mode behaves as
-  `machine_run` says. Rattle comes with a formal model of the x86-64 processor, with paging and privilege levels, against
-  which this could be proved. That is future work.
+- **The assembly.** [`stub.S`](stub/stub.S) has no proof. [`gate.S`](stub/gate.S), which enters a program and comes back, has one of its own: [`machine`](machine/README.md)
+  proves what it does against Rattle's formal model of the x86-64 processor, and says what that rests on. It doesn't replace the axiom about `machine_run`,
+  because nothing proves that a processor in user mode changes only the memory that the program's tables let it write. For single accesses to the
+  kernel's memory the refusal is proved, but not for every instruction that a program can use.
 - **The addresses.** `Confined` has the addresses of the tables and of the memory as numbers, and `stub.S` has the same
   numbers. It stops the machine if it gets other slices than the ones that it gave.
 - **The devices.** Nothing proves that the timer interrupts a program that loops, or that the disk stores what it is given. The

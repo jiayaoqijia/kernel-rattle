@@ -1,0 +1,397 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Rules for actions that change no register and may run beside others: each is proved as if the others changed memory in the
+-- meantime, in the way that `rely` allows.
+
+from Prim.Native.Nat use ℕ, ◌≤◌
+from Ring0.Execution.Environment use Environment, IsPaging, Post, Wp, context_of
+from Ring0.Execution.Proofs.Sharing use Becomes_refl, Becomes_trans, Finds-anyBool, Finds-reorders, Finds-ret,
+    Finds-shows, SharedWp-attempt, SharedWp-bind, SharedWp-if, SharedWp_either_way, SharedWp_later, SharedWp_weaken
+from Ring0.Execution.Proofs.Trees use TreeWp-ask, TreeWp-raise, TreeWp-ret
+from Ring0.Execution.Sharing use Becomes, FromNowOn, Rely, SharedWp, asks, pages, read_only, returns
+from Ring0.Execution.Trees use TreeWp
+from Ring0.Execution.User use Yields
+from RattleX86Words.Lists use Every
+from RattleX86Words.Proofs.Lists use Every-tail
+from X86.Base.Address use Contents
+from X86.Config.Choice use Choice
+from X86.Config.Config use CpuModel
+from X86.Config.Quirk use Quirk, liftedBy
+from X86.Init use Bool, List, Option, [], false, inl, inr, none, refl, some, true, if◌then◌else◌, ◌∷◌, ◌≡◌, ◌⊎◌
+use X86.Machine.Prog
+from X86.Machine.Prog use Prog
+from X86.Sem.Interleave use Prog-interleave, Prog-interleaveAll, Prog-overtake, Prog-par, Prog-parAll
+use X86.Sem.Sem
+from X86.Sem.Sem use Sem, ◌>>=◌
+from X86.State.Interrupt use Exception
+from X86.State.Regs use Regs
+from X86.Std.List use head, map
+from std.Path use subst, sym, ◌∙◌
+
+-- ## Two trees at once
+-- As in Rattle's file `Sharing`, which keeps these to itself.
+
+mod _ {env : Environment} {rely : Rely} {A B : Type 0} {Second : B → Contents → Type 0} where
+  overtakes :
+      {Then : A → Contents → Type 0} {resume : Prog B → Prog A} {tree : Prog B} {now : Contents}
+      → SharedWp env rely Second tree now
+      → ((left : Prog B)
+          → FromNowOn rely now λ later.
+            SharedWp env rely Second left later → SharedWp env rely Then (resume left) later)
+      → SharedWp env rely Then (Prog-overtake resume tree) now
+  unfolding Prog-overtake
+  overtakes {now} (returns holds) resumes = resumes _ now (Becomes_refl now) (returns holds)
+  overtakes {now} (pages holds) resumes =
+      SharedWp_either_way Finds-anyBool (pages holds)
+        (resumes _ now (Becomes_refl now) (pages holds))
+  overtakes {now} (asks allowed guarantee rest) resumes =
+      SharedWp_either_way Finds-anyBool
+        (asks allowed guarantee λ later step answer fits.
+          overtakes (rest later step answer fits) λ left last more.
+            resumes left last (Becomes_trans step (Becomes_trans (guarantee later) more)))
+        (resumes _ now (Becomes_refl now) (asks allowed guarantee rest))
+
+mod _ {env : Environment} {rely : Rely} {A B : Type 0} {First : A → Contents → Type 0}
+    {Second : B → Contents → Type 0} where
+  pub interleaves : {first : Prog A} {second : Prog B} {now : Contents}
+      → SharedWp env rely First first now
+      → SharedWp env rely Second second now
+      → SharedWp env rely
+          (λ both last. First both.0 last × Second both.1 last)
+          (Prog-interleave first second)
+          now
+  unfolding Prog-interleave
+  interleaves (returns holds) other =
+      SharedWp-bind other λ _ _ step lasts.
+        returns λ last more. (holds last (Becomes_trans step more), lasts last more)
+  interleaves (pages holds) other =
+      overtakes other λ _ _ step _. SharedWp_later (pages holds) step
+  interleaves (asks allowed guarantee rest) other = overtakes other λ _ _ step left.
+      asks allowed guarantee λ last more answer fits.
+        interleaves (rest last (Becomes_trans step more) answer fits)
+          (SharedWp_later left (Becomes_trans more (guarantee last)))
+
+  pub in_parallel : (choice : Choice) {first : Prog A} {second : Prog B} {now : Contents}
+      → SharedWp env rely First first now
+      → SharedWp env rely Second second now
+      → SharedWp env rely
+          (λ both last. First both.0 last × Second both.1 last)
+          (Prog-par choice first second)
+          now
+  unfolding Prog-par Prog-interleave
+  in_parallel choice one other =
+      SharedWp_either_way (Finds-shows choice) (interleaves one other) (
+        SharedWp-bind one
+          λ _ _ step lasts. interleaves (returns lasts) (SharedWp_later other step))
+
+-- ## A list of trees
+
+-- Each result has what its item promises.
+abbrev pub AllOf : {X A : Type 0} → (X → A → Contents → Type 0) → List X → List A → Contents → Type 0
+AllOf _ [] [] _ = Unit
+AllOf Then (x ∷ xs) (a ∷ rest) last = Then x a last × AllOf Then xs rest last
+AllOf _ _ _ _ = ⊥
+
+mod _ {env : Environment} {rely : Rely} {X A : Type 0} (Then : X → A → Contents → Type 0) (tree : X → Prog A) where
+  together : {now : Contents} (xs : List X)
+      → Every xs (λ x. SharedWp env rely (Then x) (tree x) now)
+      → SharedWp env rely (AllOf Then xs) (Prog-interleaveAll (map tree xs)) now
+  unfolding Prog-interleaveAll
+  together [] _ = returns λ _ _. tt
+  together (x ∷ xs) each =
+      SharedWp-bind (interleaves (each x head) (together xs (Every-tail each)))
+        λ _ _ _ both. returns both
+
+  one_by_one : {now : Contents} (xs : List X)
+      → Every xs (λ x. SharedWp env rely (Then x) (tree x) now)
+      → SharedWp env rely (AllOf Then xs) (Prog.mapM (λ it. it) (map tree xs)) now
+  unfolding Prog.mapM
+  one_by_one [] _ = returns λ _ _. tt
+  one_by_one (x ∷ xs) each =
+      SharedWp-bind (each x head) λ _ _ step own.
+        SharedWp-bind (one_by_one xs λ y listed. SharedWp_later (each y (X86.Std.List.tail listed)) step)
+          λ _ _ more others. returns λ last further. (own last (Becomes_trans more further), others last further)
+
+  pub all_in_parallel : {now : Contents} (choice : Choice) (xs : List X)
+      → Every xs (λ x. SharedWp env rely (Then x) (tree x) now)
+      → SharedWp env rely (AllOf Then xs) (Prog-parAll choice (map tree xs)) now
+  unfolding Prog-parAll
+  all_in_parallel choice xs each =
+      SharedWp_either_way (Finds-reorders choice (map tree xs)) (together xs each) (one_by_one xs each)
+
+-- ## Actions
+
+-- The action keeps the registers, and ends in `Then` whatever the others do.
+pub record Part (env : Environment) (rely : Rely) {A : Type 0} (action : Sem A) (regs : Regs) (now : Contents)
+    (Then : A → Contents → Type 0) : Type 0 where
+  pub out : SharedWp env rely (λ it last. (it.1 ≡ regs) × Then it.0 last) (action (context_of env) regs) now
+
+-- For an action of which only the result matters.
+abbrev pub Found : (env : Environment) (rely : Rely) {A : Type 0} (action : Sem A) (regs : Regs) (now : Contents)
+    → (A → Type 0) → Type 0
+Found env rely action regs now Fact = Part env rely action regs now λ it _. Fact it
+
+mod _ {env : Environment} {rely : Rely} {regs : Regs} {now : Contents} where
+  mod _ {A : Type 0} {Then : A → Contents → Type 0} where
+    pub Part-weaken : {action : Sem A} {Old : A → Contents → Type 0}
+        → Part env rely action regs now Old
+        → ((result : A) (last : Contents) → Old result last → Then result last)
+        → Part env rely action regs now Then
+    Part-weaken holds implies = record { out = SharedWp_weaken holds.out λ it last _ old. (old.0, implies it.0 last old.1) }
+
+    pub Part_later : {action : Sem A} {later : Contents}
+        → Part env rely action regs now Then
+        → Becomes rely now later
+        → Part env rely action regs later Then
+    Part_later holds step = record { out = SharedWp_later holds.out step }
+
+    pub Part-pure : {result : A} → FromNowOn rely now (Then result) → Part env rely (Sem.pure result) regs now Then
+    unfolding Sem.pure
+    Part-pure holds = record { out = returns λ last step. (refl, holds last step) }
+
+    pub Part-Yields : {action : Sem A} {result : A}
+        → Yields (context_of env) regs action result
+        → FromNowOn rely now (Then result)
+        → Part env rely action regs now Then
+    Part-Yields yields holds = record { out = rw yields.out (returns λ last step. (refl, holds last step)) }
+
+    pub Part-lift : {tree : Prog A} → SharedWp env rely Then tree now → Part env rely (Sem.lift tree) regs now Then
+    unfolding Sem.lift
+    Part-lift holds = record { out = SharedWp-bind holds λ _ _ _ lasts. returns λ last more. (refl, lasts last more) }
+
+    mod _ {B : Type 0} {first : Sem B} {second : B → Sem A} where
+      pub Part-bind : {Between : B → Contents → Type 0}
+          → Part env rely first regs now Between
+          → ((result : B) → FromNowOn rely now λ later.
+              FromNowOn rely later (Between result) → Part env rely (second result) regs later Then)
+          → Part env rely (◌>>=◌ first second) regs now Then
+      unfolding ◌>>=◌
+      Part-bind holds goes_on = record {
+        out = SharedWp-bind holds.out λ it later step lasts.
+            let same = (lasts later (Becomes_refl later)).0 in
+            rw same (goes_on it.0 later step (λ last more. (lasts last more).1)).out;
+      }
+
+      pub next : {Fact : B → Type 0}
+          → Found env rely first regs now Fact
+          → ((result : B) → Fact result → Part env rely (second result) regs now Then)
+          → Part env rely (◌>>=◌ first second) regs now Then
+      next holds goes_on = Part-bind holds λ it later step lasts.
+          Part_later (goes_on it (lasts later (Becomes_refl later))) step
+
+    pub Part-if : (test : Bool) {yes no : Sem A}
+        → (test ≡ true → Part env rely yes regs now Then)
+        → (test ≡ false → Part env rely no regs now Then)
+        → Part env rely (if test then yes else no) regs now Then
+    Part-if true on_true _ = on_true refl
+    Part-if false _ on_false = on_false refl
+
+  -- ## Reading and asking
+
+  mod _ {A : Type 0} {Then : A → Contents → Type 0} where
+    pub next_regs : {second : Regs → Sem A} → Part env rely (second regs) regs now Then
+        → Part env rely (◌>>=◌ Sem.regs second) regs now Then
+    unfolding Sem.regs
+    next_regs {second} rest = next {Fact = ◌≡ regs} (record { out = returns λ _ _. (refl, refl) }) λ _ same. rw same rest
+
+    pub next_cpu : {second : CpuModel → Sem A} → Part env rely (second env.cpu) regs now Then
+        → Part env rely (◌>>=◌ Sem.cpu second) regs now Then
+    unfolding Sem.cpu
+    next_cpu {second} rest = next {Fact = ◌≡ env.cpu} (record { out = returns λ _ _. (refl, refl) }) λ _ same. rw same rest
+
+  pub Found-pure : {A : Type 0} {Fact : A → Type 0} {result : A} → Fact result → Found env rely (Sem.pure result) regs now Fact
+  Found-pure holds = Part-pure λ _ _. holds
+
+  pub Found-shows : (choice : Choice) → Found env rely (Sem.shows choice) regs now λ _. Unit
+  unfolding Sem.shows
+  Found-shows choice = Part-lift (Finds-shows choice)
+
+  pub Found-showsIf : (choice : Choice) (matters : Bool)
+      → Found env rely (Sem.showsIf choice matters) regs now λ it. it ≡ true → matters ≡ true
+  unfolding Sem.showsIf
+  Found-showsIf choice matters =
+      Part-if matters (λ holds. Part-weaken (Found-shows choice) λ _ _ _ _. holds) λ _. Found-pure λ never. absurd grind_qf
+
+  pub Found-anyUpTo : (bound : ℕ) → Found env rely (Sem.anyUpTo bound) regs now λ it. it ≤ bound
+  unfolding Prog.anyUpTo Prog.request
+  Found-anyUpTo bound =
+      Part-lift (SharedWp-if _ (λ _. Finds-ret omega) λ _. asks tt Becomes_refl λ _ _ _ fits. returns λ _ _. fits)
+
+  pub Found-anyBool : Found env rely Sem.anyBool regs now λ _. Unit
+  unfolding Sem.anyBool
+  Found-anyBool = Part-lift Finds-anyBool
+
+  pub Found-anyBits : (n : ℕ) → Found env rely (Sem.anyBits n) regs now λ _. Unit
+  unfolding Sem.anyBits
+  Found-anyBits n = next (Found-anyUpTo _) λ _ _. Found-pure tt
+
+  pub Found-usually : (choice : Choice) (usual : Bool) → Found env rely (Sem.usually choice usual) regs now λ _. Unit
+  unfolding Sem.usually
+  Found-usually choice _ = next (Found-shows choice) λ _ _. Found-pure tt
+
+  pub Found-usuallyIf : (choice : Choice) (usual matters : Bool)
+      → Found env rely (Sem.usuallyIf choice usual matters) regs now λ it. it ≡ true → matters ≡ true
+  unfolding Sem.usuallyIf
+  Found-usuallyIf choice usual matters =
+      Part-if matters (λ holds. Part-weaken (Found-usually choice usual) λ _ _ _ _. holds) λ _.
+        Found-pure λ never. absurd grind_qf
+
+  pub Found-quirk : (quirk : Quirk) → Found env rely (Sem.quirk quirk) regs now λ _. Unit
+  unfolding Sem.quirk
+  Found-quirk quirk = next_cpu (by_lifting (liftedBy quirk) refl)
+    where
+      by_lifting : (choice : Option Choice) → liftedBy quirk ≡ choice
+          → Found env rely (elim (liftedBy quirk) as (λ _. Sem Bool) [
+              | some d ↦ Sem.usually d (X86.Config.Quirk.CpuModel-hasQuirk env.cpu quirk)
+              | none ↦ Sem.pure (X86.Config.Quirk.CpuModel-hasQuirk env.cpu quirk) ]) regs now λ _. Unit
+      by_lifting none found = rw found (Found-pure tt)
+      by_lifting (some choice) found = rw found (Found-usually choice _)
+
+-- ## Actions with no result, whose end doesn't matter
+
+mod _ {env : Environment} {rely : Rely} {regs : Regs} {now : Contents} where
+  mod _ {Then : Unit → Contents → Type 0} where
+    pub Part-void : {A : Type 0} {action : Sem A} → Part env rely action regs now (λ _. Then tt)
+        → Part env rely (Sem.void action) regs now Then
+    unfolding Sem.void
+    Part-void holds = Part-bind holds λ _ later _ lasts. Part-pure lasts
+
+  pub Found-when : (test : Bool) {action : Sem Unit}
+      → (test ≡ true → Found env rely action regs now λ _. Unit)
+      → Found env rely (Sem.when test action) regs now λ _. Unit
+  unfolding Sem.when
+  Found-when test runs = Part-if test runs λ _. Found-pure tt
+
+  mod _ {action : Sem Unit} (runs : Found env rely action regs now λ _. Unit) where
+    unfolding Sem.maybe Sem.whenShown Sem.unlessShown
+
+    pub Found-maybe : Found env rely (Sem.maybe action) regs now λ _. Unit
+    Found-maybe = next Found-anyBool λ it _. Found-when it λ _. runs
+
+    pub Found-whenShown : (choice : Choice) → Found env rely (Sem.whenShown choice action) regs now λ _. Unit
+    Found-whenShown choice = next (Found-shows choice) λ it _. Found-when it λ _. runs
+
+    pub Found-unlessShown : (choice : Choice) → Found env rely (Sem.unlessShown choice action) regs now λ _. Unit
+    Found-unlessShown choice = next (Found-shows choice) λ _ _. Found-when _ λ _. runs
+
+  pub Found-raiseIf : {test : Bool} (fault : Exception) → test ≡ false
+      → Found env rely (Sem.raiseIf test fault) regs now λ _. Unit
+  unfolding Sem.raiseIf
+  Found-raiseIf _ fails = Found-when _ λ holds. absurd grind_qf
+
+  -- ## Lists
+
+  mod _ {X : Type 0} where
+    unfolding Sem.forM Sem.mapM
+
+    pub Found-forM : {action : X → Sem Unit} (xs : List X)
+        → Every xs (λ x. Found env rely (action x) regs now λ _. Unit)
+        → Found env rely (Sem.forM action xs) regs now λ _. Unit
+    Found-forM [] _ = Found-pure tt
+    Found-forM (x ∷ xs) each = next (each x head) λ _ _. Found-forM xs (Every-tail each)
+
+    pub Found-mapM : {A : Type 0} {Fact : X → A → Type 0} {action : X → Sem A} (xs : List X)
+        → Every xs (λ x. Found env rely (action x) regs now (Fact x))
+        → Found env rely (Sem.mapM action xs) regs now λ found. AllOf (λ x a _. Fact x a) xs found now
+    Found-mapM [] _ = Found-pure tt
+    Found-mapM (x ∷ xs) each =
+        next (each x head) λ _ own. next (Found-mapM xs (Every-tail each)) λ _ others. Found-pure (own, others)
+
+  -- ## Running by itself
+
+  mod _ {A : Type 0} (action : Sem A) where
+    abbrev pub tree_of : Prog A
+    tree_of = Prog.bind (action (context_of env) regs) λ it. Prog.ret it.0
+
+    pub detached : {Then : A → Contents → Type 0}
+        → Part env rely action regs now Then
+        → SharedWp env rely Then tree_of now
+    detached holds = SharedWp-bind holds.out λ _ _ _ lasts. returns λ last more. (lasts last more).1
+
+  pub Yields-detaches : {X A : Type 0} (action : X → Sem A) (xs : List X)
+      → Yields (context_of env) regs (Sem.mapM Sem.detach (map action xs)) (map (λ x. tree_of (action x)) xs)
+  unfolding Sem.mapM Sem.detach Sem.pure ◌>>=◌ Prog.bind
+  Yields-detaches _ [] = record { out = refl }
+  Yields-detaches action (x ∷ xs) = record { out = rw (Yields-detaches action xs).out }
+
+  pub Part-parAll : {X A : Type 0} (Then : X → A → Contents → Type 0) (order : Choice) (action : X → Sem A) (xs : List X)
+      → Every xs (λ x. Part env rely (action x) regs now (Then x))
+      → Part env rely (Sem.parAllUnder order (map action xs)) regs now (AllOf Then xs)
+  unfolding Sem.parAllUnder
+  Part-parAll Then order action xs each =
+      next {Fact = ◌≡ map (λ x. tree_of (action x)) xs} (Part-Yields (Yields-detaches action xs) λ _ _. refl) λ _ same.
+        rw same (Part-lift (all_in_parallel Then _ order xs λ x listed. detached (action x) (each x listed)))
+
+  pub Part-par : {A B : Type 0} {First : A → Contents → Type 0} {Second : B → Contents → Type 0} (order : Choice)
+      {first : Sem A} {second : Sem B}
+      → Part env rely first regs now First
+      → Part env rely second regs now Second
+      → Part env rely (Sem.parUnder order first second) regs now λ both last. First both.0 last × Second both.1 last
+  unfolding Sem.parUnder Sem.detach
+  Part-par order {first} {second} one other =
+      next {Fact = ◌≡ tree_of first} (record { out = returns λ _ _. (refl, refl) }) λ _ is_first.
+        next {Fact = ◌≡ tree_of second} (record { out = returns λ _ _. (refl, refl) }) λ _ is_second.
+          rw (is_first, is_second) (Part-lift (in_parallel order (detached first one) (detached second other)))
+
+  -- ## Faults, of which there are none
+
+  mod _ (never : (memory : Contents) → env.AtFault memory → ⊥) where
+    no_paging : {fault : Exception} {memory : Contents} → IsPaging env memory fault → ⊥
+    no_paging {memory} (IsPaging.paged_out _ at) = never memory at
+
+    pub Part-attempt : {A : Type 0} {Then : A → Contents → Type 0} {action : Sem A}
+        → Part env rely action regs now Then
+        → Part env rely (Sem.attempt action) regs now λ found last. (it : A) × (found ≡ inr it) × Then it last
+    unfolding Sem.attempt Sem.detach
+    Part-attempt {Then} {action} holds =
+        next {Fact = ◌≡ tree_of action} (record { out = returns λ _ _. (refl, refl) }) λ _ same.
+          rw same (Part-lift (SharedWp_weaken (SharedWp-attempt (detached action holds)) (elim [
+            | inl _ ↦ λ _ _ paged. absurd (no_paging paged)
+            | inr it ↦ λ _ _ lasts. (it, refl, lasts)
+          ])))
+
+    pub Part-onFault : {A : Type 0} {Then : A → Contents → Type 0} {action : Sem A} (handler : Exception → Sem A)
+        → Part env rely action regs now Then
+        → Part env rely (Sem.onFault action handler) regs now Then
+    unfolding Sem.onFault Sem.regs Sem.modifyRegs Sem.pure ◌>>=◌ Prog.bind
+    Part-onFault {A} {Then} {action} _ holds =
+        Part-bind
+          (Part-attempt {Then = λ it last. (it.1 ≡ regs) × Then it.0 last}
+            (Part-bind holds λ it _ _ lasts. next_regs {second = λ r. Sem.pure (it, r)} (Part-pure λ last more. (refl, lasts last more))))
+          λ found later step lasts.
+            let (it, is_right, same) = lasts later (Becomes_refl later) in
+            rw is_right (record {
+              out = rw same.0 (returns λ last more.
+                let (other, is_other, holds_there) = lasts last more in
+                (refl, subst (λ (x : A × Regs). Then x.0 last) (same_right (sym is_other ∙ is_right)) holds_there.1));
+            })
+      where
+        same_right : {a b : A × Regs} → (let x : Exception ⊎ (A × Regs) = inr a in x) ≡ inr b → a ≡ b
+        same_right same = cc
+
+-- ## Running alone
+
+mod _ {env : Environment} {rely : Rely} where
+  alone : {A : Type 0} {Then : A → Contents → Type 0} {tree : Prog A} {now : Contents}
+      → SharedWp env rely Then tree now
+      → TreeWp env.space (λ fault last. IsPaging env last fault) tree now Then
+  alone {now} (returns holds) = TreeWp-ret (holds now (Becomes_refl now))
+  alone {now} (pages holds) = TreeWp-raise (holds now (Becomes_refl now))
+  alone {now} (asks allowed _ rest) =
+      TreeWp-ask allowed λ answer fits. alone (rest now (Becomes_refl now) answer fits)
+
+  pub Wp-Part : {A : Type 0} {action : Sem A} {regs : Regs} {memory : Contents} {Old : A → Contents → Type 0} {Then : Post A}
+      → Part env rely action regs memory Old
+      → ((result : A) (last : Contents) → Becomes rely memory last → Old result last → Then result regs last)
+      → Wp env action regs memory Then
+  Wp-Part {regs} {memory} {Then} holds rest = record {
+    out = alone (SharedWp_weaken holds.out λ it last step old. rw old.0 (rest it.0 last step old.1));
+  }
+
+pub Wp-Found : {env : Environment} {A : Type 0} {action : Sem A} {regs : Regs} {memory : Contents} {Fact : A → Type 0}
+    {Then : Post A}
+    → Found env read_only action regs memory Fact
+    → ((result : A) → Fact result → Then result regs memory)
+    → Wp env action regs memory Then
+Wp-Found holds rest = Wp-Part holds λ it _ unchanged fact. rw (← unchanged.out) (rest it fact)
