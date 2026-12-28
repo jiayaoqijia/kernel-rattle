@@ -63,8 +63,8 @@ job 3
 > memory do what a written specification says. A write changes no other file, and a pipe gives every byte once, in order.
 > **No surprises:** no system call panics or runs forever, whatever the program passes, and no memory is ever lost.
 > **The border, proved separately:** what the 144 instructions do that enter a program and come back, in
-> [`gate.S`](stub/gate.S), against a formal model of the x86-64 processor and down to their bytes. Every register is saved and
-> restored, a program runs only in user mode and on its own tables, and the kernel comes back on its own. See [`machine`](machine/README.md).
+> [`gate.S`](stub/gate.S), against a formal model of the x86-64 processor and down to their bytes. The program's general and
+> vector registers are saved and restored, it runs only in user mode and on its own tables, and the kernel comes back with its own. See [`machine`](machine/README.md).
 > **Assumed, not proved:** the other 460 instructions of assembly, which start the processor and reach the devices, and that a
 > program in user mode changes only the memory that its tables let it write. The twelve contracts of the assembly are axioms of the verdict.
 > **Trusted as in every Rattle program that calls foreign code:** the compiler's backend and the link, since such a
@@ -272,6 +272,7 @@ About 130 numbers have an answer. The table has the ones that matter, with where
 | [`several.sh`](tests/several.sh): groups of up to eight programs that check their registers and memory while the timer interrupts them, look for each other's bytes in new memory, and use up all memory | 11 groups, nothing seen, and only the greedy ones end |
 | [`compare.sh`](tests/compare.sh) and [`pipes.sh`](tests/pipes.sh): Rattle's `hello`, `cat`, `head`, `quadratic` and the zlib example's programs, alone and in pipelines of up to eight | Same output and status in all 28 runs and 11 pipelines |
 | [`disk.sh`](tests/disk.sh): programs and the shell copy, move and remove files on FAT12, FAT16 and FAT32 volumes. Then Linux checks the volume, mounts it and compares | 124 runs: the same files as on Linux, and nothing found by `fsck.fat` |
+| [`nmi.py`](tests/nmi.py): non-maskable interrupts all the while a program makes system calls with a stack pointer that nothing may use | Some 150,000, and nobody notices |
 | [`gate.py`](tests/gate.py): the bytes and addresses of `gate.S` in the built kernel | The ones that the proofs are about |
 | 79 bugs planted in the kernel, and 22 in `gate.S`, one at a time | The provers refused each |
 

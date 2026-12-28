@@ -149,3 +149,124 @@ ours_cleared ds es fs gs ours = record {
   has_entries = ours.has_entries;
   no_pcide = ours.no_pcide;
 }
+
+-- ## The same without the segments, as a program leaves it
+
+pub record Arrives (rest : Regs) : Type 0 where
+  -- CR0, CR3, CR4, EFER, the debug registers and virtualization: `settings_of_values` has it from 0x80010033, 0x40620 and 0xd01.
+  pub settings : Settings rest
+  pub no_pcide : rest.cr4.pcide ≡ false
+  pub level : rest.cpl ≡ ring0
+  pub code : Segment.codeSize rest.cs ≡ CodeSize.code64
+  pub no_step : rest.systemFlags.tf ≡ false
+  pub no_nesting : rest.systemFlags.nt ≡ false
+  pub no_v86 : rest.systemFlags.vm ≡ false
+  pub no_breakpoint_due : rest.breakpointDue ≡ PendingBreakpoint.no
+  pub no_bus_lock_due : rest.busLockDue ≡ false
+  pub no_shadow : rest.interruptShadow ≡ InterruptShadow.none
+  -- The table of segments has the program's entries.
+  pub has_entries : 0x27 ≤ toNat rest.gdtr.limit
+
+pub arrives_of_ours : {rest : Regs} → Ours rest → Arrives rest
+arrives_of_ours ours = record {
+  settings = ours.settings;
+  no_pcide = ours.no_pcide;
+  level = ours.level;
+  code = ours.code;
+  no_step = ours.no_step;
+  no_nesting = ours.no_nesting;
+  no_v86 = ours.no_v86;
+  no_breakpoint_due = ours.no_breakpoint_due;
+  no_bus_lock_due = ours.no_bus_lock_due;
+  no_shadow = ours.no_shadow;
+  has_entries = ours.has_entries;
+}
+
+pub kernel_of_arrives : {rest : Regs} → Arrives rest → Kernel rest
+kernel_of_arrives ours =
+    kernel_of_settings ours.settings ours.level ours.code ours.no_step ours.no_breakpoint_due ours.no_bus_lock_due ours.no_shadow
+
+pub system_of_arrives : {rest : Regs} → Arrives rest → Y.SystemState rest
+system_of_arrives ours = record {
+  is_ring0 = ours.level;
+  is_long = ours.settings.long;
+  has_pae = ours.settings.physical_extension;
+  no_pcide = ours.no_pcide;
+  is_protected = ours.settings.protected;
+}
+
+pub arrives_fs_base : {rest : Regs} (base : Bits 64) → Arrives rest → Arrives (Y.with_fs_base rest base)
+arrives_fs_base base ours = record {
+  settings = ours.settings;
+  level = ours.level;
+  code = ours.code;
+  no_step = ours.no_step;
+  no_nesting = ours.no_nesting;
+  no_v86 = ours.no_v86;
+  no_breakpoint_due = ours.no_breakpoint_due;
+  no_bus_lock_due = ours.no_bus_lock_due;
+  no_shadow = ours.no_shadow;
+  has_entries = ours.has_entries;
+  no_pcide = ours.no_pcide;
+}
+
+pub arrives_root : {rest : Regs} (root : ℕ) → Arrives rest → Arrives (Y.with_root rest root)
+arrives_root root ours = record {
+  settings = record { protected = ours.settings.protected; no_emulation = ours.settings.no_emulation; no_task_switch = ours.settings.no_task_switch; long = ours.settings.long; has_syscall = ours.settings.has_syscall; no_execute = ours.settings.no_execute; no_svm = ours.settings.no_svm; no_pointer_masking = ours.settings.no_pointer_masking; no_virtual_interrupts = ours.settings.no_virtual_interrupts; physical_extension = ours.settings.physical_extension; has_sse = ours.settings.has_sse; no_vmx = ours.settings.no_vmx; no_cet = ours.settings.no_cet; no_user_interrupts = ours.settings.no_user_interrupts; no_separation = ours.settings.no_separation; no_kernel_tags = ours.settings.no_kernel_tags; no_fred = ours.settings.no_fred; no_tags_57 = refl; no_tags_48 = refl; no_breakpoints = ours.settings.no_breakpoints; is_bare = ours.settings.is_bare; interrupts_enabled = ours.settings.interrupts_enabled; };
+  level = ours.level;
+  code = ours.code;
+  no_step = ours.no_step;
+  no_nesting = ours.no_nesting;
+  no_v86 = ours.no_v86;
+  no_breakpoint_due = ours.no_breakpoint_due;
+  no_bus_lock_due = ours.no_bus_lock_due;
+  no_shadow = ours.no_shadow;
+  has_entries = ours.has_entries;
+  no_pcide = ours.no_pcide;
+}
+
+pub arrives_state : {rest : Regs} (x87 : X87) (vec : Table VReg (Bits 512)) (mxcsr : Mxcsr) (info : Option XrstorInfo) → Arrives rest → Arrives (with_state rest x87 vec mxcsr info)
+arrives_state x87 vec mxcsr info ours = record {
+  settings = ours.settings;
+  level = ours.level;
+  code = ours.code;
+  no_step = ours.no_step;
+  no_nesting = ours.no_nesting;
+  no_v86 = ours.no_v86;
+  no_breakpoint_due = ours.no_breakpoint_due;
+  no_bus_lock_due = ours.no_bus_lock_due;
+  no_shadow = ours.no_shadow;
+  has_entries = ours.has_entries;
+  no_pcide = ours.no_pcide;
+}
+
+pub arrives_info : {rest : Regs} (info : Option XrstorInfo) → Arrives rest → Arrives (record rest { xrstorInfo = info })
+arrives_info info ours = record {
+  settings = ours.settings;
+  level = ours.level;
+  code = ours.code;
+  no_step = ours.no_step;
+  no_nesting = ours.no_nesting;
+  no_v86 = ours.no_v86;
+  no_breakpoint_due = ours.no_breakpoint_due;
+  no_bus_lock_due = ours.no_bus_lock_due;
+  no_shadow = ours.no_shadow;
+  has_entries = ours.has_entries;
+  no_pcide = ours.no_pcide;
+}
+
+pub arrives_cleared : {rest : Regs} (ds : Bits 64) (es : Bits 64) (fs : Bits 64) (gs : Bits 64) → Arrives rest → Ours (cleared rest ds es fs gs)
+arrives_cleared ds es fs gs ours = record {
+  settings = ours.settings;
+  hidden = record { es = Y.null_unreadable es; ds = Y.null_unreadable ds; fs = Y.null_unreadable fs; gs = Y.null_unreadable gs };
+  level = ours.level;
+  code = ours.code;
+  no_step = ours.no_step;
+  no_nesting = ours.no_nesting;
+  no_v86 = ours.no_v86;
+  no_breakpoint_due = ours.no_breakpoint_due;
+  no_bus_lock_due = ours.no_bus_lock_due;
+  no_shadow = ours.no_shadow;
+  has_entries = ours.has_entries;
+  no_pcide = ours.no_pcide;
+}

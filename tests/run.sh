@@ -23,6 +23,7 @@ tests/shell.sh || bad=1
 tests/bash.sh || bad=1
 tests/ordinary.sh || bad=1
 python3 tests/terminal.py || bad=1
+python3 tests/nmi.py || bad=1
 if command -v mkfs.fat > /dev/null && sudo -n true 2> /dev/null; then tests/disk.sh || bad=1; else echo "left out: tests/disk.sh, which needs mkfs.fat and sudo"; fi
 
 programs="hello cat head quadratic"

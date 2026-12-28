@@ -119,7 +119,7 @@ start64:
     mov byte ptr [segments + TASK + 4], al
     mov byte ptr [segments + TASK + 7], ah
     mov word ptr [task + 102], 104  # Its table of ports begins past its end, so the program may use none
-    mov dword ptr [task + 36], offset rescue_top # The stack for the four gates below
+    mov dword ptr [task + 36], offset rescue_top # The stack for the three gates below
     mov eax, TASK
     ltr ax
 
@@ -138,12 +138,20 @@ start64:
     add edi, 16
     dec ecx
     jnz 3b
-    # A debug trap (1), a non-maskable interrupt (2), a double fault (8) and a machine check (18) can come in the kernel's first
-    # instructions after a system call, while the stack pointer is still the program's. So they have a stack of their own.
+    # A debug trap (1), a non-maskable interrupt (2) and a double fault (8) can come in the kernel's first instructions after a
+    # system call, while the stack pointer is still the program's. So they have a stack of their own. The last two don't go through
+    # `trap`: such an interrupt means nothing here, and after a double fault nothing can go on.
     mov byte ptr [gates + 1 * 16 + 4], 1
     mov byte ptr [gates + 2 * 16 + 4], 1
     mov byte ptr [gates + 8 * 16 + 4], 1
-    mov byte ptr [gates + 18 * 16 + 4], 1
+    mov eax, offset ignored
+    mov word ptr [gates + 2 * 16], ax
+    shr eax, 16
+    mov word ptr [gates + 2 * 16 + 6], ax
+    mov eax, offset fault
+    mov word ptr [gates + 8 * 16], ax
+    shr eax, 16
+    mov word ptr [gates + 8 * 16 + 6], ax
     lidt [gates_pointer]
 
     # Interrupt 32 is the timer's, once for each count. Nothing else may interrupt. The controllers get their four words each:
@@ -525,6 +533,9 @@ in_kernel:
     mov byte ptr [resting], 0
     add rsp, 16
     and dword ptr [rsp + 16], 0xfffffdff
+    iretq
+
+ignored:
     iretq
 
 # An exception in the kernel itself. Says so, and stops with status 125.

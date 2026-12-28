@@ -1,0 +1,1015 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The theorems about the border, one after the other: from a program's own state, through what the processor does by itself and the
+-- kernel's assembly, to the kernel's next instruction after its call of `machine_run`.
+
+from RattleX86Words.Proofs.Words use toNat-append, toNat-zext
+from native.Bits use bit_and-two-pow-sub-one
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleLemmas.Memory use Permission, can_fetch, can_read, load_bytes, store_bytes
+from RattleLemmas.Processor use Core
+from RattleX86Words.Proofs.Words use toNat-ofNat_of_lt
+from Ring0.Instructions.Cycle use after_fetch
+from Ring0.Stub.Arrive use Program, after_syscall
+use Ring0.Stub.Back as B
+from Ring0.Stub.Border use Call, Caught, Running, States, Waiting, area_of, enters, root_of, waits, returns_after_call, returns_after_trap
+from Ring0.Stub.Deliver use arrived, words_of
+from Ring0.Execution.Trees use Space, TreeWp
+from Ring0.Execution.Proofs.Trees use TreeWp_weaken
+from Ring0.Stub.Fetched use ProgramWp, ProgramWp_weaken
+from Ring0.Stub.Frame use with_words
+from Ring0.Stub.Gate use Gate
+use Ring0.Stub.Gates as G
+use Ring0.Stub.Iret as I
+from Ring0.Stub.Interrupted use Holds, SetUp, fault_code, interrupt_arrives, page_fault_arrives
+use Ring0.Stub.Enter as E
+from Ring0.Stub.Memory use Writable, part, word
+from RattleX86Words.Proofs.Equality use get-set_of_ne
+from Ring0.Instructions.Proofs.Registers use Gpr-ofNumber_injective, IsRegister-rsp
+from Ring0.Stub.Ours use Arrives, Ours, kernel_of_arrives, kernel_of_ours, ours_fs_base, ours_root, ours_state
+from Ring0.Stub.Program use Calls, Launched, Unprivileged, at_first, interruptible, launched, program_after_fetch
+from Ring0.Stub.Row use Row, more
+from Ring0.Stub.Saves use HoldsState, ValidArea_same, quiet, with_state
+from Ring0.Stub.Settings use without_pointers
+from RattleLemmas.Proofs.Memory use load_bytes-store_bytes, load_bytes-store_bytes_apart, load_bytes_alike, store_bytes-lt, store_bytes_outside
+from Ring0.Stub.Step use Here, env_of, same_place
+from Ring0.Stub.SyscallCycle use syscall_cycle
+use Ring0.Stub.System as Y
+from Ring0.Stub.World use Kernel, Layout, Runs, kernel_space, stub
+from X86.Base.Address use Contents, Loc, PAddr
+from X86.Base.Bits use Bits, ofNat, toNat, zext
+use X86.Base.Table
+from X86.Config.Config use CpuModel, CpuModel-has
+from X86.Config.Feature use misalignedSse
+from X86.Config.Profile use Profile
+use X86.Delivery.Gate
+from X86.Init use Bool, List, [], false, true, ◌#◌, ◌∷◌, ◌≡◌, ◌|||◌
+from X86.Machine.Accept use Accepted
+from X86.Machine.Prog use Stop
+from X86.State.Interrupt use Exception, Interrupt
+from X86.State.Segment use Segment, Selector, Selector-toBits, ring3
+from X86.State.Translation use Access, PageFaultCause, Privilege
+from X86.Std.List use getD, length
+from X86.Isa use x86Isa
+from X86.Machine.Processor use EntryPoint
+from X86.State.Control use Flags-toBits, SystemFlags-toBits, Xcr0-toBits
+from X86.State.Regs use Gpr, Gpr-ofNumber, InterruptShadow, Regs, SystemRegs, eqGpr, rflags
+from X86.Std.BitVec use toNat_lt
+from native.Bool use eqb
+from RattleLemmas.Proofs.Tests use eq_of_eqb
+from RattleLists.Cases use by_test
+from X86.Proofs.Basics use get_set_same
+from std.Bool use false≢true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌
+
+-- ## A state of the kernel, in the simple view
+
+-- What the registers and these bytes are in the simple view.
+unfoldable pub core_of : Layout → Regs → (bytes : ℕ → ℕ) → Core stub
+core_of layout regs bytes = record {
+  gpr = λ n. toNat (Table.get regs.gpr (Gpr-ofNumber n));
+  vec = λ n. toNat (Table.get regs.vec (ofNat 5 n)) % 2 ^ 128;
+  high = λ n. toNat (Table.get regs.vec (ofNat 5 n)) / 2 ^ 128;
+  mask = λ n. toNat (Table.get regs.mask (record { number = ofNat 3 n }));
+  flags = record { zf = none; cf = none };
+  mem = bytes;
+  perm = layout.permissions;
+}
+
+abbrev pub HasCode : Layout → (text bytes : ℕ → ℕ) → Type 0
+HasCode layout text bytes = (address : ℕ) → can_fetch (layout.permissions address) ≡ true → bytes address ≡ text address
+
+halves : (value size : ℕ) → value % size ≡ (value % 2 ^ 128 + 2 ^ 128 * (value / 2 ^ 128)) % size
+halves value size = ap (λ it. it % size) omega
+
+-- Every state in which the kernel's code runs is one from which the theorems about rows of instructions start.
+pub seen : (layout : Layout) (profile : Profile) (cpu : CpuModel) {text bytes : ℕ → ℕ} {regs : Regs} {memory : Contents} {at : ℕ}
+    → Kernel regs
+    → Holds layout bytes memory
+    → HasCode layout text bytes
+    → toNat regs.rip ≡ at
+    → Here layout profile cpu text regs (core_of layout regs bytes) at regs memory
+unfolding env_of core_of
+seen layout profile cpu {bytes = bytes} {regs = regs} kernel holds has_code is_at = record {
+  kernel = kernel;
+  represents = record {
+    same_fixed = refl;
+    rip = is_at;
+    flags = record { zf = tt; cf = tt };
+    gpr = λ _ _. refl;
+    vec = λ n _. halves (toNat (Table.get regs.vec (ofNat 5 n))) _;
+    vec_fits = λ _ _. omega;
+    mask = λ n _. omega (toNat_lt (Table.get regs.mask (record { number = ofNat 3 n })));
+    mem = record { out = λ address may. rw (same_place address) (holds address may) };
+    perm = refl;
+  };
+  has_text = has_code;
+}
+
+-- ## What the kernel finds
+
+-- The frame has the program's registers, all but RCX and R11, which `syscall` overwrites.
+pub record Took (regs : Regs) (frame at saved why error where_ : ℕ) (memory : ℕ → ℕ) : Type 0 where
+  pub rax : word memory (frame + 0) ≡ toNat (Table.get regs.gpr Gpr.rax)
+  pub rbx : word memory (frame + 8) ≡ toNat (Table.get regs.gpr Gpr.rbx)
+  pub rdx : word memory (frame + 24) ≡ toNat (Table.get regs.gpr Gpr.rdx)
+  pub rsi : word memory (frame + 32) ≡ toNat (Table.get regs.gpr Gpr.rsi)
+  pub rdi : word memory (frame + 40) ≡ toNat (Table.get regs.gpr Gpr.rdi)
+  pub rbp : word memory (frame + 48) ≡ toNat (Table.get regs.gpr Gpr.rbp)
+  pub rsp : word memory (frame + 56) ≡ toNat (Table.get regs.gpr Gpr.rsp)
+  pub r8 : word memory (frame + 64) ≡ toNat (Table.get regs.gpr Gpr.r8)
+  pub r9 : word memory (frame + 72) ≡ toNat (Table.get regs.gpr Gpr.r9)
+  pub r10 : word memory (frame + 80) ≡ toNat (Table.get regs.gpr Gpr.r10)
+  pub r12 : word memory (frame + 96) ≡ toNat (Table.get regs.gpr Gpr.r12)
+  pub r13 : word memory (frame + 104) ≡ toNat (Table.get regs.gpr Gpr.r13)
+  pub r14 : word memory (frame + 112) ≡ toNat (Table.get regs.gpr Gpr.r14)
+  pub r15 : word memory (frame + 120) ≡ toNat (Table.get regs.gpr Gpr.r15)
+  pub next : word memory (frame + 128) ≡ at
+  pub flags : word memory (frame + 136) ≡ saved
+  pub cause : word memory (frame + 144) ≡ why
+  pub code : word memory (frame + 152) ≡ error
+  pub fault : word memory (frame + 160) ≡ where_
+
+-- The kernel goes on behind its call: with the registers that a call keeps, as `machine_run` had put them at `stack`, with its own
+-- tables and modes, and with the program's x87, SSE and AVX registers in the program's area. `regs` are the program's registers and
+-- `bytes` the kernel's memory, both as they were when the program stopped. `Extra` is what else is known to be as it was.
+pub record KernelAgain (layout : Layout) (cpu : CpuModel) (Extra : ℕ → Type 0) (regs : Regs) (bytes : ℕ → ℕ) (who frame stack : ℕ)
+    (rest : Regs) (after : Core stub) : Type 0 where
+  pub vectors : HoldsState cpu regs (core_of layout regs bytes) after.mem (area_of who)
+  pub ours : Ours rest
+  pub own_tables : rest.cr3 ≡ Y.root_at 0x40205000
+  pub direction : rest.flags.df ≡ false
+  pub rsp : after.gpr 4 ≡ stack + 56
+  pub rbx : after.gpr 3 ≡ word bytes (stack + 40)
+  pub rbp : after.gpr 5 ≡ word bytes (stack + 32)
+  pub r12 : after.gpr 12 ≡ word bytes (stack + 24)
+  pub r13 : after.gpr 13 ≡ word bytes (stack + 16)
+  pub r14 : after.gpr 14 ≡ word bytes (stack + 8)
+  pub r15 : after.gpr 15 ≡ word bytes stack
+  pub flag : load_bytes after.mem 1 0x4020e488 ≡ 0
+  pub elsewhere : (address : ℕ) → B.Outside frame address → (address < area_of who) ⊎ (area_of who + 832 ≤ address)
+      → (address < 0x4020e488) ⊎ (0x4020e489 ≤ address) → Extra address → after.mem address ≡ bytes address
+
+-- What the kernel set up and a program can't change, besides what `Program` has.
+pub record Standing (cpu : CpuModel) (regs : Regs) : Type 0 where
+  pub states : States cpu regs
+  pub no_pcide : regs.cr4.pcide ≡ false
+  pub has_entries : 0x27 ≤ toNat regs.gdtr.limit
+  pub no_branch_steps : regs.debug.debugCtl.btf ≡ false
+
+-- ## A system call
+
+arrives_after_syscall : {cpu : CpuModel} {regs : Regs} (line : Loc) → Program regs → Standing cpu regs
+    → regs.interruptShadow ≡ InterruptShadow.none → Arrives (after_syscall regs line)
+unfolding X86.State.Segment.flatCode64 X86.State.Segment.flat X86.State.Segment.codeSize
+arrives_after_syscall line program standing no_shadow = record {
+  settings = program.settings;
+  no_pcide = standing.no_pcide;
+  level = refl;
+  code = refl;
+  no_step = refl;
+  no_nesting = refl;
+  no_v86 = refl;
+  no_breakpoint_due = program.no_breakpoint_due;
+  no_bus_lock_due = program.no_bus_lock_due;
+  no_shadow = no_shadow;
+  has_entries = standing.has_entries;
+}
+
+states_after_syscall : {cpu : CpuModel} {regs : Regs} (line : Loc) → States cpu regs → States cpu (after_syscall regs line)
+states_after_syscall line states = record {
+  has_xsave = states.has_xsave;
+  usual = states.usual;
+  is_on = states.is_on;
+  enabled = states.enabled;
+  no_xfd = states.no_xfd;
+  reserved_clear = states.reserved_clear;
+}
+
+-- The flags as `syscall` puts them into R11: the program's, without RF.
+abbrev pub flags_at_call : Regs → ℕ
+flags_at_call regs = toNat (rflags (record regs { user.systemFlags.rf = false }))
+
+took_after_syscall : {layout : Layout} {regs : Regs} {bytes memory : ℕ → ℕ} {frame : ℕ} (next : Bits 64) (line : Loc)
+    → let core = core_of layout (after_syscall (after_fetch regs next) line) bytes in
+      B.Filled frame core.gpr (core.gpr 4) (core.gpr 1) (core.gpr 11) 256 0 0 memory
+    → Took regs frame (toNat next) (flags_at_call regs) 256 0 0 memory
+unfolding core_of Gpr-ofNumber X86.State.Regs.Gpr-ofBits Table.get Table.set X86.Std.BitVec.toNat X86.Std.BitVec.ofNat rflags
+took_after_syscall next line filled = record {
+  rax = filled.rax; rbx = filled.rbx; rdx = filled.rdx; rsi = filled.rsi; rdi = filled.rdi; rbp = filled.rbp; rsp = filled.rsp;
+  r8 = filled.r8; r9 = filled.r9; r10 = filled.r10; r12 = filled.r12; r13 = filled.r13; r14 = filled.r14; r15 = filled.r15;
+  next = filled.rip; flags = filled.flags; cause = filled.cause; code = filled.code; fault = filled.fault;
+}
+
+-- From what `Caught` says of the entry's own registers.
+again : {layout : Layout} {profile : Profile} {cpu : CpuModel} {text : ℕ → ℕ} (gate : Gate layout text) {Extra Less : ℕ → Type 0}
+    {regs entry rest : Regs} {before after : Core stub} {bytes : ℕ → ℕ} {who frame stack sp at saved why error where_ : ℕ}
+    → Caught {profile = profile} {cpu = cpu} gate Extra entry rest before after who frame stack sp at saved why error where_
+    → (entry.x87 ≡ regs.x87) × (entry.mxcsr ≡ regs.mxcsr)
+    → (before.vec ≡ (core_of layout regs bytes).vec) × (before.high ≡ (core_of layout regs bytes).high)
+    → ((address : ℕ) → stack ≤ address → address < stack + 56 → before.mem address ≡ bytes address)
+    → ((address : ℕ) → Less address → Extra address × (before.mem address ≡ bytes address))
+    → KernelAgain layout cpu Less regs bytes who frame stack rest after
+again gate {before = before} {bytes = bytes} {stack = stack} caught same_modes same_vectors on_stack spared =
+    let same_word : (d : ℕ) → d ≤ 48 → word before.mem (stack + d) ≡ word bytes (stack + d) = λ d fits.
+      load_bytes_alike _ _ 8 (stack + d) (stack + d) λ offset inside. on_stack (stack + d + offset) omega omega in
+    record {
+      vectors = record {
+        regs = caught.holds.regs;
+        has_state = record {
+          x87 = caught.holds.has_state.x87 ∙ ap without_pointers same_modes.0;
+          mxcsr = caught.holds.has_state.mxcsr ∙ ap quiet same_modes.1;
+          vec = λ n few. rw (← same_vectors.0, ← same_vectors.1) (caught.holds.has_state.vec n few);
+        };
+        keeps = caught.holds.keeps;
+      };
+      ours = caught.ours;
+      own_tables = caught.own_tables;
+      direction = caught.direction;
+      rsp = caught.kernel_sp;
+      rbx = caught.kernel_rbx ∙ same_word 40 omega;
+      rbp = caught.kernel_rbp ∙ same_word 32 omega;
+      r12 = caught.kernel_r12 ∙ same_word 24 omega;
+      r13 = caught.kernel_r13 ∙ same_word 16 omega;
+      r14 = caught.kernel_r14 ∙ same_word 8 omega;
+      r15 = caught.kernel_r15 ∙ load_bytes_alike _ _ 8 stack stack (λ offset inside. on_stack (stack + offset) omega omega);
+      flag = caught.flag;
+      elsewhere = λ address outside not_area not_flag less.
+        caught.elsewhere address outside not_area not_flag ((spared address less).0) ∙ (spared address less).1;
+    }
+
+mod _ {layout : Layout} {profile : Profile} {cpu : CpuModel} {text : ℕ → ℕ} (gate : Gate layout text) where
+  -- A program runs `syscall`, the bytes 0F 05 at RIP. The processor enters the kernel, and 53 instructions later the kernel goes on
+  -- behind its call. The frame has the program's registers as they were before the instruction, and the address behind it.
+  pub call_returns_to_kernel : {Then : Regs → Contents → Type 0} {regs : Regs} {memory : Contents} {bytes : ℕ → ℕ}
+      {count who frame stack back : ℕ} {place : ℕ → PAddr}
+      → Holds layout bytes memory
+      → HasCode layout text bytes
+      → Waiting {profile = profile} {cpu = cpu} gate who frame stack back bytes
+      → Program regs
+      → Standing cpu regs
+      → regs.interruptShadow ≡ InterruptShadow.none
+      → Calls regs (ofNat 64 0x4010021a)
+      → toNat regs.rip + 2 < 2 ^ 47
+      → Table.get memory (place (toNat regs.rip)) ≡ 0x0F # 8
+      → Table.get memory (place (toNat regs.rip + 1)) ≡ 0x05 # 8
+      → ((rest : Regs) (after : Core stub)
+          → Took regs frame (toNat regs.rip + 2) (flags_at_call regs) 256 0 0 after.mem
+          → KernelAgain layout cpu (λ address. (address < 0x4020e470) ⊎ (0x4020e478 ≤ address)) regs bytes who frame stack rest after
+          → Row layout profile cpu text Then count rest after back)
+      → ProgramWp (kernel_space layout profile) (toNat regs.rip) 2 place (x86Isa cpu regs EntryPoint.instruction) memory
+          λ entered last. Runs (kernel_space layout profile) cpu (more 53 count) entered last Then
+  unfolding core_of
+  call_returns_to_kernel {Then} {regs} {memory} {bytes} {count} {who} {frame} {stack} {back} {place}
+        holds has_code waiting program standing no_shadow calls low first second goes_on =
+      ProgramWp_weaken _ _ _ _ _
+        (syscall_cycle {space = kernel_space layout profile} {place = place} {cpu = cpu} program no_shadow standing.no_branch_steps calls
+          (record { low = low; first_byte = first; second_byte = second }))
+        λ entered last arrived.
+          let (same_memory, next, is_next, line, is_entered) = arrived in
+          let fetched = after_fetch regs next in
+          let now = after_syscall fetched line in
+          let fetched_standing : Standing cpu fetched = record {
+            states = record {
+              has_xsave = standing.states.has_xsave; usual = standing.states.usual; is_on = standing.states.is_on;
+              enabled = standing.states.enabled; no_xfd = standing.states.no_xfd; reserved_clear = standing.states.reserved_clear;
+            };
+            no_pcide = standing.no_pcide;
+            has_entries = standing.has_entries;
+            no_branch_steps = standing.no_branch_steps;
+          } in
+          let arrives : Arrives now = arrives_after_syscall line (program_after_fetch next program) fetched_standing refl in
+          let at_entry : toNat now.rip ≡ 0x4010021a = ap toNat calls.to_entry ∙ toNat-ofNat_of_lt 64 0x4010021a omega in
+          rw (is_entered, same_memory)
+            (returns_after_call {profile = profile} {cpu = cpu} gate {Then = Then} {rest = now} {core = core_of layout now bytes} {count = count}
+              {who = who} {frame = frame} {stack = stack} {back = back}
+              waiting arrives (states_after_syscall line fetched_standing.states) refl (λ n _. toNat_lt (Table.get now.gpr (Gpr-ofNumber n)))
+              (λ rest after caught.
+                let took : Took regs frame (toNat next) (flags_at_call regs) 256 0 0 after.mem = took_after_syscall {layout = layout} {bytes = bytes} next line caught.filled in
+                goes_on rest after (rw is_next at took)
+                  (again gate {regs = regs} {bytes = bytes} caught (refl, refl) (refl, refl) (λ _ _ _. refl) λ _ less. (less, refl)))
+              now memory
+              (seen layout profile cpu (kernel_of_arrives arrives) holds has_code at_entry))
+
+-- ## An interrupt or a fault
+
+-- The words that the processor has pushed.
+nth : (words : List (Bits 64)) (bytes : ℕ → ℕ) (first index : ℕ) → index < length words
+    → word (with_words bytes first words) (first + 8 * index) ≡ toNat (getD words index (ofNat 64 0))
+unfolding with_words
+nth [] _ _ _ never = absurd omega
+nth (it ∷ rest) bytes first zero _ =
+    let at_first : first + 8 * 0 ≡ first = omega in
+    rw at_first (load_bytes-store_bytes (with_words bytes (first + 8) rest) 8 first (toNat it) (omega (toNat_lt it)))
+nth (it ∷ rest) bytes first (suc index) inside =
+    let later : first + 8 * suc index ≡ first + 8 + 8 * index = omega in
+    rw later (load_bytes-store_bytes_apart (with_words bytes (first + 8) rest) 8 first (toNat it) 8 (first + 8 + 8 * index) (inr omega)
+      ∙ nth rest bytes (first + 8) index omega)
+
+beside : (words : List (Bits 64)) (bytes : ℕ → ℕ) (first address : ℕ) → (address < first) ⊎ (first + 8 * length words ≤ address)
+    → with_words bytes first words address ≡ bytes address
+unfolding with_words
+beside [] _ _ _ _ = refl
+beside (it ∷ rest) bytes first address apart =
+    store_bytes_outside (with_words bytes (first + 8) rest) 8 first (toNat it) address (omega apart) ∙ beside rest bytes (first + 8) address (omega apart)
+
+without_first : (it : Bits 64) (rest : List (Bits 64)) (bytes : ℕ → ℕ) (first address : ℕ) → (address < first) ⊎ (first + 8 ≤ address)
+    → with_words bytes first (it ∷ rest) address ≡ with_words bytes (first + 8) rest address
+unfolding with_words
+without_first it rest bytes first address apart = store_bytes_outside (with_words bytes (first + 8) rest) 8 first (toNat it) address apart
+
+words_small : (words : List (Bits 64)) (bytes : ℕ → ℕ) (first : ℕ) → ((address : ℕ) → bytes address < 256)
+    → (address : ℕ) → with_words bytes first words address < 256
+unfolding with_words
+words_small [] _ _ small = small
+words_small (it ∷ rest) bytes first small = store_bytes-lt (with_words bytes (first + 8) rest) 8 first (toNat it) (words_small rest bytes (first + 8) small)
+
+-- Below the kernel's stack, as `machine_run` leaves it, is room for what the processor, the gate and `trap` push.
+pub record Below (layout : Layout) (frame stack : ℕ) : Type 0 where
+  pub high : 8192 ≤ stack
+  pub writable : Writable layout (stack - 88) 88
+  pub from_frame : (frame + 176 ≤ stack - 88) ⊎ (stack + 56 ≤ frame)
+  pub from_notes : (stack + 56 ≤ 0x40205000) ⊎ (0x4020e489 ≤ stack - 88)
+
+-- `Waiting` is about the kernel's notes and areas, and seven words of its stack.
+pub waiting_same : {layout : Layout} {profile : Profile} {cpu : CpuModel} {text : ℕ → ℕ} {gate : Gate layout text}
+    {who frame stack back : ℕ} {old new : ℕ → ℕ}
+    → ((address : ℕ) → 0x40206000 ≤ address → address < 0x4020e489 → new address ≡ old address)
+    → ((address : ℕ) → stack ≤ address → address < stack + 56 → new address ≡ old address)
+    → Waiting {profile = profile} {cpu = cpu} gate who frame stack back old
+    → Waiting {profile = profile} {cpu = cpu} gate who frame stack back new
+waiting_same {stack = stack} {old = old} {new = new} notes on_stack waiting =
+    let few = waiting.few in
+    record {
+      few = few;
+      places = waiting.places;
+      stack_readable = waiting.stack_readable;
+      stack_low = waiting.stack_low;
+      stack_apart = waiting.stack_apart;
+      frame_apart = waiting.frame_apart;
+      flag = load_bytes_alike new old 1 0x4020e488 0x4020e488 (λ offset inside. notes (0x4020e488 + offset) omega omega) ∙ waiting.flag;
+      frame_note = load_bytes_alike new old 8 0x4020e478 0x4020e478 (λ offset inside. notes (0x4020e478 + offset) omega omega) ∙ waiting.frame_note;
+      stack_note = load_bytes_alike new old 8 0x4020e468 0x4020e468 (λ offset inside. notes (0x4020e468 + offset) omega omega) ∙ waiting.stack_note;
+      area_note = load_bytes_alike new old 8 0x4020e480 0x4020e480 (λ offset inside. notes (0x4020e480 + offset) omega omega) ∙ waiting.area_note;
+      to_back = load_bytes_alike new old 8 (stack + 48) (stack + 48) (λ offset inside. on_stack (stack + 48 + offset) omega omega) ∙ waiting.to_back;
+      back_low = waiting.back_low;
+      valid = ValidArea_same (λ place inside. notes (area_of _ + place) omega (omega (few, inside))) waiting.valid;
+      fresh = ValidArea_same (λ place inside. notes (0x4020a000 + place) omega omega) waiting.fresh;
+    }
+
+-- The saved code segment is a program's.
+rpl_of : (selector : Selector) → selector.rpl ≡ ring3 → toNat (zext 64 (Selector-toBits selector)) % 4 ≡ 3
+unfolding Selector-toBits X86.Std.BitVec.toNat
+rpl_of selector is_user =
+    let user : toNat (3 # 2) ≡ 3 = toNat-ofNat_of_lt 2 3 omega in
+    rw (toNat-zext, toNat-append, is_user, user) omega
+
+came_from_program : (memory : ℕ → ℕ) (at : ℕ) → ((address : ℕ) → memory address < 256) → word memory at % 4 ≡ 3
+    → eqb (bit_and (load_bytes memory 1 at) 3) 0 ≡ false
+unfolding load_bytes
+came_from_program memory at small is_user =
+    let last : (memory at + 256 * 0) % 4 ≡ 3 = omega (is_user, small at) in
+    rw (bit_and-two-pow-sub-one 2 (memory at + 256 * 0), last) refl
+
+-- The flags as the processor pushes them. It may set RF in what it saves.
+abbrev pub flags_at_trap : Regs → (resume : Bool) → ℕ
+flags_at_trap regs resume = toNat (Flags-toBits regs.flags ||| SystemFlags-toBits (record regs.systemFlags { rf = resume }))
+
+-- The program's registers `regs`, and seven words at `trap`: `now` and `core` are the state there, `bytes` is memory as it was when the program stopped.
+record AtTrap (layout : Layout) (cpu : CpuModel) (regs now : Regs) (bytes : ℕ → ℕ) (core : Core stub) (stack number error : ℕ) (saved : ℕ) : Type 0 where
+  same_modes : (now.x87 ≡ regs.x87) × (now.mxcsr ≡ regs.mxcsr)
+  same_vectors : (core.vec ≡ (core_of layout regs bytes).vec) × (core.high ≡ (core_of layout regs bytes).high)
+  same_perm : core.perm ≡ layout.permissions
+  sp : core.gpr 4 ≡ stack / 16 * 16 - 56
+  same_gpr : (n : ℕ) → n < 16 → eqb n 4 ≡ false → core.gpr n ≡ toNat (Table.get regs.gpr (Gpr-ofNumber n))
+  small : (address : ℕ) → core.mem address < 256
+  has_number : word core.mem (stack / 16 * 16 - 56) ≡ number
+  has_error : word core.mem (stack / 16 * 16 - 48) ≡ error
+  has_next : word core.mem (stack / 16 * 16 - 40) ≡ toNat regs.rip
+  has_segment : word core.mem (stack / 16 * 16 - 32) % 4 ≡ 3
+  has_flags : word core.mem (stack / 16 * 16 - 24) ≡ saved
+  has_stack : word core.mem (stack / 16 * 16 - 16) ≡ toNat (Table.get regs.gpr Gpr.rsp)
+  elsewhere : (address : ℕ) → (address < stack - 88) ⊎ (stack ≤ address) → core.mem address ≡ bytes address
+
+took_after_trap : {regs : Regs} {gpr memory : ℕ → ℕ} {frame saved why error where_ : ℕ}
+    → ((n : ℕ) → n < 16 → eqb n 4 ≡ false → gpr n ≡ toNat (Table.get regs.gpr (Gpr-ofNumber n)))
+    → B.Filled frame gpr (toNat (Table.get regs.gpr Gpr.rsp)) (toNat regs.rip) saved why error where_ memory
+    → Took regs frame (toNat regs.rip) saved why error where_ memory
+unfolding Gpr-ofNumber X86.State.Regs.Gpr-ofBits X86.Std.BitVec.toNat X86.Std.BitVec.ofNat
+took_after_trap same filled = record {
+  rax = filled.rax ∙ same 0 omega refl; rbx = filled.rbx ∙ same 3 omega refl; rdx = filled.rdx ∙ same 2 omega refl; rsi = filled.rsi ∙ same 6 omega refl;
+  rdi = filled.rdi ∙ same 7 omega refl; rbp = filled.rbp ∙ same 5 omega refl; rsp = filled.rsp;
+  r8 = filled.r8 ∙ same 8 omega refl; r9 = filled.r9 ∙ same 9 omega refl; r10 = filled.r10 ∙ same 10 omega refl; r12 = filled.r12 ∙ same 12 omega refl;
+  r13 = filled.r13 ∙ same 13 omega refl; r14 = filled.r14 ∙ same 14 omega refl; r15 = filled.r15 ∙ same 15 omega refl;
+  next = filled.rip; flags = filled.flags; cause = filled.cause; code = filled.code; fault = filled.fault;
+}
+
+-- A trap also keeps RCX and R11, which a system call doesn't.
+pub record TookAll (regs : Regs) (frame saved why error where_ : ℕ) (memory : ℕ → ℕ) : Type 0 where
+  pub others : Took regs frame (toNat regs.rip) saved why error where_ memory
+  pub rcx : word memory (frame + 16) ≡ toNat (Table.get regs.gpr Gpr.rcx)
+  pub r11 : word memory (frame + 88) ≡ toNat (Table.get regs.gpr Gpr.r11)
+
+took_all : {regs : Regs} {gpr memory : ℕ → ℕ} {frame saved why error where_ : ℕ}
+    → ((n : ℕ) → n < 16 → eqb n 4 ≡ false → gpr n ≡ toNat (Table.get regs.gpr (Gpr-ofNumber n)))
+    → B.Filled frame gpr (toNat (Table.get regs.gpr Gpr.rsp)) (toNat regs.rip) saved why error where_ memory
+    → TookAll regs frame saved why error where_ memory
+unfolding Gpr-ofNumber X86.State.Regs.Gpr-ofBits X86.Std.BitVec.toNat X86.Std.BitVec.ofNat
+took_all same filled = record { others = took_after_trap same filled; rcx = filled.rcx ∙ same 1 omega refl; r11 = filled.r11 ∙ same 11 omega refl }
+
+-- All but what is pushed below the kernel's stack is as it was.
+abbrev pub NotBelow : (stack address : ℕ) → Type 0
+NotBelow stack address = (address < stack - 88) ⊎ (stack ≤ address)
+
+mod _ {layout : Layout} {profile : Profile} {cpu : CpuModel} {text : ℕ → ℕ} (gate : Gate layout text) where
+  from_trap : {Then : Regs → Contents → Type 0} {regs now : Regs} {bytes : ℕ → ℕ} {core : Core stub}
+      {count who frame stack back number error saved : ℕ}
+      → Waiting {profile = profile} {cpu = cpu} gate who frame stack back bytes
+      → Below layout frame stack
+      → Arrives now
+      → States cpu now
+      → AtTrap layout cpu regs now bytes core stack number error saved
+      → ((rest : Regs) (after : Core stub)
+          → TookAll regs frame saved number error (toNat now.cr2) after.mem
+          → KernelAgain layout cpu (NotBelow stack) regs bytes who frame stack rest after
+          → Row layout profile cpu text Then count rest after back)
+      → Row layout profile cpu text Then (more 57 count) now core 0x40100288
+  from_trap {Then} {regs} {now} {bytes} {core} {count} {who} {frame} {stack} {back} {number} {error} {saved} waiting below arrives states at_trap goes_on =
+      let top = stack / 16 * 16 - 56 in
+      let high = below.high in
+      let from_notes = below.from_notes in
+      let from_frame = below.from_frame in
+      let low = waiting.stack_low in
+      let waits : Waiting {profile = profile} {cpu = cpu} gate who frame stack back core.mem =
+        waiting_same (λ address a b. at_trap.elsewhere address (grind only (from_notes, high, a, b)))
+          (λ address a b. at_trap.elsewhere address (inr a)) waiting in
+      let fits : (n : ℕ) → n < 16 → core.gpr n < 2 ^ 64 = λ n few.
+        by_test (eqb n 4) (λ is_sp. rw (eq_of_eqb n 4 is_sp, at_trap.sp) omega)
+          λ other. rw (at_trap.same_gpr n few other) (toNat_lt (Table.get regs.gpr (Gpr-ofNumber n))) in
+      let segment : word core.mem (top + 24) % 4 ≡ 3 = rw (let same : top + 24 ≡ stack / 16 * 16 - 32 = omega in same) at_trap.has_segment in
+      let at_0 : top + 0 ≡ stack / 16 * 16 - 56 = omega in
+      let at_8 : top + 8 ≡ stack / 16 * 16 - 48 = omega in
+      let at_16 : top + 16 ≡ stack / 16 * 16 - 40 = omega in
+      let at_32 : top + 32 ≡ stack / 16 * 16 - 24 = omega in
+      let at_40 : top + 40 ≡ stack / 16 * 16 - 16 = omega in
+      returns_after_trap {profile = profile} {cpu = cpu} gate {Then = Then} {rest = now} {core = core} {count = count}
+        {who = who} {frame = frame} {stack = stack} {back = back} top
+        waits arrives states at_trap.same_perm fits at_trap.small
+        (record {
+          high = omega;
+          low = omega;
+          writable = part layout below.writable (top - 8) 64 omega omega;
+          apart = grind only (from_frame, high);
+          from_notes = grind only (from_notes, high);
+        })
+        (inl omega) at_trap.sp (came_from_program core.mem (top + 24) at_trap.small segment)
+        λ rest after caught.
+          let filled : B.Filled frame core.gpr (toNat (Table.get regs.gpr Gpr.rsp)) (toNat regs.rip) saved number error (toNat now.cr2) after.mem =
+            rw (at_0, at_8, at_16, at_32, at_40, at_trap.has_number, at_trap.has_error, at_trap.has_next, at_trap.has_flags, at_trap.has_stack) at caught.filled in
+          goes_on rest after (took_all at_trap.same_gpr filled)
+            (again gate {regs = regs} {bytes = bytes} caught at_trap.same_modes at_trap.same_vectors
+              (λ address a _. at_trap.elsewhere address (inr a))
+              λ address less. (grind only (less, high), at_trap.elsewhere address less))
+
+other_register : (table : Table.Table Gpr (Bits 64)) (value : Bits 64) (n : ℕ) → n < 16 → eqb n 4 ≡ false
+    → toNat (Table.get (Table.set table Gpr.rsp value) (Gpr-ofNumber n)) ≡ toNat (Table.get table (Gpr-ofNumber n))
+other_register table value n few other =
+    ap toNat (get-set_of_ne table Gpr.rsp (Gpr-ofNumber n) value λ same.
+      let is_four : n ≡ 4 = Gpr-ofNumber_injective n 4 few omega (same ∙ IsRegister-rsp.same) in
+      absurd (grind only (is_four, other)))
+
+-- What `trap` finds, if the five words of a frame lie at `stack`, aligned down, and the error code and the number below them.
+at_trap_of : {layout : Layout} {cpu : CpuModel} {regs now : Regs} {bytes : ℕ → ℕ} {core : Core stub} {number error stack : ℕ} (resume : Bool)
+    → 8192 ≤ stack
+    → regs.cs.selector.rpl ≡ ring3
+    → (now.x87 ≡ regs.x87) × (now.mxcsr ≡ regs.mxcsr)
+    → (core.vec ≡ (core_of layout regs bytes).vec) × (core.high ≡ (core_of layout regs bytes).high)
+    → core.perm ≡ layout.permissions
+    → core.gpr 4 ≡ stack / 16 * 16 - 56
+    → ((n : ℕ) → n < 16 → eqb n 4 ≡ false → core.gpr n ≡ toNat (Table.get regs.gpr (Gpr-ofNumber n)))
+    → ((address : ℕ) → core.mem address < 256)
+    → word core.mem (stack / 16 * 16 - 56) ≡ number
+    → word core.mem (stack / 16 * 16 - 48) ≡ error
+    → ((address : ℕ) → (address < stack / 16 * 16 - 56) ⊎ (stack / 16 * 16 - 40 ≤ address)
+        → core.mem address ≡ with_words bytes (stack / 16 * 16 - 40) (words_of regs resume none) address)
+    → AtTrap layout cpu regs now bytes core stack number error (flags_at_trap regs resume)
+unfolding X86.Delivery.Gate.ReturnFrame-words
+at_trap_of {regs = regs} {bytes = bytes} {core = core} {stack = stack} resume high user same_modes same_vectors same_perm sp same_gpr small has_number has_error same_words =
+    let first = stack / 16 * 16 - 40 in
+    let words = words_of regs resume none in
+    let pushed : (index : ℕ) → index < 5 → word core.mem (first + 8 * index) ≡ toNat (getD words index (ofNat 64 0)) = λ index few.
+      load_bytes_alike core.mem (with_words bytes first words) 8 (first + 8 * index) (first + 8 * index) (λ offset inside. same_words (first + 8 * index + offset) (inr omega))
+      ∙ nth words bytes first index few in
+    record {
+      same_modes = same_modes;
+      same_vectors = same_vectors;
+      same_perm = same_perm;
+      sp = sp;
+      same_gpr = same_gpr;
+      small = small;
+      has_number = has_number;
+      has_error = has_error;
+      has_next = ap (word core.mem) omega ∙ pushed 0 omega;
+      has_segment = rw (ap (word core.mem) (let same : stack / 16 * 16 - 32 ≡ first + 8 * 1 = omega in same) ∙ pushed 1 omega) (rpl_of regs.cs.selector user);
+      has_flags = ap (word core.mem) (let same : stack / 16 * 16 - 24 ≡ first + 8 * 2 = omega in same) ∙ pushed 2 omega;
+      has_stack = ap (word core.mem) (let same : stack / 16 * 16 - 16 ≡ first + 8 * 3 = omega in same) ∙ pushed 3 omega;
+      elsewhere = λ address outside. same_words address omega ∙ beside words bytes first address omega;
+    }
+
+arrives_after_trap : {cpu : CpuModel} {regs : Regs} (target top : Bits 64) (line : Loc) → Program regs → Standing cpu regs
+    → Arrives (arrived regs target top line)
+unfolding X86.State.Segment.flatCode64 X86.State.Segment.flat X86.State.Segment.codeSize
+arrives_after_trap target top line program standing = record {
+  settings = program.settings;
+  no_pcide = standing.no_pcide;
+  level = refl;
+  code = refl;
+  no_step = refl;
+  no_nesting = refl;
+  no_v86 = refl;
+  no_breakpoint_due = refl;
+  no_bus_lock_due = refl;
+  no_shadow = refl;
+  has_entries = standing.has_entries;
+}
+
+states_after_trap : {cpu : CpuModel} {regs : Regs} (target top : Bits 64) (line : Loc) → States cpu regs → States cpu (arrived regs target top line)
+states_after_trap target top line states = record {
+  has_xsave = states.has_xsave;
+  usual = states.usual;
+  is_on = states.is_on;
+  enabled = states.enabled;
+  no_xfd = states.no_xfd;
+  reserved_clear = states.reserved_clear;
+}
+
+sp_set : (table : Table.Table Gpr (Bits 64)) (value : Bits 64) → toNat (Table.get (Table.set table Gpr.rsp value) Gpr.rsp) ≡ toNat value
+sp_set table value = ap toNat (get_set_same table Gpr.rsp value)
+
+-- Memory that may be written holds no code.
+outside_code : {layout : Layout} {low high first last address : ℕ}
+    → low ≤ first → last ≤ high
+    → (low ≤ address → address < high → layout.permissions address ≡ Permission.writable)
+    → can_fetch (layout.permissions address) ≡ true
+    → (address < first) ⊎ (last ≤ address)
+outside_code {low = low} {high = high} {first = first} {last = last} {address = address} above below writes may =
+    let place : (address < first) ⊎ ((last ≤ address) ⊎ ((first ≤ address) × (address < last))) = omega in
+    elim place [
+      | inl under ↦ inl under
+      | inr (inl over) ↦ inr over
+      | inr (inr inside) ↦ absurd (false≢true (rw (writes omega omega) at may))
+    ]
+
+mod _ {layout : Layout} {profile : Profile} {cpu : CpuModel} {text : ℕ → ℕ} (gate : Gate layout text) where
+  -- The timer interrupts the program. Whatever the machine may answer, the processor enters the kernel at entry 32, and 60 instructions
+  -- later the kernel goes on behind its call. The frame has all of the program's registers, and the address where it was interrupted.
+  pub interrupt_returns_to_kernel : {Then : Regs → Contents → Type 0} {regs : Regs} {memory : Contents} {bytes : ℕ → ℕ}
+      {count who frame stack back : ℕ} (stopped : Option Stop)
+      → Holds layout bytes memory
+      → HasCode layout text bytes
+      → ((address : ℕ) → bytes address < 256)
+      → Waiting {profile = profile} {cpu = cpu} gate who frame stack back bytes
+      → Below layout frame stack
+      → Program regs
+      → Standing cpu regs
+      → regs.cs.selector.rpl ≡ ring3
+      → SetUp layout bytes regs 32 0x40100560 stack
+      → ((rest : Regs) (after : Core stub) (resume : Bool)
+          → TookAll regs frame (flags_at_trap regs resume) 32 0 (toNat regs.cr2) after.mem
+          → KernelAgain layout cpu (NotBelow stack) regs bytes who frame stack rest after
+          → Row layout profile cpu text Then count rest after back)
+      → TreeWp (kernel_space layout profile) (λ _ _. ⊥)
+          (x86Isa cpu regs (EntryPoint.accepted (Accepted.deliver (Interrupt.external (32 # 8))) stopped)) memory
+          λ entered last. Runs (kernel_space layout profile) cpu (more 60 count) entered last Then
+  unfolding core_of X86.Delivery.Gate.ReturnFrame-words
+  interrupt_returns_to_kernel {Then} {regs} {memory} {bytes} {count} {who} {frame} {stack} {back} stopped
+        holds has_code small waiting below program standing user set_up goes_on =
+      let high = below.high in
+      let low = waiting.stack_low in
+      let from_notes = below.from_notes in
+      let is_vector : toNat (32 # 8) ≡ 32 = toNat-ofNat_of_lt 8 32 omega in
+      let first = stack / 16 * 16 - 40 in
+      let may_write : (address : ℕ) → stack - 88 ≤ address → address < stack → layout.permissions address ≡ Permission.writable = λ address a b. below.writable.out address a omega in
+      TreeWp_weaken
+        (interrupt_arrives layout profile cpu holds program {target = 0x40100560} {stack = stack} (32 # 8) stopped (rw is_vector set_up) omega
+          λ address a b. rw (may_write address omega omega) refl)
+        λ entered last came.
+          let (resume, _, at) = came in
+          let line = at.line in
+          let now = arrived regs (ofNat 64 0x40100560) (ofNat 64 first) line in
+          let words = words_of regs resume none in
+          let pushed = with_words bytes first words in
+          let arrives : Arrives now = arrives_after_trap (ofNat 64 0x40100560) (ofNat 64 first) line program standing in
+          let core = core_of layout now pushed in
+          let sp : core.gpr 4 ≡ first = ap (λ register. toNat (Table.get now.gpr register)) (sym IsRegister-rsp.same) ∙ sp_set regs.gpr (ofNat 64 first) ∙ toNat-ofNat_of_lt 64 first omega in
+          let code : HasCode layout text pushed = λ address may.
+            beside words bytes first address (outside_code {layout = layout} {low = stack - 88} {high = stack} omega omega (may_write address) may) ∙ has_code address may in
+          rw at.registers
+            (G.entry_32 {profile = profile} {cpu = cpu} {Then = Then} gate now core (more 57 count) (kernel_of_arrives arrives).plain refl
+              (rw sp omega) (rw sp omega) (rw sp (part layout below.writable (first - 16) 16 omega omega))
+              (λ after entry.
+                from_trap gate {Then = Then} {regs = regs} {now = now} {bytes = bytes} {core = after} {count = count} {who = who} {frame = frame} {stack = stack} {back = back}
+                  {number = 32} {error = 0} {saved = flags_at_trap regs resume}
+                  waiting below arrives (states_after_trap (ofNat 64 0x40100560) (ofNat 64 first) line standing.states)
+                  (at_trap_of {cpu = cpu} {regs = regs} {now = now} {bytes = bytes} {core = after} {stack = stack} resume high user (refl, refl)
+                    (entry.same_vec, entry.same_high) entry.same_perm (entry.sp ∙ rw sp omega)
+                    (λ n few other. entry.same_gpr n other ∙ other_register regs.gpr (ofNat 64 first) n few other)
+                    (entry.are_bytes (words_small words bytes first small))
+                    (ap (word after.mem) (rw sp omega) ∙ entry.number_there)
+                    (ap (word after.mem) (rw sp omega) ∙ entry.no_code)
+                    (λ address outside. entry.elsewhere address (rw sp omega)))
+                  λ rest last_core took again_. goes_on rest last_core resume took again_)
+              now last (seen layout profile cpu (kernel_of_arrives arrives) at.memory code (toNat-ofNat_of_lt 64 0x40100560 omega)))
+
+  -- The program uses a page that is out, or one that it may not use. The same, through entry 14 and in 59 instructions, with the
+  -- processor's error code and the address in the frame.
+  pub page_fault_returns_to_kernel : {Then : Regs → Contents → Type 0} {regs : Regs} {memory : Contents} {bytes : ℕ → ℕ}
+      {count who frame stack back : ℕ} (address : Bits 64) (access : Access) (cause : PageFaultCause)
+      → access.privilege ≡ Privilege.user
+      → regs.delivering ≡ none
+      → Holds layout bytes memory
+      → HasCode layout text bytes
+      → ((address : ℕ) → bytes address < 256)
+      → Waiting {profile = profile} {cpu = cpu} gate who frame stack back bytes
+      → Below layout frame stack
+      → Program regs
+      → Standing cpu regs
+      → regs.cs.selector.rpl ≡ ring3
+      → SetUp layout bytes regs 14 0x40100440 stack
+      → ((rest : Regs) (after : Core stub)
+          → TookAll regs frame (flags_at_trap regs true) 14 (toNat (fault_code access cause)) (toNat address) after.mem
+          → KernelAgain layout cpu (NotBelow stack) regs bytes who frame stack rest after
+          → Row layout profile cpu text Then count rest after back)
+      → TreeWp (kernel_space layout profile) (λ _ _. ⊥)
+          (x86Isa cpu regs (EntryPoint.exception (Exception.pageFault address access cause))) memory
+          λ entered last. Runs (kernel_space layout profile) cpu (more 59 count) entered last Then
+  unfolding core_of X86.Delivery.Gate.ReturnFrame-words
+  page_fault_returns_to_kernel {Then} {regs} {memory} {bytes} {count} {who} {frame} {stack} {back} address access cause
+        is_program not_delivering holds has_code small waiting below program standing user set_up goes_on =
+      let high = below.high in
+      let low = waiting.stack_low in
+      let first = stack / 16 * 16 - 48 in
+      let may_write : (address : ℕ) → stack - 88 ≤ address → address < stack → layout.permissions address ≡ Permission.writable = λ address a b. below.writable.out address a omega in
+      let faulted : Regs = record regs { system.cr2 = address } in
+      let program_faulted : Program faulted = record {
+        settings = program.settings; level = program.level; code = program.code;
+        no_breakpoint_due = program.no_breakpoint_due; no_bus_lock_due = program.no_bus_lock_due;
+      } in
+      let standing_faulted : Standing cpu faulted = record {
+        states = record {
+          has_xsave = standing.states.has_xsave; usual = standing.states.usual; is_on = standing.states.is_on;
+          enabled = standing.states.enabled; no_xfd = standing.states.no_xfd; reserved_clear = standing.states.reserved_clear;
+        };
+        no_pcide = standing.no_pcide; has_entries = standing.has_entries; no_branch_steps = standing.no_branch_steps;
+      } in
+      TreeWp_weaken
+        (page_fault_arrives layout profile cpu holds program {target = 0x40100440} {stack = stack} address access cause is_program not_delivering set_up omega
+          λ address a b. rw (may_write address omega omega) refl)
+        λ entered last at.
+          let line = at.line in
+          let now = arrived faulted (ofNat 64 0x40100440) (ofNat 64 first) line in
+          let words = words_of regs true (some (fault_code access cause)) in
+          let pushed = with_words bytes first words in
+          let arrives : Arrives now = arrives_after_trap (ofNat 64 0x40100440) (ofNat 64 first) line program_faulted standing_faulted in
+          let core = core_of layout now pushed in
+          let sp : core.gpr 4 ≡ first = ap (λ register. toNat (Table.get now.gpr register)) (sym IsRegister-rsp.same) ∙ sp_set regs.gpr (ofNat 64 first) ∙ toNat-ofNat_of_lt 64 first omega in
+          let code : HasCode layout text pushed = λ address may.
+            beside words bytes first address (outside_code {layout = layout} {low = stack - 88} {high = stack} omega omega (may_write address) may) ∙ has_code address may in
+          rw at.registers
+            (G.entry_14 {profile = profile} {cpu = cpu} {Then = Then} gate now core (more 57 count) (kernel_of_arrives arrives).plain refl
+              (rw sp omega) (rw sp omega) (rw sp (part layout below.writable (first - 16) 16 omega omega))
+              (λ after entry.
+                from_trap gate {Then = Then} {regs = regs} {now = now} {bytes = bytes} {core = after} {count = count} {who = who} {frame = frame} {stack = stack} {back = back}
+                  {number = 14} {error = toNat (fault_code access cause)} {saved = flags_at_trap regs true}
+                  waiting below arrives (states_after_trap (ofNat 64 0x40100440) (ofNat 64 first) line standing_faulted.states)
+                  (at_trap_of {cpu = cpu} {regs = regs} {now = now} {bytes = bytes} {core = after} {stack = stack} true high user (refl, refl)
+                    (entry.same_vec, entry.same_high) entry.same_perm (entry.sp ∙ rw sp omega)
+                    (λ n few other. entry.same_gpr n other ∙ other_register regs.gpr (ofNat 64 first) n few other)
+                    (entry.are_bytes (words_small words bytes first small))
+                    (ap (word after.mem) (rw sp omega) ∙ entry.number_there)
+                    (load_bytes_alike after.mem pushed 8 first first (λ offset inside. entry.elsewhere (first + offset) (rw sp omega))
+                      ∙ ap (word pushed) omega ∙ nth words bytes first 0 omega)
+                    (λ address outside. entry.elsewhere address (rw sp omega) ∙ without_first (fault_code access cause) (words_of regs true none) bytes first address omega
+                      ∙ ap (λ from. with_words bytes from (words_of regs true none) address) omega))
+                  goes_on)
+              now last (seen layout profile cpu (kernel_of_arrives arrives) at.memory code (toNat-ofNat_of_lt 64 0x40100440 omega)))
+
+-- ## All the way, from the kernel's call and back
+
+-- What the processor needs to reach the kernel through gate `vector` while the program runs, as it is when `machine_run` is called. The
+-- place in the task's segment for the stack is one that `machine_run` fills itself, so here memory is taken with that word written.
+pub record Wired (layout : Layout) (rest : Regs) (memory : ℕ → ℕ) (vector target top : ℕ) : Type 0 where
+  pub task_at : toNat rest.tr.table.base ≡ 0x4020e400
+  pub set_up : SetUp layout (store_bytes memory 8 0x4020e404 (top - 48)) rest vector target (top - 48)
+  -- The gate and the kernel's code segment lie apart from the stack and the notes that `machine_run` writes.
+  pub gate_from_notes : (toNat rest.idtr.base + 16 * vector + 16 ≤ 0x4020e404) ⊎ (0x4020e489 ≤ toNat rest.idtr.base + 16 * vector)
+  pub gate_from_stack : (toNat rest.idtr.base + 16 * vector + 16 ≤ top - 88) ⊎ (top ≤ toNat rest.idtr.base + 16 * vector)
+  pub segment_from_notes : (toNat rest.gdtr.base + 16 ≤ 0x4020e404) ⊎ (0x4020e489 ≤ toNat rest.gdtr.base + 8)
+  pub segment_from_stack : (toNat rest.gdtr.base + 16 ≤ top - 88) ⊎ (top ≤ toNat rest.gdtr.base + 8)
+
+-- How many instructions the way in takes.
+abbrev pub way_in : Core stub → ℕ
+way_in core = more 10 (E.timed_steps (load_bytes core.mem 1 (core.gpr 4 + 8)) (more 17 30))
+
+-- What follows from the end of a row holds at its end.
+pub Runs_weaken : {space : Space} {cpu : CpuModel} {Old Then : Regs → Contents → Type 0} (count : ℕ) {regs : Regs} {memory : Contents}
+    → Runs space cpu count regs memory Old
+    → ((now : Regs) (last : Contents) → Old now last → Then now last)
+    → Runs space cpu count regs memory Then
+Runs_weaken zero runs implies = implies _ _ runs
+Runs_weaken (suc count) runs implies = TreeWp_weaken runs λ now last rest. Runs_weaken count {regs = now} {memory = last} rest implies
+
+-- What memory has, as numbers.
+pub held : Contents → ℕ → ℕ
+held memory address = toNat (Table.get memory address)
+
+-- The program has run, from `now` and `last` to `later` and `memory`. It has changed only what code of level 3 can change, and has left
+-- the kernel's memory alone.
+pub record HasRun (layout : Layout) (cpu : CpuModel) (now : Regs) (last : Contents) (later : Regs) (memory : Contents) : Type 0 where
+  pub since : Unprivileged now later
+  -- Its code segment has the level 3 in its selector, as the processor sees to.
+  pub level : later.cs.selector.rpl ≡ ring3
+  -- It can set MXCSR's bit for misaligned operands only where there is one.
+  pub reserved_clear : later.mxcsr.allowsMisaligned ≡ true → CpuModel-has cpu misalignedSse ≡ true
+  pub kept : (address : ℕ) → can_read (layout.permissions address) ≡ true → Table.get memory address ≡ Table.get last address
+
+program_level : I.program_code.selector.rpl ≡ ring3
+unfolding X86.State.Segment.flatCode64 X86.State.Segment.flat
+program_level = refl
+
+fetch_reads : (permission : Permission) → can_fetch permission ≡ true → can_read permission ≡ true
+fetch_reads Permission.executable _ = refl
+fetch_reads Permission.unmapped never = absurd (false≢true never)
+fetch_reads Permission.shared never = absurd (false≢true never)
+fetch_reads Permission.readable never = absurd (false≢true never)
+fetch_reads Permission.writable never = absurd (false≢true never)
+
+mod _ {layout : Layout} {profile : Profile} {cpu : CpuModel} {text : ℕ → ℕ} (gate : Gate layout text) where
+  -- So all that the ways back need is there.
+  record BackAgain (rest : Regs) (core : Core stub) (who frame top : ℕ) (later : Regs) (memory : Contents) : Type 0 where
+    program : Program later
+    standing : Standing cpu later
+    not_delivering : later.delivering ≡ none
+    calls : {entry : Bits 64} → Calls rest entry → Calls later entry
+    waiting : Waiting {profile = profile} {cpu = cpu} gate who frame (top - 48) (word core.mem top) (held memory)
+    has_code : HasCode layout text core.mem → HasCode layout text (held memory)
+    wired : {vector target : ℕ} → Wired layout rest core.mem vector target top → SetUp layout (held memory) later vector target (top - 48)
+    rbx : word (held memory) (top - 48 + 40) ≡ core.gpr 3
+    rbp : word (held memory) (top - 48 + 32) ≡ core.gpr 5
+    r12 : word (held memory) (top - 48 + 24) ≡ core.gpr 12
+    r13 : word (held memory) (top - 48 + 16) ≡ core.gpr 13
+    r14 : word (held memory) (top - 48 + 8) ≡ core.gpr 14
+    r15 : word (held memory) (top - 48) ≡ core.gpr 15
+    elsewhere : (address : ℕ) → can_read (layout.permissions address) ≡ true
+        → (address < top - 88) ⊎ (top ≤ address) → (address < 0x4020e404) ⊎ (0x4020e489 ≤ address)
+        → held memory address ≡ core.mem address
+
+  back_again : {rest : Regs} {core : Core stub} {who frame top : ℕ} {now : Regs} {last : Contents} {later : Regs} {memory : Contents}
+      → Call layout cpu rest core who frame top
+      → rest.delivering ≡ none
+      → rest.debug.debugCtl.btf ≡ false
+      → Running {profile = profile} {cpu = cpu} gate rest core who frame top now last
+      → HasRun layout cpu now last later memory
+      → BackAgain rest core who frame top later memory
+  unfolding env_of held
+  back_again {rest} {core} {who} {frame} {top} {now} {last} {later} {memory} call idle no_branch_steps running ran =
+      let high = call.room.high in
+      let apart = call.room.apart in
+      let start = Y.with_root (Y.with_fs_base (with_state rest running.x87 rest.vec running.mxcsr running.info) (ofNat 64 (word core.mem (frame + 168)))) (root_of who) in
+      let ours : Ours start = ours_root (root_of who) (ours_fs_base (ofNat 64 (word core.mem (frame + 168))) (ours_state running.x87 rest.vec running.mxcsr running.info call.ours)) in
+      let started : Launched start now =
+        launched (record { settings = ours.settings; nothing_pending = (kernel_of_ours ours).state.no_pending_trap; not_delivering = idle }) running.same_before running.inside in
+      let system : later.system ≡ record start.system { cpl = ring3 } = ran.since.same_system ∙ started.same_system in
+      let open_ = interruptible layout (held memory) started ran.since in
+      let same : (address : ℕ) → can_read (layout.permissions address) ≡ true → held memory address ≡ running.bytes address = λ address may.
+        ap toNat (ran.kept address may) ∙ rw (same_place address) at (running.mem.out address may) in
+      let on_stack : (address : ℕ) → top - 48 ≤ address → address < top + 8 → can_read (layout.permissions address) ≡ true = λ address above below.
+        (waits gate call running).stack_readable.out address above omega in
+      let in_notes : (address : ℕ) → 0x40206000 ≤ address → address < 0x4020e489 → can_read (layout.permissions address) ≡ true = λ address above below.
+        rw (call.room.notes.out address omega omega) refl in
+      let saved : (d : ℕ) → d ≤ 40 → word (held memory) (top - 48 + d) ≡ word running.bytes (top - 48 + d) = λ d fits.
+        load_bytes_alike _ _ 8 (top - 48 + d) (top - 48 + d) λ offset inside. same (top - 48 + d + offset) (on_stack (top - 48 + d + offset) omega omega) in
+      let elsewhere : (address : ℕ) → can_read (layout.permissions address) ≡ true
+          → (address < top - 88) ⊎ (top ≤ address) → (address < 0x4020e404) ⊎ (0x4020e489 ≤ address) → held memory address ≡ core.mem address =
+        λ address may stack notes. same address may ∙ running.elsewhere address stack notes in
+      record {
+        program = open_.program;
+        standing = record {
+          states = record {
+            has_xsave = call.states.has_xsave;
+            usual = call.states.usual;
+            is_on = ap (λ (it : SystemRegs). it.cr4.osxsave) system ∙ call.states.is_on;
+            enabled = ap (λ (it : SystemRegs). Xcr0-toBits it.xcr0) system ∙ call.states.enabled;
+            no_xfd = ap (λ (it : SystemRegs). it.xfd) system ∙ call.states.no_xfd;
+            reserved_clear = ran.reserved_clear;
+          };
+          no_pcide = ap (λ (it : SystemRegs). it.cr4.pcide) system ∙ call.ours.no_pcide;
+          has_entries = rw (ap (λ (it : SystemRegs). it.gdtr) system) call.ours.has_entries;
+          no_branch_steps = ap (λ (it : SystemRegs). it.debug.debugCtl.btf) system ∙ no_branch_steps;
+        };
+        not_delivering = open_.not_delivering;
+        calls = λ calls. open_.calls calls;
+        waiting = waiting_same (λ address a b. same address (in_notes address a b)) (λ address a b. same address (on_stack address a omega)) (waits gate call running);
+        has_code = λ code address may.
+          let readable : can_read (layout.permissions address) ≡ true = fetch_reads (layout.permissions address) may in
+          elsewhere address readable
+            (outside_code {layout = layout} {low = top - 96} {high = top} omega omega (λ a b. call.room.stack.out address a omega) may)
+            (outside_code {layout = layout} {low = 0x40205000} {high = 0x4020e489} omega omega (λ a b. call.room.notes.out address a omega) may)
+          ∙ code address may;
+        wired = λ {vector} {target} wired.
+          let set_up = wired.set_up in
+          let gate_notes = wired.gate_from_notes in
+          let gate_stack = wired.gate_from_stack in
+          let segment_notes = wired.segment_from_notes in
+          let segment_stack = wired.segment_from_stack in
+          let old = store_bytes core.mem 8 0x4020e404 (top - 48) in
+          let alike : (first : ℕ) → ((offset : ℕ) → offset < 8 → can_read (layout.permissions (first + offset)) ≡ true)
+              → (first + 8 ≤ top - 88) ⊎ (top ≤ first) → (first + 8 ≤ 0x4020e404) ⊎ (0x4020e489 ≤ first) → word (held memory) first ≡ word old first =
+            λ first may stack notes. load_bytes_alike (held memory) old 8 first first λ offset inside.
+              elsewhere (first + offset) (may offset inside) (grind only (stack, inside)) (grind only (notes, inside))
+              ∙ sym (store_bytes_outside core.mem 8 0x4020e404 (top - 48) (first + offset) (grind only (notes, inside))) in
+          let task = wired.task_at in
+          open_.tables (record {
+            gate_inside = set_up.gate_inside;
+            gate_readable = set_up.gate_readable;
+            gate_starts = alike (toNat rest.idtr.base + 16 * vector) (λ offset inside. set_up.gate_readable _ omega omega)
+                (grind only (gate_stack)) (grind only (gate_notes)) ∙ set_up.gate_starts;
+            gate_ends = alike (toNat rest.idtr.base + (16 * vector + 8)) (λ offset inside. set_up.gate_readable _ omega omega)
+                (grind only (gate_stack)) (grind only (gate_notes)) ∙ set_up.gate_ends;
+            segment_inside = set_up.segment_inside;
+            segment_readable = set_up.segment_readable;
+            segment_is = alike (toNat rest.gdtr.base + 8) (λ offset inside. set_up.segment_readable _ omega omega)
+                (grind only (segment_stack)) (grind only (segment_notes)) ∙ set_up.segment_is;
+            task_loaded = set_up.task_loaded;
+            task_wide = set_up.task_wide;
+            stack_inside = set_up.stack_inside;
+            stack_readable = set_up.stack_readable;
+            stack_is = rw task
+              (load_bytes_alike (held memory) running.bytes 8 0x4020e404 0x4020e404 (λ offset inside. same (0x4020e404 + offset) (in_notes (0x4020e404 + offset) omega omega))
+                ∙ running.left.trap_stack);
+            target_low = set_up.target_low;
+            stack_low = set_up.stack_low;
+            no_branch_steps = set_up.no_branch_steps;
+          });
+        rbx = saved 40 omega ∙ ap (word running.bytes) omega ∙ running.left.rbx;
+        rbp = saved 32 omega ∙ ap (word running.bytes) omega ∙ running.left.rbp;
+        r12 = saved 24 omega ∙ ap (word running.bytes) omega ∙ running.left.r12;
+        r13 = saved 16 omega ∙ ap (word running.bytes) omega ∙ running.left.r13;
+        r14 = saved 8 omega ∙ ap (word running.bytes) omega ∙ running.left.r14;
+        r15 = load_bytes_alike _ _ 8 (top - 48) (top - 48) (λ offset inside. same (top - 48 + offset) (on_stack (top - 48 + offset) omega omega)) ∙ running.left.r15;
+        elsewhere = elsewhere;
+      }
+
+  -- A program that has done nothing yet has run in this sense.
+  pub not_yet : {rest : Regs} {core : Core stub} {who frame top : ℕ} {now : Regs} {last : Contents}
+      → Call layout cpu rest core who frame top
+      → rest.delivering ≡ none
+      → Running {profile = profile} {cpu = cpu} gate rest core who frame top now last
+      → (now.mxcsr.allowsMisaligned ≡ true → CpuModel-has cpu misalignedSse ≡ true)
+      → HasRun layout cpu now last now last
+  not_yet {rest} {core} {who} {frame} call idle running reserved_clear =
+      let ours = ours_root (root_of who) (ours_fs_base (ofNat 64 (word core.mem (frame + 168))) (ours_state running.x87 rest.vec running.mxcsr running.info call.ours)) in
+      let started = launched (record { settings = ours.settings; nothing_pending = (kernel_of_ours ours).state.no_pending_trap; not_delivering = idle }) running.same_before running.inside in
+      record {
+        since = at_first started;
+        level = ap (λ (it : Segment). it.selector.rpl) running.inside.code ∙ program_level;
+        reserved_clear = reserved_clear;
+        kept = λ _ _. refl;
+      }
+
+  -- The kernel is back behind its call of `machine_run`: its registers are those that it had there, and its stack pointer is behind
+  -- the address to which the call returned. `later` are the program's registers when it stopped, and `memory` was memory then.
+  pub record Home (core : Core stub) (who frame top : ℕ) (later : Regs) (memory : Contents) (rest : Regs) (after : Core stub) : Type 0 where
+    pub rsp : after.gpr 4 ≡ top + 8
+    pub rbx : after.gpr 3 ≡ core.gpr 3
+    pub rbp : after.gpr 5 ≡ core.gpr 5
+    pub r12 : after.gpr 12 ≡ core.gpr 12
+    pub r13 : after.gpr 13 ≡ core.gpr 13
+    pub r14 : after.gpr 14 ≡ core.gpr 14
+    pub r15 : after.gpr 15 ≡ core.gpr 15
+    pub ours : Ours rest
+    pub own_tables : rest.cr3 ≡ Y.root_at 0x40205000
+    pub direction : rest.flags.df ≡ false
+    -- The program's x87, SSE and AVX registers are in its area.
+    pub vectors : HoldsState cpu later (core_of layout later (held memory)) after.mem (area_of who)
+    -- The rest of the kernel's memory is as it was at the call: all but the frame, the area, the notes, and the stack below the call.
+    pub elsewhere : (address : ℕ) → can_read (layout.permissions address) ≡ true
+        → B.Outside frame address → (address < area_of who) ⊎ (area_of who + 832 ≤ address)
+        → (address < 0x4020e404) ⊎ (0x4020e489 ≤ address) → (address < top - 136) ⊎ (top ≤ address)
+        → after.mem address ≡ core.mem address
+
+  come_home : {Extra : ℕ → Type 0} {rest : Regs} {core : Core stub} {who frame top : ℕ} {later : Regs} {memory : Contents}
+      {rest_after : Regs} {after : Core stub}
+      → 8192 ≤ top
+      → BackAgain rest core who frame top later memory
+      → ((address : ℕ) → (address < 0x4020e404) ⊎ (0x4020e489 ≤ address) → (address < top - 136) ⊎ (top ≤ address) → Extra address)
+      → KernelAgain layout cpu Extra later (held memory) who frame (top - 48) rest_after after
+      → Home core who frame top later memory rest_after after
+  come_home high back spares again_ = record {
+    rsp = again_.rsp ∙ omega;
+    rbx = again_.rbx ∙ back.rbx;
+    rbp = again_.rbp ∙ back.rbp;
+    r12 = again_.r12 ∙ back.r12;
+    r13 = again_.r13 ∙ back.r13;
+    r14 = again_.r14 ∙ back.r14;
+    r15 = again_.r15 ∙ back.r15;
+    ours = again_.ours;
+    own_tables = again_.own_tables;
+    direction = again_.direction;
+    vectors = again_.vectors;
+    elsewhere = λ address may outside area notes stack.
+      again_.elsewhere address outside area omega (spares address notes stack) ∙ back.elsewhere address may omega notes;
+  }
+
+  -- The machine is at the kernel's next instruction, in this state.
+  abbrev pub At : (back : ℕ) (What : Regs → Core stub → Type 0) → Regs → Contents → Type 0
+  At back What now last = (rest : Regs) × (after : Core stub) × Here layout profile cpu text rest after back now last × What rest after
+
+  mod _ {rest : Regs} {core : Core stub} {who frame top : ℕ} (call : Call layout cpu rest core who frame top)
+      (idle : rest.delivering ≡ none) (no_branch_steps : rest.debug.debugCtl.btf ≡ false) where
+    -- The kernel calls `machine_run`, the program runs, and the timer interrupts it wherever it is then. The kernel goes on behind its call.
+    pub there_and_back_by_interrupt :
+        Below layout frame (top - 48)
+        → Wired layout rest core.mem 32 0x40100560 top
+        → (regs : Regs) (memory : Contents)
+        → Here layout profile cpu text rest core 0x40100100 regs memory
+        → Runs (kernel_space layout profile) cpu (way_in core) regs memory λ now last.
+          Running {profile = profile} {cpu = cpu} gate rest core who frame top now last
+          × ((later : Regs) (then_ : Contents) (stopped : Option Stop)
+            → HasRun layout cpu now last later then_
+            → TreeWp (kernel_space layout profile) (λ _ _. ⊥)
+                (x86Isa cpu later (EntryPoint.accepted (Accepted.deliver (Interrupt.external (32 # 8))) stopped)) then_
+                λ entered final. Runs (kernel_space layout profile) cpu 60 entered final
+                  (At (word core.mem top) λ rest_after after.
+                    ((resume : Bool) × TookAll later frame (flags_at_trap later resume) 32 0 (toNat later.cr2) after.mem)
+                    × Home core who frame top later then_ rest_after after))
+    unfolding held
+    there_and_back_by_interrupt below wired regs memory here =
+        enters {profile = profile} {cpu = cpu} gate {Then = _} call
+          (λ now last running. (running, λ later then_ stopped ran.
+            let back = back_again call idle no_branch_steps running ran in
+            interrupt_returns_to_kernel gate {count = 0} stopped (λ _ _. refl) (back.has_code here.has_text) (λ address. toNat_lt (Table.get then_ address))
+              back.waiting below back.program back.standing ran.level (back.wired wired)
+              λ rest_after after resume took again_ at_last final there.
+                (rest_after, after, there, ((resume, took), come_home call.room.high back (λ address notes stack. omega) again_))))
+          regs memory here
+
+    -- The same, if the program finds a page out or uses one that it may not use.
+    pub there_and_back_by_page_fault :
+        Below layout frame (top - 48)
+        → Wired layout rest core.mem 14 0x40100440 top
+        → (regs : Regs) (memory : Contents)
+        → Here layout profile cpu text rest core 0x40100100 regs memory
+        → Runs (kernel_space layout profile) cpu (way_in core) regs memory λ now last.
+          Running {profile = profile} {cpu = cpu} gate rest core who frame top now last
+          × ((later : Regs) (then_ : Contents) (address : Bits 64) (access : Access) (cause : PageFaultCause)
+            → HasRun layout cpu now last later then_
+            → access.privilege ≡ Privilege.user
+            → TreeWp (kernel_space layout profile) (λ _ _. ⊥)
+                (x86Isa cpu later (EntryPoint.exception (Exception.pageFault address access cause))) then_
+                λ entered final. Runs (kernel_space layout profile) cpu 59 entered final
+                  (At (word core.mem top) λ rest_after after.
+                    TookAll later frame (flags_at_trap later true) 14 (toNat (fault_code access cause)) (toNat address) after.mem
+                    × Home core who frame top later then_ rest_after after))
+    unfolding held
+    there_and_back_by_page_fault below wired regs memory here =
+        enters {profile = profile} {cpu = cpu} gate {Then = _} call
+          (λ now last running. (running, λ later then_ address access cause ran is_program.
+            let back = back_again call idle no_branch_steps running ran in
+            page_fault_returns_to_kernel gate {count = 0} address access cause is_program back.not_delivering (λ _ _. refl) (back.has_code here.has_text)
+              (λ address. toNat_lt (Table.get then_ address)) back.waiting below back.program back.standing ran.level (back.wired wired)
+              λ rest_after after took again_ at_last final there.
+                (rest_after, after, there, (took, come_home call.room.high back (λ address notes stack. omega) again_))))
+          regs memory here
+
+    -- The same, if the program runs `syscall`, but not right behind a load of SS.
+    pub there_and_back_by_call :
+        Calls rest (ofNat 64 0x4010021a)
+        → (regs : Regs) (memory : Contents)
+        → Here layout profile cpu text rest core 0x40100100 regs memory
+        → Runs (kernel_space layout profile) cpu (way_in core) regs memory λ now last.
+          Running {profile = profile} {cpu = cpu} gate rest core who frame top now last
+          × ((later : Regs) (then_ : Contents) (place : ℕ → PAddr)
+            → HasRun layout cpu now last later then_
+            → later.interruptShadow ≡ InterruptShadow.none
+            → toNat later.rip + 2 < 2 ^ 47
+            → Table.get then_ (place (toNat later.rip)) ≡ 0x0F # 8
+            → Table.get then_ (place (toNat later.rip + 1)) ≡ 0x05 # 8
+            → ProgramWp (kernel_space layout profile) (toNat later.rip) 2 place (x86Isa cpu later EntryPoint.instruction) then_
+                λ entered final. Runs (kernel_space layout profile) cpu 53 entered final
+                  (At (word core.mem top) λ rest_after after.
+                    Took later frame (toNat later.rip + 2) (flags_at_call later) 256 0 0 after.mem
+                    × Home core who frame top later then_ rest_after after))
+    unfolding held
+    there_and_back_by_call calls regs memory here =
+        enters {profile = profile} {cpu = cpu} gate {Then = _} call
+          (λ now last running. (running, λ later then_ place ran no_shadow low first second.
+            let back = back_again call idle no_branch_steps running ran in
+            call_returns_to_kernel gate {count = 0} (λ _ _. refl) (back.has_code here.has_text) back.waiting back.program back.standing no_shadow (back.calls calls)
+              low first second
+              λ rest_after after took again_ at_last final there.
+                (rest_after, after, there, (took, come_home call.room.high back (λ address notes stack. omega) again_))))
+          regs memory here

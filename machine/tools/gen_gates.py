@@ -13,7 +13,7 @@ out='''-- Copyright 2026 The kernel-rattle Authors
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleLemmas.Memory use store_bytes, update
 from RattleLemmas.Processor use Core, set_gpr, set_mem
-from RattleLemmas.Proofs.Memory use load_bytes-store_bytes, load_bytes-store_bytes_apart, store_bytes_outside
+from RattleLemmas.Proofs.Memory use load_bytes-store_bytes, load_bytes-store_bytes_apart, store_bytes-lt, store_bytes_outside
 from Ring0.Stub.Gate use @GATE
 use Ring0.Stub.Listing as L
 from Ring0.Stub.Memory use Writable, keeps_code, part, stores, word
@@ -35,6 +35,9 @@ mod _ {layout : Layout} {profile : Profile} {cpu : CpuModel} {text : ℕ → ℕ
   -- `trap` finds the number at the top of the stack, and the error code or zero above it.
   pub record Named (number : ℕ) (before after : Core stub) : Type 0 where
     pub same_perm : after.perm ≡ before.perm
+    pub same_vec : after.vec ≡ before.vec
+    pub same_high : after.high ≡ before.high
+    pub are_bytes : ((address : ℕ) → before.mem address < 256) → (address : ℕ) → after.mem address < 256
     pub sp : after.gpr 4 ≡ before.gpr 4 - 8
     pub same_gpr : (n : ℕ) → eqb n 4 ≡ false → after.gpr n ≡ before.gpr n
     pub number_there : word after.mem (before.gpr 4 - 8) ≡ number
@@ -42,6 +45,9 @@ mod _ {layout : Layout} {profile : Profile} {cpu : CpuModel} {text : ℕ → ℕ
 
   pub record Zero (number : ℕ) (before after : Core stub) : Type 0 where
     pub same_perm : after.perm ≡ before.perm
+    pub same_vec : after.vec ≡ before.vec
+    pub same_high : after.high ≡ before.high
+    pub are_bytes : ((address : ℕ) → before.mem address < 256) → (address : ℕ) → after.mem address < 256
     pub sp : after.gpr 4 ≡ before.gpr 4 - 16
     pub same_gpr : (n : ℕ) → eqb n 4 ≡ false → after.gpr n ≡ before.gpr n
     pub number_there : word after.mem (before.gpr 4 - 16) ≡ number
@@ -66,6 +72,9 @@ out+='''  zeroed : (number : ℕ) {core : Core stub} → 4096 ≤ core.gpr 4 →
   unfolding update
   zeroed number {core} high small = record {
     same_perm = refl;
+    same_vec = refl;
+    same_high = refl;
+    are_bytes = λ old. store_bytes-lt (store_bytes core.mem 8 (core.gpr 4 - 8) 0) 8 (core.gpr 4 - 16) number (store_bytes-lt core.mem 8 (core.gpr 4 - 8) 0 old);
     sp = refl;
     same_gpr = λ n a. rw a refl;
     number_there = grind only (load_bytes-store_bytes, load_bytes-store_bytes_apart, high, small);
@@ -78,6 +87,9 @@ out+='''  zeroed : (number : ℕ) {core : Core stub} → 4096 ≤ core.gpr 4 →
   unfolding update
   named number {core} high small = record {
     same_perm = refl;
+    same_vec = refl;
+    same_high = refl;
+    are_bytes = λ old. store_bytes-lt core.mem 8 (core.gpr 4 - 8) number old;
     sp = refl;
     same_gpr = λ n a. rw a refl;
     number_there = grind only (load_bytes-store_bytes, load_bytes-store_bytes_apart, high, small);

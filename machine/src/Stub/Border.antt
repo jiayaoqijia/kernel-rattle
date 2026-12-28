@@ -17,10 +17,10 @@ from Ring0.Stub.Image use UsualPlaces, ValidArea
 use Ring0.Stub.Iret as I
 use Ring0.Stub.Listing as L
 from Ring0.Stub.Memory use Readable, Writable, part, word
-from Ring0.Stub.Ours use Ours, kernel_of_ours, ours_cleared, ours_info, ours_root, ours_state, ready_of_ours, system_of_ours
+from Ring0.Stub.Ours use Arrives, arrives_cleared, arrives_info, arrives_root, arrives_state, kernel_of_arrives, system_of_arrives, Ours, kernel_of_ours, ours_cleared, ours_info, ours_root, ours_state, ready_of_ours, system_of_ours
 from Ring0.Stub.Row use KeepsCode, Row, any_then, more
-from Ring0.Stub.Saves use HoldsState, HoldsState_same, SameState, SavesAll, ValidArea_same, with_state, xrstor_effect, xsave_effect
-from Ring0.Stub.Settings use seven
+from Ring0.Stub.Saves use HoldsState, HoldsState_same, SameState, SavesAll, ValidArea_same, quiet, with_state, xrstor_effect, xsave_effect
+from Ring0.Stub.Settings use seven, without_pointers
 from Ring0.Stub.Step use env_of
 use Ring0.Stub.System as Y
 use Ring0.Stub.Theorem as T
@@ -291,6 +291,16 @@ mod _ {layout : Layout} {profile : Profile} {cpu : CpuModel} {text : ℕ → ℕ
   pub record Finished (rest_then rest : Regs) (core_then core : Core stub) (who stack : ℕ) (memory : ℕ → ℕ) : Type 0 where
     pub ours : Ours rest
     pub own_tables : rest.cr3 ≡ Y.root_at 0x40205000
+    -- Strings go forwards, as compiled code expects.
+    pub direction : rest.flags.df ≡ false
+    -- DS, ES, FS and GS have the null selector.
+    pub no_ds : (base : Bits 64) × (rest.ds ≡ Y.null_segment base)
+    pub no_es : (base : Bits 64) × (rest.es ≡ Y.null_segment base)
+    pub no_fs : (base : Bits 64) × (rest.fs ≡ Y.null_segment base)
+    pub no_gs : (base : Bits 64) × (rest.gs ≡ Y.null_segment base)
+    -- The modes of x87 and SSE are those of the area that never changes.
+    pub own_modes : (rest_fresh : Regs) (core_fresh : Core stub) → HoldsState cpu rest_fresh core_fresh memory 0x4020a000
+        → (without_pointers rest.x87 ≡ without_pointers rest_fresh.x87) × (quiet rest.mxcsr ≡ quiet rest_fresh.mxcsr)
     pub same_perm : core.perm ≡ core_then.perm
     pub sp : core.gpr 4 ≡ stack + 56
     pub rbx : core.gpr 3 ≡ word memory (stack + 40)
@@ -308,7 +318,7 @@ mod _ {layout : Layout} {profile : Profile} {cpu : CpuModel} {text : ℕ → ℕ
 
   pub comes_back : {Then : Regs → Contents → Type 0} {rest : Regs} {core : Core stub} {count : ℕ} (who stack back : ℕ)
       → who < 16
-      → Ours rest
+      → Arrives rest
       → States cpu rest
       → core.perm ≡ layout.permissions
       → B.Asked (area_of who) core
@@ -342,7 +352,7 @@ mod _ {layout : Layout} {profile : Profile} {cpu : CpuModel} {text : ℕ → ℕ
             (plain1 saved.info, keeps1 (set_mem core core1.mem) saved.outside,
               V.goes_home gate {count = more 15 count} (system1 saved.info) (plain1 saved.info) same_perm notes λ core2 home.
                 let rest2 = Y.with_root (record rest { xrstorInfo = saved.info }) 0x40205000 in
-                let ours2 : Ours rest2 = ours_root 0x40205000 (ours_info saved.info ours) in
+                let ours2 : Arrives rest2 = arrives_root 0x40205000 (arrives_info saved.info ours) in
                 let perm2 = home.same_perm ∙ same_perm in
                 let same2 : (address : ℕ) → (address < area_of who) ⊎ (area_of who + 832 ≤ address) → (address < 0x4020e488) ⊎ (0x4020e489 ≤ address)
                     → core2.mem address ≡ core.mem address = λ address outside not_flag.
@@ -362,12 +372,12 @@ mod _ {layout : Layout} {profile : Profile} {cpu : CpuModel} {text : ℕ → ℕ
                   (xrstor_effect layout profile cpu settings2 (λ address above below. rw (notes.out address (omega above) (omega below)) refl)
                     (ValidArea_same (λ place inside. same2 (0x4020a000 + place) (grind only (few, inside)) (inl (omega inside))) fresh))
                   λ rest3 core3 at3 loaded.
-                    let ours3 = ours_state rest3.x87 rest2.vec rest3.mxcsr loaded.info ours2 in
+                    let ours3 = arrives_state rest3.x87 rest2.vec rest3.mxcsr loaded.info ours2 in
                     put {P = λ it now_core pc. (Regs-runsPlainly it ≡ true) × KeepsCode layout profile cpu text Then core2 now_core × Row layout profile cpu text Then (more 14 count) it now_core pc}
                       loaded.same_rest loaded.same_core loaded.goes_on
-                      ((kernel_of_ours ours3).plain, λ _ _. refl,
-                        V.clears gate {count = more 8 count} (system_of_ours ours3) (kernel_of_ours ours3).plain λ core4 ds es fs gs zeroed.
-                          let ours4 = ours_cleared ds es fs gs ours3 in
+                      ((kernel_of_arrives ours3).plain, λ _ _. refl,
+                        V.clears gate {count = more 8 count} (system_of_arrives ours3) (kernel_of_arrives ours3).plain λ core4 ds es fs gs zeroed.
+                          let ours4 = arrives_cleared ds es fs gs ours3 in
                           let mem4 : core4.mem ≡ core2.mem = zeroed.same_mem in
                           let same4 : (address : ℕ) → (address < area_of who) ⊎ (area_of who + 832 ≤ address) → (address < 0x4020e488) ⊎ (0x4020e489 ≤ address)
                               → core4.mem address ≡ core.mem address = λ address outside not_flag. ap (λ mem. mem address) mem4 ∙ same2 address outside not_flag in
@@ -383,6 +393,15 @@ mod _ {layout : Layout} {profile : Profile} {cpu : CpuModel} {text : ℕ → ℕ
                               goes_on (V.cleared (with_state rest2 rest3.x87 rest2.vec rest3.mxcsr loaded.info) ds es fs gs) core5 (record {
                                 ours = ours4;
                                 own_tables = refl;
+                                direction = refl;
+                                no_ds = (ds, refl);
+                                no_es = (es, refl);
+                                no_fs = (fs, refl);
+                                no_gs = (gs, refl);
+                                own_modes = λ rest_fresh core_fresh holds.
+                                  let same = loaded.brings rest_fresh core_fresh (HoldsState_same states.usual
+                                    (λ place inside. same2 (0x4020a000 + place) (grind only (few, inside)) (inl (omega inside))) holds) in
+                                  (same.x87, same.mxcsr);
                                 same_perm = returned.same_perm ∙ zeroed.same_perm ∙ home.same_perm;
                                 sp = returned.sp;
                                 rbx = returned.rbx ∙ in_stack 40 omega;
@@ -398,9 +417,9 @@ mod _ {layout : Layout} {profile : Profile} {cpu : CpuModel} {text : ℕ → ℕ
                               })))
     where
       plain1 : (info : Option XrstorInfo) → Regs-runsPlainly (record rest { xrstorInfo = info }) ≡ true
-      plain1 info = (kernel_of_ours (ours_info info ours)).plain
+      plain1 info = (kernel_of_arrives (arrives_info info ours)).plain
       system1 : (info : Option XrstorInfo) → Y.SystemState (record rest { xrstorInfo = info })
-      system1 info = system_of_ours (ours_info info ours)
+      system1 info = system_of_arrives (arrives_info info ours)
       keeps1 : (after : Core stub) → ((address : ℕ) → (address < area_of who) ⊎ (area_of who + 832 ≤ address) → after.mem address ≡ core.mem address)
           → KeepsCode layout profile cpu text Then core after
       keeps1 after outside address may =
@@ -418,6 +437,16 @@ mod _ {layout : Layout} {profile : Profile} {cpu : CpuModel} {text : ℕ → ℕ
     pub filled : B.Filled frame core_then.gpr sp rip flags cause code fault core.mem
     pub ours : Ours rest
     pub own_tables : rest.cr3 ≡ Y.root_at 0x40205000
+    -- Strings go forwards, as compiled code expects.
+    pub direction : rest.flags.df ≡ false
+    -- DS, ES, FS and GS have the null selector.
+    pub no_ds : (base : Bits 64) × (rest.ds ≡ Y.null_segment base)
+    pub no_es : (base : Bits 64) × (rest.es ≡ Y.null_segment base)
+    pub no_fs : (base : Bits 64) × (rest.fs ≡ Y.null_segment base)
+    pub no_gs : (base : Bits 64) × (rest.gs ≡ Y.null_segment base)
+    -- The modes of x87 and SSE are those of the area that never changes.
+    pub own_modes : (rest_fresh : Regs) (core_fresh : Core stub) → HoldsState cpu rest_fresh core_fresh core_then.mem 0x4020a000
+        → (without_pointers rest.x87 ≡ without_pointers rest_fresh.x87) × (quiet rest.mxcsr ≡ quiet rest_fresh.mxcsr)
     pub same_perm : core.perm ≡ core_then.perm
     pub kernel_sp : core.gpr 4 ≡ stack + 56
     pub kernel_rbx : core.gpr 3 ≡ word core_then.mem (stack + 40)
@@ -441,7 +470,7 @@ mod _ {layout : Layout} {profile : Profile} {cpu : CpuModel} {text : ℕ → ℕ
   finishes : {Then : Regs → Contents → Type 0} {rest : Regs} {core asked_core : Core stub} {count : ℕ} {Extra : ℕ → Type 0}
       {who frame stack back sp rip flags cause code fault : ℕ}
       → Waiting who frame stack back core.mem
-      → Ours rest
+      → Arrives rest
       → States cpu rest
       → core.perm ≡ layout.permissions
       → Spares Extra stack
@@ -501,6 +530,13 @@ mod _ {layout : Layout} {profile : Profile} {cpu : CpuModel} {text : ℕ → ℕ
             };
             ours = finished.ours;
             own_tables = finished.own_tables;
+            direction = finished.direction;
+            no_ds = finished.no_ds;
+            no_es = finished.no_es;
+            no_fs = finished.no_fs;
+            no_gs = finished.no_gs;
+            own_modes = λ rest_fresh core_fresh holds. finished.own_modes rest_fresh core_fresh
+              (HoldsState_same states.usual (λ place inside. in_areas (0x4020a000 + place) omega omega) holds);
             same_perm = finished.same_perm ∙ same.0;
             kernel_sp = finished.sp;
             kernel_rbx = finished.rbx ∙ stack_word 40 omega;
@@ -518,7 +554,7 @@ mod _ {layout : Layout} {profile : Profile} {cpu : CpuModel} {text : ℕ → ℕ
   -- After a system call, from the kernel's entry `system_call`.
   pub returns_after_call : {Then : Regs → Contents → Type 0} {rest : Regs} {core : Core stub} {count who frame stack back : ℕ}
       → Waiting who frame stack back core.mem
-      → Ours rest
+      → Arrives rest
       → States cpu rest
       → core.perm ≡ layout.permissions
       → ((n : ℕ) → n < 16 → core.gpr n < 2 ^ 64)
@@ -528,7 +564,7 @@ mod _ {layout : Layout} {profile : Profile} {cpu : CpuModel} {text : ℕ → ℕ
           → Row layout profile cpu text Then count rest_after after back)
       → Row layout profile cpu text Then (more 53 count) rest core 0x4010021a
   returns_after_call {Then} {rest} {core} {count} {who} {frame} {stack} waiting ours states same_perm fits goes_on =
-      B.after_call {Then = Then} gate {count = more 21 count} frame stack (area_of who) (kernel_of_ours ours).plain same_perm fits waiting.places (omega waiting.stack_low)
+      B.after_call {Then = Then} gate {count = more 21 count} frame stack (area_of who) (kernel_of_arrives ours).plain same_perm fits waiting.places (omega waiting.stack_low)
         waiting.flag waiting.frame_note waiting.stack_note waiting.area_note λ asked_core same asked filled still.
           finishes {Then = Then} {count = count} waiting ours states same_perm
             (record {
@@ -541,7 +577,7 @@ mod _ {layout : Layout} {profile : Profile} {cpu : CpuModel} {text : ℕ → ℕ
   -- After an exception or an interrupt, from `trap`: seven words lie at `top`, the number of the exception first.
   pub returns_after_trap : {Then : Regs → Contents → Type 0} {rest : Regs} {core : Core stub} {count who frame stack back : ℕ} (top : ℕ)
       → Waiting who frame stack back core.mem
-      → Ours rest
+      → Arrives rest
       → States cpu rest
       → core.perm ≡ layout.permissions
       → ((n : ℕ) → n < 16 → core.gpr n < 2 ^ 64)
@@ -556,7 +592,7 @@ mod _ {layout : Layout} {profile : Profile} {cpu : CpuModel} {text : ℕ → ℕ
           → Row layout profile cpu text Then count rest_after after back)
       → Row layout profile cpu text Then (more 57 count) rest core 0x40100288
   returns_after_trap {Then} {rest} {core} {count} {who} {frame} {stack} top waiting ours states same_perm fits are_bytes pushed stacks at_top from_program goes_on =
-      B.after_trap {Then = Then} gate {count = more 21 count} frame top (area_of who) (system_of_ours ours) (kernel_of_ours ours).plain same_perm fits are_bytes waiting.places pushed at_top from_program
+      B.after_trap {Then = Then} gate {count = more 21 count} frame top (area_of who) (system_of_arrives ours) (kernel_of_arrives ours).plain same_perm fits are_bytes waiting.places pushed at_top from_program
         waiting.frame_note waiting.area_note λ asked_core same asked filled still.
           finishes {Then = Then} {count = count} waiting ours states same_perm
             (record {
