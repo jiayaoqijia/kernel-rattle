@@ -6,6 +6,7 @@
 # runs programs of the archive. PWD=.. is the folder that they begin in, and each other NAME=VALUE goes to their environment.
 # The files that they make go to OUTPUT, a tar archive. Ends with the last program's status.
 # DISK names an image or a device with a FAT volume, whose files the programs find under /disk/.
+# QEMU_OPTIONS has more words for QEMU.
 # With TERMINAL=ROWSxCOLUMNS, this terminal is the programs'. Ctrl-A and then x ends the machine.
 set -u
 kernel=$1 archive=$2 output=$3; shift 3
@@ -26,7 +27,7 @@ disk=(); [ -n "${DISK:-}" ] && disk=(-drive "file=$DISK,if=none,id=disk,format=r
 qemu-system-x86_64 -M pc -cpu "${PROCESSOR:-max}" -m "${MEMORY:-2G}" -nodefaults -display none -no-reboot \
     -kernel "$kernel" -initrd "$archive" -append "$line" -serial "$serial" \
     -chardev file,id=errors,path=/dev/fd/2,append=on -serial chardev:errors -debugcon "file:$output" \
-    "${disk[@]}" -device isa-debug-exit,iobase=0xf4,iosize=4 <"$input"
+    "${disk[@]}" ${QEMU_OPTIONS:-} -device isa-debug-exit,iobase=0xf4,iosize=4 <"$input"
 if [ $(( $? % 2 )) = 0 ]; then echo "run.sh: QEMU didn't end as the kernel ends it" >&2; exit 126; fi
 # The last byte is the status.
 exit "$(tail -c 1 "$output" | od -An -tu1)"

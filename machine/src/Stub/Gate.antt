@@ -1,0 +1,1237 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Made by listing.py from the linked kernel: all bytes of `gate.S` but its last three jumps, and which instruction lies where.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from RattleLemmas.Memory use Permission, can_fetch
+from Ring0.Stub.Step use Code
+from Ring0.Stub.World use Layout
+from X86.Base.Bits use Byte, toNat
+from X86.Config.Config use CpuModel
+from X86.Config.Profile use Profile
+from X86.Init use List, [], true, ◌#◌, ◌++◌, ◌∷◌, ◌≡◌
+from X86.Std.List use drop, get?, length
+from native.Nat use suc-add, zero-add
+from std.Option use none, some
+from std.Path use ap, refl, sym, ◌∙◌
+use Ring0.Stub.Listing as L
+
+abbrev pub base : ℕ
+base = 1074790656
+
+pub bytes : List Byte
+bytes = [
+  0x48 # 8, 0x81 # 8, 0xFE # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x44 # 8, 0x0F # 8, 0x85 # 8, 0x53 # 8, 0x05 # 8, 0x00 # 8, 0x00 # 8, 0x48 # 8, 0x81 # 8, 0xFA # 8,
+  0x00 # 8, 0x60 # 8, 0x40 # 8, 0x00 # 8, 0x0F # 8, 0x85 # 8, 0x46 # 8, 0x05 # 8, 0x00 # 8, 0x00 # 8, 0x48 # 8, 0x83 # 8, 0xF9 # 8, 0x10 # 8, 0x0F # 8, 0x83 # 8,
+  0x3C # 8, 0x05 # 8, 0x00 # 8, 0x00 # 8, 0x49 # 8, 0x81 # 8, 0xF8 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x01 # 8, 0x0F # 8, 0x85 # 8, 0x2F # 8, 0x05 # 8, 0x00 # 8,
+  0x00 # 8, 0x49 # 8, 0x81 # 8, 0xF9 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x3F # 8, 0x0F # 8, 0x85 # 8, 0x22 # 8, 0x05 # 8, 0x00 # 8, 0x00 # 8, 0x80 # 8, 0x7C # 8,
+  0x24 # 8, 0x08 # 8, 0x00 # 8, 0x74 # 8, 0x15 # 8, 0xB8 # 8, 0x30 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0xE6 # 8, 0x43 # 8, 0xB8 # 8, 0x9C # 8, 0x00 # 8, 0x00 # 8,
+  0x00 # 8, 0xE6 # 8, 0x40 # 8, 0xB8 # 8, 0x2E # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0xE6 # 8, 0x40 # 8, 0x69 # 8, 0xC1 # 8, 0x00 # 8, 0x30 # 8, 0x20 # 8, 0x00 # 8,
+  0x48 # 8, 0x01 # 8, 0xC6 # 8, 0xC1 # 8, 0xE1 # 8, 0x0A # 8, 0x81 # 8, 0xC1 # 8, 0x00 # 8, 0x60 # 8, 0x20 # 8, 0x40 # 8, 0x53 # 8, 0x55 # 8, 0x41 # 8, 0x54 # 8,
+  0x41 # 8, 0x55 # 8, 0x41 # 8, 0x56 # 8, 0x41 # 8, 0x57 # 8, 0x48 # 8, 0x89 # 8, 0x24 # 8, 0x25 # 8, 0x68 # 8, 0xE4 # 8, 0x20 # 8, 0x40 # 8, 0x48 # 8, 0x89 # 8,
+  0x24 # 8, 0x25 # 8, 0x04 # 8, 0xE4 # 8, 0x20 # 8, 0x40 # 8, 0x48 # 8, 0x89 # 8, 0x3C # 8, 0x25 # 8, 0x78 # 8, 0xE4 # 8, 0x20 # 8, 0x40 # 8, 0x48 # 8, 0x89 # 8,
+  0x0C # 8, 0x25 # 8, 0x80 # 8, 0xE4 # 8, 0x20 # 8, 0x40 # 8, 0xC6 # 8, 0x04 # 8, 0x25 # 8, 0x88 # 8, 0xE4 # 8, 0x20 # 8, 0x40 # 8, 0x01 # 8, 0xB8 # 8, 0x07 # 8,
+  0x00 # 8, 0x00 # 8, 0x00 # 8, 0x31 # 8, 0xD2 # 8, 0x0F # 8, 0xAE # 8, 0x29 # 8, 0xB9 # 8, 0x00 # 8, 0x01 # 8, 0x00 # 8, 0xC0 # 8, 0x8B # 8, 0x87 # 8, 0xA8 # 8,
+  0x00 # 8, 0x00 # 8, 0x00 # 8, 0x8B # 8, 0x97 # 8, 0xAC # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x0F # 8, 0x30 # 8, 0x0F # 8, 0x22 # 8, 0xDE # 8, 0x6A # 8, 0x1B # 8,
+  0xFF # 8, 0x77 # 8, 0x38 # 8, 0x48 # 8, 0x8B # 8, 0x87 # 8, 0x88 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x25 # 8, 0xD5 # 8, 0x0C # 8, 0x00 # 8, 0x00 # 8, 0x0D # 8,
+  0x02 # 8, 0x02 # 8, 0x00 # 8, 0x00 # 8, 0x50 # 8, 0x6A # 8, 0x23 # 8, 0xFF # 8, 0xB7 # 8, 0x80 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x48 # 8, 0x8B # 8, 0x07 # 8,
+  0x48 # 8, 0x8B # 8, 0x5F # 8, 0x08 # 8, 0x48 # 8, 0x8B # 8, 0x4F # 8, 0x10 # 8, 0x48 # 8, 0x8B # 8, 0x57 # 8, 0x18 # 8, 0x48 # 8, 0x8B # 8, 0x77 # 8, 0x20 # 8,
+  0x48 # 8, 0x8B # 8, 0x6F # 8, 0x30 # 8, 0x4C # 8, 0x8B # 8, 0x47 # 8, 0x40 # 8, 0x4C # 8, 0x8B # 8, 0x4F # 8, 0x48 # 8, 0x4C # 8, 0x8B # 8, 0x57 # 8, 0x50 # 8,
+  0x4C # 8, 0x8B # 8, 0x5F # 8, 0x58 # 8, 0x4C # 8, 0x8B # 8, 0x67 # 8, 0x60 # 8, 0x4C # 8, 0x8B # 8, 0x6F # 8, 0x68 # 8, 0x4C # 8, 0x8B # 8, 0x77 # 8, 0x70 # 8,
+  0x4C # 8, 0x8B # 8, 0x7F # 8, 0x78 # 8, 0x48 # 8, 0x8B # 8, 0x7F # 8, 0x28 # 8, 0x48 # 8, 0xCF # 8, 0x80 # 8, 0x3C # 8, 0x25 # 8, 0x88 # 8, 0xE4 # 8, 0x20 # 8,
+  0x40 # 8, 0x00 # 8, 0x0F # 8, 0x84 # 8, 0x3D # 8, 0x04 # 8, 0x00 # 8, 0x00 # 8, 0x48 # 8, 0x89 # 8, 0x24 # 8, 0x25 # 8, 0x70 # 8, 0xE4 # 8, 0x20 # 8, 0x40 # 8,
+  0x48 # 8, 0x8B # 8, 0x24 # 8, 0x25 # 8, 0x78 # 8, 0xE4 # 8, 0x20 # 8, 0x40 # 8, 0x48 # 8, 0x89 # 8, 0x7C # 8, 0x24 # 8, 0x28 # 8, 0x48 # 8, 0x89 # 8, 0xE7 # 8,
+  0x48 # 8, 0x8B # 8, 0x24 # 8, 0x25 # 8, 0x68 # 8, 0xE4 # 8, 0x20 # 8, 0x40 # 8, 0x48 # 8, 0x89 # 8, 0x07 # 8, 0x48 # 8, 0x89 # 8, 0x8F # 8, 0x80 # 8, 0x00 # 8,
+  0x00 # 8, 0x00 # 8, 0x4C # 8, 0x89 # 8, 0x9F # 8, 0x88 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x48 # 8, 0x8B # 8, 0x04 # 8, 0x25 # 8, 0x70 # 8, 0xE4 # 8, 0x20 # 8,
+  0x40 # 8, 0x48 # 8, 0x89 # 8, 0x47 # 8, 0x38 # 8, 0x48 # 8, 0xC7 # 8, 0x87 # 8, 0x90 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x01 # 8, 0x00 # 8, 0x00 # 8,
+  0x48 # 8, 0xC7 # 8, 0x87 # 8, 0x98 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x48 # 8, 0xC7 # 8, 0x87 # 8, 0xA0 # 8, 0x00 # 8,
+  0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0xEB # 8, 0x4C # 8, 0xF6 # 8, 0x44 # 8, 0x24 # 8, 0x18 # 8, 0x03 # 8, 0x0F # 8, 0x84 # 8, 0xD7 # 8,
+  0x03 # 8, 0x00 # 8, 0x00 # 8, 0x57 # 8, 0x48 # 8, 0x8B # 8, 0x3C # 8, 0x25 # 8, 0x78 # 8, 0xE4 # 8, 0x20 # 8, 0x40 # 8, 0x48 # 8, 0x89 # 8, 0x07 # 8, 0x58 # 8,
+  0x48 # 8, 0x89 # 8, 0x47 # 8, 0x28 # 8, 0x58 # 8, 0x48 # 8, 0x89 # 8, 0x87 # 8, 0x90 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x58 # 8, 0x48 # 8, 0x89 # 8, 0x87 # 8,
+  0x98 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x58 # 8, 0x48 # 8, 0x89 # 8, 0x87 # 8, 0x80 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x58 # 8, 0x58 # 8, 0x48 # 8, 0x89 # 8,
+  0x87 # 8, 0x88 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x58 # 8, 0x48 # 8, 0x89 # 8, 0x47 # 8, 0x38 # 8, 0x0F # 8, 0x20 # 8, 0xD0 # 8, 0x48 # 8, 0x89 # 8, 0x87 # 8,
+  0xA0 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x48 # 8, 0x89 # 8, 0x5F # 8, 0x08 # 8, 0x48 # 8, 0x89 # 8, 0x4F # 8, 0x10 # 8, 0x48 # 8, 0x89 # 8, 0x57 # 8, 0x18 # 8,
+  0x48 # 8, 0x89 # 8, 0x77 # 8, 0x20 # 8, 0x48 # 8, 0x89 # 8, 0x6F # 8, 0x30 # 8, 0x4C # 8, 0x89 # 8, 0x47 # 8, 0x40 # 8, 0x4C # 8, 0x89 # 8, 0x4F # 8, 0x48 # 8,
+  0x4C # 8, 0x89 # 8, 0x57 # 8, 0x50 # 8, 0x4C # 8, 0x89 # 8, 0x5F # 8, 0x58 # 8, 0x4C # 8, 0x89 # 8, 0x67 # 8, 0x60 # 8, 0x4C # 8, 0x89 # 8, 0x6F # 8, 0x68 # 8,
+  0x4C # 8, 0x89 # 8, 0x77 # 8, 0x70 # 8, 0x4C # 8, 0x89 # 8, 0x7F # 8, 0x78 # 8, 0xB8 # 8, 0x07 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x31 # 8, 0xD2 # 8, 0x48 # 8,
+  0x8B # 8, 0x0C # 8, 0x25 # 8, 0x80 # 8, 0xE4 # 8, 0x20 # 8, 0x40 # 8, 0x0F # 8, 0xAE # 8, 0x21 # 8, 0xB8 # 8, 0x00 # 8, 0x50 # 8, 0x20 # 8, 0x40 # 8, 0x0F # 8,
+  0x22 # 8, 0xD8 # 8, 0xC6 # 8, 0x04 # 8, 0x25 # 8, 0x88 # 8, 0xE4 # 8, 0x20 # 8, 0x40 # 8, 0x00 # 8, 0xB8 # 8, 0x07 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0xB9 # 8,
+  0x00 # 8, 0xA0 # 8, 0x20 # 8, 0x40 # 8, 0x0F # 8, 0xAE # 8, 0x29 # 8, 0x31 # 8, 0xC0 # 8, 0x8E # 8, 0xD8 # 8, 0x8E # 8, 0xC0 # 8, 0x8E # 8, 0xE0 # 8, 0x8E # 8,
+  0xE8 # 8, 0xFC # 8, 0x48 # 8, 0x8B # 8, 0x24 # 8, 0x25 # 8, 0x68 # 8, 0xE4 # 8, 0x20 # 8, 0x40 # 8, 0x41 # 8, 0x5F # 8, 0x41 # 8, 0x5E # 8, 0x41 # 8, 0x5D # 8,
+  0x41 # 8, 0x5C # 8, 0x5D # 8, 0x5B # 8, 0xC3 # 8, 0x66 # 8, 0x66 # 8, 0x2E # 8, 0x0F # 8, 0x1F # 8, 0x84 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x00 # 8, 0x6A # 8, 0x00 # 8, 0xE9 # 8, 0x1F # 8, 0xFF # 8, 0xFF # 8, 0xFF # 8, 0x0F # 8, 0x1F # 8, 0x80 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x00 # 8, 0x6A # 8, 0x01 # 8, 0xE9 # 8, 0x0F # 8, 0xFF # 8, 0xFF # 8, 0xFF # 8, 0x0F # 8, 0x1F # 8, 0x80 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x00 # 8, 0x6A # 8, 0x02 # 8, 0xE9 # 8, 0xFF # 8, 0xFE # 8, 0xFF # 8, 0xFF # 8, 0x0F # 8, 0x1F # 8, 0x80 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x00 # 8, 0x6A # 8, 0x03 # 8, 0xE9 # 8, 0xEF # 8, 0xFE # 8, 0xFF # 8, 0xFF # 8, 0x0F # 8, 0x1F # 8, 0x80 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x00 # 8, 0x6A # 8, 0x04 # 8, 0xE9 # 8, 0xDF # 8, 0xFE # 8, 0xFF # 8, 0xFF # 8, 0x0F # 8, 0x1F # 8, 0x80 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x00 # 8, 0x6A # 8, 0x05 # 8, 0xE9 # 8, 0xCF # 8, 0xFE # 8, 0xFF # 8, 0xFF # 8, 0x0F # 8, 0x1F # 8, 0x80 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x00 # 8, 0x6A # 8, 0x06 # 8, 0xE9 # 8, 0xBF # 8, 0xFE # 8, 0xFF # 8, 0xFF # 8, 0x0F # 8, 0x1F # 8, 0x80 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x00 # 8, 0x6A # 8, 0x07 # 8, 0xE9 # 8, 0xAF # 8, 0xFE # 8, 0xFF # 8, 0xFF # 8, 0x0F # 8, 0x1F # 8, 0x80 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x08 # 8, 0xE9 # 8, 0xA1 # 8, 0xFE # 8, 0xFF # 8, 0xFF # 8, 0x66 # 8, 0x0F # 8, 0x1F # 8, 0x84 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x00 # 8, 0x6A # 8, 0x09 # 8, 0xE9 # 8, 0x8F # 8, 0xFE # 8, 0xFF # 8, 0xFF # 8, 0x0F # 8, 0x1F # 8, 0x80 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x0A # 8, 0xE9 # 8, 0x81 # 8, 0xFE # 8, 0xFF # 8, 0xFF # 8, 0x66 # 8, 0x0F # 8, 0x1F # 8, 0x84 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x0B # 8, 0xE9 # 8, 0x71 # 8, 0xFE # 8, 0xFF # 8, 0xFF # 8, 0x66 # 8, 0x0F # 8, 0x1F # 8, 0x84 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x0C # 8, 0xE9 # 8, 0x61 # 8, 0xFE # 8, 0xFF # 8, 0xFF # 8, 0x66 # 8, 0x0F # 8, 0x1F # 8, 0x84 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x0D # 8, 0xE9 # 8, 0x51 # 8, 0xFE # 8, 0xFF # 8, 0xFF # 8, 0x66 # 8, 0x0F # 8, 0x1F # 8, 0x84 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x0E # 8, 0xE9 # 8, 0x41 # 8, 0xFE # 8, 0xFF # 8, 0xFF # 8, 0x66 # 8, 0x0F # 8, 0x1F # 8, 0x84 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x00 # 8, 0x6A # 8, 0x0F # 8, 0xE9 # 8, 0x2F # 8, 0xFE # 8, 0xFF # 8, 0xFF # 8, 0x0F # 8, 0x1F # 8, 0x80 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x00 # 8, 0x6A # 8, 0x10 # 8, 0xE9 # 8, 0x1F # 8, 0xFE # 8, 0xFF # 8, 0xFF # 8, 0x0F # 8, 0x1F # 8, 0x80 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x11 # 8, 0xE9 # 8, 0x11 # 8, 0xFE # 8, 0xFF # 8, 0xFF # 8, 0x66 # 8, 0x0F # 8, 0x1F # 8, 0x84 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x00 # 8, 0x6A # 8, 0x12 # 8, 0xE9 # 8, 0xFF # 8, 0xFD # 8, 0xFF # 8, 0xFF # 8, 0x0F # 8, 0x1F # 8, 0x80 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x00 # 8, 0x6A # 8, 0x13 # 8, 0xE9 # 8, 0xEF # 8, 0xFD # 8, 0xFF # 8, 0xFF # 8, 0x0F # 8, 0x1F # 8, 0x80 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x00 # 8, 0x6A # 8, 0x14 # 8, 0xE9 # 8, 0xDF # 8, 0xFD # 8, 0xFF # 8, 0xFF # 8, 0x0F # 8, 0x1F # 8, 0x80 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x15 # 8, 0xE9 # 8, 0xD1 # 8, 0xFD # 8, 0xFF # 8, 0xFF # 8, 0x66 # 8, 0x0F # 8, 0x1F # 8, 0x84 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x00 # 8, 0x6A # 8, 0x16 # 8, 0xE9 # 8, 0xBF # 8, 0xFD # 8, 0xFF # 8, 0xFF # 8, 0x0F # 8, 0x1F # 8, 0x80 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x00 # 8, 0x6A # 8, 0x17 # 8, 0xE9 # 8, 0xAF # 8, 0xFD # 8, 0xFF # 8, 0xFF # 8, 0x0F # 8, 0x1F # 8, 0x80 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x00 # 8, 0x6A # 8, 0x18 # 8, 0xE9 # 8, 0x9F # 8, 0xFD # 8, 0xFF # 8, 0xFF # 8, 0x0F # 8, 0x1F # 8, 0x80 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x00 # 8, 0x6A # 8, 0x19 # 8, 0xE9 # 8, 0x8F # 8, 0xFD # 8, 0xFF # 8, 0xFF # 8, 0x0F # 8, 0x1F # 8, 0x80 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x00 # 8, 0x6A # 8, 0x1A # 8, 0xE9 # 8, 0x7F # 8, 0xFD # 8, 0xFF # 8, 0xFF # 8, 0x0F # 8, 0x1F # 8, 0x80 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x00 # 8, 0x6A # 8, 0x1B # 8, 0xE9 # 8, 0x6F # 8, 0xFD # 8, 0xFF # 8, 0xFF # 8, 0x0F # 8, 0x1F # 8, 0x80 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x00 # 8, 0x6A # 8, 0x1C # 8, 0xE9 # 8, 0x5F # 8, 0xFD # 8, 0xFF # 8, 0xFF # 8, 0x0F # 8, 0x1F # 8, 0x80 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x1D # 8, 0xE9 # 8, 0x51 # 8, 0xFD # 8, 0xFF # 8, 0xFF # 8, 0x66 # 8, 0x0F # 8, 0x1F # 8, 0x84 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x1E # 8, 0xE9 # 8, 0x41 # 8, 0xFD # 8, 0xFF # 8, 0xFF # 8, 0x66 # 8, 0x0F # 8, 0x1F # 8, 0x84 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x00 # 8, 0x6A # 8, 0x1F # 8, 0xE9 # 8, 0x2F # 8, 0xFD # 8, 0xFF # 8, 0xFF # 8, 0x0F # 8, 0x1F # 8, 0x80 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x00 # 8, 0x6A # 8, 0x20 # 8, 0xE9 # 8, 0x1F # 8, 0xFD # 8, 0xFF # 8, 0xFF # 8, 0x0F # 8, 0x1F # 8, 0x80 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x00 # 8, 0x6A # 8, 0x21 # 8, 0xE9 # 8, 0x0F # 8, 0xFD # 8, 0xFF # 8, 0xFF # 8, 0x0F # 8, 0x1F # 8, 0x80 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x00 # 8, 0x6A # 8, 0x22 # 8, 0xE9 # 8, 0xFF # 8, 0xFC # 8, 0xFF # 8, 0xFF # 8, 0x0F # 8, 0x1F # 8, 0x80 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x00 # 8, 0x6A # 8, 0x23 # 8, 0xE9 # 8, 0xEF # 8, 0xFC # 8, 0xFF # 8, 0xFF # 8, 0x0F # 8, 0x1F # 8, 0x80 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x00 # 8, 0x6A # 8, 0x24 # 8, 0xE9 # 8, 0xDF # 8, 0xFC # 8, 0xFF # 8, 0xFF # 8, 0x0F # 8, 0x1F # 8, 0x80 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x00 # 8, 0x6A # 8, 0x25 # 8, 0xE9 # 8, 0xCF # 8, 0xFC # 8, 0xFF # 8, 0xFF # 8, 0x0F # 8, 0x1F # 8, 0x80 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x00 # 8, 0x6A # 8, 0x26 # 8, 0xE9 # 8, 0xBF # 8, 0xFC # 8, 0xFF # 8, 0xFF # 8, 0x0F # 8, 0x1F # 8, 0x80 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x00 # 8, 0x6A # 8, 0x27 # 8, 0xE9 # 8, 0xAF # 8, 0xFC # 8, 0xFF # 8, 0xFF # 8, 0x0F # 8, 0x1F # 8, 0x80 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x00 # 8, 0x6A # 8, 0x28 # 8, 0xE9 # 8, 0x9F # 8, 0xFC # 8, 0xFF # 8, 0xFF # 8, 0x0F # 8, 0x1F # 8, 0x80 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x00 # 8, 0x6A # 8, 0x29 # 8, 0xE9 # 8, 0x8F # 8, 0xFC # 8, 0xFF # 8, 0xFF # 8, 0x0F # 8, 0x1F # 8, 0x80 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x00 # 8, 0x6A # 8, 0x2A # 8, 0xE9 # 8, 0x7F # 8, 0xFC # 8, 0xFF # 8, 0xFF # 8, 0x0F # 8, 0x1F # 8, 0x80 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x00 # 8, 0x6A # 8, 0x2B # 8, 0xE9 # 8, 0x6F # 8, 0xFC # 8, 0xFF # 8, 0xFF # 8, 0x0F # 8, 0x1F # 8, 0x80 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x00 # 8, 0x6A # 8, 0x2C # 8, 0xE9 # 8, 0x5F # 8, 0xFC # 8, 0xFF # 8, 0xFF # 8, 0x0F # 8, 0x1F # 8, 0x80 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x00 # 8, 0x6A # 8, 0x2D # 8, 0xE9 # 8, 0x4F # 8, 0xFC # 8, 0xFF # 8, 0xFF # 8, 0x0F # 8, 0x1F # 8, 0x80 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x00 # 8, 0x6A # 8, 0x2E # 8, 0xE9 # 8, 0x3F # 8, 0xFC # 8, 0xFF # 8, 0xFF # 8, 0x0F # 8, 0x1F # 8, 0x80 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8,
+  0x6A # 8, 0x00 # 8, 0x6A # 8, 0x2F # 8, 0xE9 # 8, 0x2F # 8, 0xFC # 8, 0xFF # 8, 0xFF # 8, 0x0F # 8, 0x1F # 8, 0x80 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8
+]
+
+-- The linked code lies in memory that may be run, and is what `text` has.
+pub record Gate (layout : Layout) (text : ℕ → ℕ) : Type 0 where
+  pub runs : (index : ℕ) → index < 1376 → can_fetch (layout.permissions (base + index)) ≡ true
+  pub has : (index : ℕ) (byte : Byte) → get? bytes index ≡ some byte → toNat byte ≡ text (base + index)
+
+not_none : {byte : Byte} → none ≡ some byte → ⊥
+not_none same = cc
+
+get-append : (code rest : List Byte) (index : ℕ) (byte : Byte) → get? code index ≡ some byte → get? (code ++ rest) index ≡ some byte
+get-append [] _ zero _ never = absurd (not_none never)
+get-append [] _ (suc _) _ never = absurd (not_none never)
+get-append (_ ∷ _) _ zero _ found = found
+get-append (_ ∷ code) rest (suc index) byte found = get-append code rest index byte found
+
+get-drop : (count : ℕ) (all : List Byte) (index : ℕ) → get? (drop count all) index ≡ get? all (count + index)
+get-drop zero all index = ap (get? all) (sym (zero-add index))
+get-drop (suc count) [] zero = ap (get? []) (sym (suc-add count 0))
+get-drop (suc count) [] (suc index) = ap (get? []) (sym (suc-add count (suc index)))
+get-drop (suc count) (byte ∷ all) index = get-drop count all index ∙ ap (get? (byte ∷ all)) (sym (suc-add count index))
+
+short : (code : List Byte) (index : ℕ) (byte : Byte) → get? code index ≡ some byte → index < length code
+short [] zero _ never = absurd (not_none never)
+short [] (suc _) _ never = absurd (not_none never)
+short (_ ∷ _) zero _ _ = omega
+short (_ ∷ code) (suc index) byte found = omega (short code index byte found)
+
+assoc : (offset index : ℕ) → base + offset + index ≡ base + (offset + index)
+assoc _ _ = omega
+
+mod _ {layout : Layout} {profile : Profile} {cpu : CpuModel} {text : ℕ → ℕ} (gate : Gate layout text) where
+  lies : (offset : ℕ) (code rest : List Byte) → drop offset bytes ≡ code ++ rest → offset + length code ≤ 1376
+      → Code layout profile cpu text (base + offset) code
+  lies offset code rest same fits = record {
+    out = λ index byte found.
+      let all = sym (get-drop offset bytes index) ∙ ap (λ it. get? it index) same ∙ get-append code rest index byte found in
+      rw (assoc offset index) (gate.runs (offset + index) (omega (short code index byte found)), gate.has (offset + index) byte all);
+  }
+  -- cmp rsi,0x44000000
+  pub at_0 : Code layout profile cpu text (base + 0) L.bytes_0
+  unfolding bytes
+  at_0 = lies 0 L.bytes_0 (drop 7 bytes) refl omega
+  -- jne 40100660 <other>
+  pub at_7 : Code layout profile cpu text (base + 7) L.bytes_1
+  unfolding bytes
+  at_7 = lies 7 L.bytes_1 (drop 13 bytes) refl omega
+  -- cmp rdx,0x406000
+  pub at_13 : Code layout profile cpu text (base + 13) L.bytes_2
+  unfolding bytes
+  at_13 = lies 13 L.bytes_2 (drop 20 bytes) refl omega
+  -- jne 40100660 <other>
+  pub at_20 : Code layout profile cpu text (base + 20) L.bytes_3
+  unfolding bytes
+  at_20 = lies 20 L.bytes_3 (drop 26 bytes) refl omega
+  -- cmp rcx,0x10
+  pub at_26 : Code layout profile cpu text (base + 26) L.bytes_4
+  unfolding bytes
+  at_26 = lies 26 L.bytes_4 (drop 30 bytes) refl omega
+  -- jae 40100660 <other>
+  pub at_30 : Code layout profile cpu text (base + 30) L.bytes_5
+  unfolding bytes
+  at_30 = lies 30 L.bytes_5 (drop 36 bytes) refl omega
+  -- cmp r8,0x1000000
+  pub at_36 : Code layout profile cpu text (base + 36) L.bytes_6
+  unfolding bytes
+  at_36 = lies 36 L.bytes_6 (drop 43 bytes) refl omega
+  -- jne 40100660 <other>
+  pub at_43 : Code layout profile cpu text (base + 43) L.bytes_7
+  unfolding bytes
+  at_43 = lies 43 L.bytes_7 (drop 49 bytes) refl omega
+  -- cmp r9,0x3f000000
+  pub at_49 : Code layout profile cpu text (base + 49) L.bytes_8
+  unfolding bytes
+  at_49 = lies 49 L.bytes_8 (drop 56 bytes) refl omega
+  -- jne 40100660 <other>
+  pub at_56 : Code layout profile cpu text (base + 56) L.bytes_9
+  unfolding bytes
+  at_56 = lies 56 L.bytes_9 (drop 62 bytes) refl omega
+  -- cmp BYTE PTR [rsp+0x8],0x0
+  pub at_62 : Code layout profile cpu text (base + 62) L.bytes_10
+  unfolding bytes
+  at_62 = lies 62 L.bytes_10 (drop 67 bytes) refl omega
+  -- je 4010015a <machine_run+0x5a>
+  pub at_67 : Code layout profile cpu text (base + 67) L.bytes_11
+  unfolding bytes
+  at_67 = lies 67 L.bytes_11 (drop 69 bytes) refl omega
+  -- mov eax,0x30
+  pub at_69 : Code layout profile cpu text (base + 69) L.bytes_12
+  unfolding bytes
+  at_69 = lies 69 L.bytes_12 (drop 74 bytes) refl omega
+  -- out 0x43,al
+  pub at_74 : Code layout profile cpu text (base + 74) L.bytes_13
+  unfolding bytes
+  at_74 = lies 74 L.bytes_13 (drop 76 bytes) refl omega
+  -- mov eax,0x9c
+  pub at_76 : Code layout profile cpu text (base + 76) L.bytes_14
+  unfolding bytes
+  at_76 = lies 76 L.bytes_14 (drop 81 bytes) refl omega
+  -- out 0x40,al
+  pub at_81 : Code layout profile cpu text (base + 81) L.bytes_15
+  unfolding bytes
+  at_81 = lies 81 L.bytes_15 (drop 83 bytes) refl omega
+  -- mov eax,0x2e
+  pub at_83 : Code layout profile cpu text (base + 83) L.bytes_16
+  unfolding bytes
+  at_83 = lies 83 L.bytes_16 (drop 88 bytes) refl omega
+  -- out 0x40,al
+  pub at_88 : Code layout profile cpu text (base + 88) L.bytes_15
+  unfolding bytes
+  at_88 = lies 88 L.bytes_15 (drop 90 bytes) refl omega
+  -- imul eax,ecx,0x203000
+  pub at_90 : Code layout profile cpu text (base + 90) L.bytes_17
+  unfolding bytes
+  at_90 = lies 90 L.bytes_17 (drop 96 bytes) refl omega
+  -- add rsi,rax
+  pub at_96 : Code layout profile cpu text (base + 96) L.bytes_18
+  unfolding bytes
+  at_96 = lies 96 L.bytes_18 (drop 99 bytes) refl omega
+  -- shl ecx,0xa
+  pub at_99 : Code layout profile cpu text (base + 99) L.bytes_19
+  unfolding bytes
+  at_99 = lies 99 L.bytes_19 (drop 102 bytes) refl omega
+  -- add ecx,0x40206000
+  pub at_102 : Code layout profile cpu text (base + 102) L.bytes_20
+  unfolding bytes
+  at_102 = lies 102 L.bytes_20 (drop 108 bytes) refl omega
+  -- push rbx
+  pub at_108 : Code layout profile cpu text (base + 108) L.bytes_21
+  unfolding bytes
+  at_108 = lies 108 L.bytes_21 (drop 109 bytes) refl omega
+  -- push rbp
+  pub at_109 : Code layout profile cpu text (base + 109) L.bytes_22
+  unfolding bytes
+  at_109 = lies 109 L.bytes_22 (drop 110 bytes) refl omega
+  -- push r12
+  pub at_110 : Code layout profile cpu text (base + 110) L.bytes_23
+  unfolding bytes
+  at_110 = lies 110 L.bytes_23 (drop 112 bytes) refl omega
+  -- push r13
+  pub at_112 : Code layout profile cpu text (base + 112) L.bytes_24
+  unfolding bytes
+  at_112 = lies 112 L.bytes_24 (drop 114 bytes) refl omega
+  -- push r14
+  pub at_114 : Code layout profile cpu text (base + 114) L.bytes_25
+  unfolding bytes
+  at_114 = lies 114 L.bytes_25 (drop 116 bytes) refl omega
+  -- push r15
+  pub at_116 : Code layout profile cpu text (base + 116) L.bytes_26
+  unfolding bytes
+  at_116 = lies 116 L.bytes_26 (drop 118 bytes) refl omega
+  -- mov QWORD PTR ds:0x4020e468,rsp
+  pub at_118 : Code layout profile cpu text (base + 118) L.bytes_27
+  unfolding bytes
+  at_118 = lies 118 L.bytes_27 (drop 126 bytes) refl omega
+  -- mov QWORD PTR ds:0x4020e404,rsp
+  pub at_126 : Code layout profile cpu text (base + 126) L.bytes_28
+  unfolding bytes
+  at_126 = lies 126 L.bytes_28 (drop 134 bytes) refl omega
+  -- mov QWORD PTR ds:0x4020e478,rdi
+  pub at_134 : Code layout profile cpu text (base + 134) L.bytes_29
+  unfolding bytes
+  at_134 = lies 134 L.bytes_29 (drop 142 bytes) refl omega
+  -- mov QWORD PTR ds:0x4020e480,rcx
+  pub at_142 : Code layout profile cpu text (base + 142) L.bytes_30
+  unfolding bytes
+  at_142 = lies 142 L.bytes_30 (drop 150 bytes) refl omega
+  -- mov BYTE PTR ds:0x4020e488,0x1
+  pub at_150 : Code layout profile cpu text (base + 150) L.bytes_31
+  unfolding bytes
+  at_150 = lies 150 L.bytes_31 (drop 158 bytes) refl omega
+  -- mov eax,0x7
+  pub at_158 : Code layout profile cpu text (base + 158) L.bytes_32
+  unfolding bytes
+  at_158 = lies 158 L.bytes_32 (drop 163 bytes) refl omega
+  -- xor edx,edx
+  pub at_163 : Code layout profile cpu text (base + 163) L.bytes_33
+  unfolding bytes
+  at_163 = lies 163 L.bytes_33 (drop 165 bytes) refl omega
+  -- xrstor [rcx]
+  pub at_165 : Code layout profile cpu text (base + 165) L.bytes_34
+  unfolding bytes
+  at_165 = lies 165 L.bytes_34 (drop 168 bytes) refl omega
+  -- mov ecx,0xc0000100
+  pub at_168 : Code layout profile cpu text (base + 168) L.bytes_35
+  unfolding bytes
+  at_168 = lies 168 L.bytes_35 (drop 173 bytes) refl omega
+  -- mov eax,DWORD PTR [rdi+0xa8]
+  pub at_173 : Code layout profile cpu text (base + 173) L.bytes_36
+  unfolding bytes
+  at_173 = lies 173 L.bytes_36 (drop 179 bytes) refl omega
+  -- mov edx,DWORD PTR [rdi+0xac]
+  pub at_179 : Code layout profile cpu text (base + 179) L.bytes_37
+  unfolding bytes
+  at_179 = lies 179 L.bytes_37 (drop 185 bytes) refl omega
+  -- wrmsr
+  pub at_185 : Code layout profile cpu text (base + 185) L.bytes_38
+  unfolding bytes
+  at_185 = lies 185 L.bytes_38 (drop 187 bytes) refl omega
+  -- mov cr3,rsi
+  pub at_187 : Code layout profile cpu text (base + 187) L.bytes_39
+  unfolding bytes
+  at_187 = lies 187 L.bytes_39 (drop 190 bytes) refl omega
+  -- push 0x1b
+  pub at_190 : Code layout profile cpu text (base + 190) L.bytes_40
+  unfolding bytes
+  at_190 = lies 190 L.bytes_40 (drop 192 bytes) refl omega
+  -- push QWORD PTR [rdi+0x38]
+  pub at_192 : Code layout profile cpu text (base + 192) L.bytes_41
+  unfolding bytes
+  at_192 = lies 192 L.bytes_41 (drop 195 bytes) refl omega
+  -- mov rax,QWORD PTR [rdi+0x88]
+  pub at_195 : Code layout profile cpu text (base + 195) L.bytes_42
+  unfolding bytes
+  at_195 = lies 195 L.bytes_42 (drop 202 bytes) refl omega
+  -- and eax,0xcd5
+  pub at_202 : Code layout profile cpu text (base + 202) L.bytes_43
+  unfolding bytes
+  at_202 = lies 202 L.bytes_43 (drop 207 bytes) refl omega
+  -- or eax,0x202
+  pub at_207 : Code layout profile cpu text (base + 207) L.bytes_44
+  unfolding bytes
+  at_207 = lies 207 L.bytes_44 (drop 212 bytes) refl omega
+  -- push rax
+  pub at_212 : Code layout profile cpu text (base + 212) L.bytes_45
+  unfolding bytes
+  at_212 = lies 212 L.bytes_45 (drop 213 bytes) refl omega
+  -- push 0x23
+  pub at_213 : Code layout profile cpu text (base + 213) L.bytes_46
+  unfolding bytes
+  at_213 = lies 213 L.bytes_46 (drop 215 bytes) refl omega
+  -- push QWORD PTR [rdi+0x80]
+  pub at_215 : Code layout profile cpu text (base + 215) L.bytes_47
+  unfolding bytes
+  at_215 = lies 215 L.bytes_47 (drop 221 bytes) refl omega
+  -- mov rax,QWORD PTR [rdi]
+  pub at_221 : Code layout profile cpu text (base + 221) L.bytes_48
+  unfolding bytes
+  at_221 = lies 221 L.bytes_48 (drop 224 bytes) refl omega
+  -- mov rbx,QWORD PTR [rdi+0x8]
+  pub at_224 : Code layout profile cpu text (base + 224) L.bytes_49
+  unfolding bytes
+  at_224 = lies 224 L.bytes_49 (drop 228 bytes) refl omega
+  -- mov rcx,QWORD PTR [rdi+0x10]
+  pub at_228 : Code layout profile cpu text (base + 228) L.bytes_50
+  unfolding bytes
+  at_228 = lies 228 L.bytes_50 (drop 232 bytes) refl omega
+  -- mov rdx,QWORD PTR [rdi+0x18]
+  pub at_232 : Code layout profile cpu text (base + 232) L.bytes_51
+  unfolding bytes
+  at_232 = lies 232 L.bytes_51 (drop 236 bytes) refl omega
+  -- mov rsi,QWORD PTR [rdi+0x20]
+  pub at_236 : Code layout profile cpu text (base + 236) L.bytes_52
+  unfolding bytes
+  at_236 = lies 236 L.bytes_52 (drop 240 bytes) refl omega
+  -- mov rbp,QWORD PTR [rdi+0x30]
+  pub at_240 : Code layout profile cpu text (base + 240) L.bytes_53
+  unfolding bytes
+  at_240 = lies 240 L.bytes_53 (drop 244 bytes) refl omega
+  -- mov r8,QWORD PTR [rdi+0x40]
+  pub at_244 : Code layout profile cpu text (base + 244) L.bytes_54
+  unfolding bytes
+  at_244 = lies 244 L.bytes_54 (drop 248 bytes) refl omega
+  -- mov r9,QWORD PTR [rdi+0x48]
+  pub at_248 : Code layout profile cpu text (base + 248) L.bytes_55
+  unfolding bytes
+  at_248 = lies 248 L.bytes_55 (drop 252 bytes) refl omega
+  -- mov r10,QWORD PTR [rdi+0x50]
+  pub at_252 : Code layout profile cpu text (base + 252) L.bytes_56
+  unfolding bytes
+  at_252 = lies 252 L.bytes_56 (drop 256 bytes) refl omega
+  -- mov r11,QWORD PTR [rdi+0x58]
+  pub at_256 : Code layout profile cpu text (base + 256) L.bytes_57
+  unfolding bytes
+  at_256 = lies 256 L.bytes_57 (drop 260 bytes) refl omega
+  -- mov r12,QWORD PTR [rdi+0x60]
+  pub at_260 : Code layout profile cpu text (base + 260) L.bytes_58
+  unfolding bytes
+  at_260 = lies 260 L.bytes_58 (drop 264 bytes) refl omega
+  -- mov r13,QWORD PTR [rdi+0x68]
+  pub at_264 : Code layout profile cpu text (base + 264) L.bytes_59
+  unfolding bytes
+  at_264 = lies 264 L.bytes_59 (drop 268 bytes) refl omega
+  -- mov r14,QWORD PTR [rdi+0x70]
+  pub at_268 : Code layout profile cpu text (base + 268) L.bytes_60
+  unfolding bytes
+  at_268 = lies 268 L.bytes_60 (drop 272 bytes) refl omega
+  -- mov r15,QWORD PTR [rdi+0x78]
+  pub at_272 : Code layout profile cpu text (base + 272) L.bytes_61
+  unfolding bytes
+  at_272 = lies 272 L.bytes_61 (drop 276 bytes) refl omega
+  -- mov rdi,QWORD PTR [rdi+0x28]
+  pub at_276 : Code layout profile cpu text (base + 276) L.bytes_62
+  unfolding bytes
+  at_276 = lies 276 L.bytes_62 (drop 280 bytes) refl omega
+  -- iretq
+  pub at_280 : Code layout profile cpu text (base + 280) L.bytes_63
+  unfolding bytes
+  at_280 = lies 280 L.bytes_63 (drop 282 bytes) refl omega
+  -- cmp BYTE PTR ds:0x4020e488,0x0
+  pub at_282 : Code layout profile cpu text (base + 282) L.bytes_64
+  unfolding bytes
+  at_282 = lies 282 L.bytes_64 (drop 290 bytes) refl omega
+  -- je 40100665 <runtime>
+  pub at_290 : Code layout profile cpu text (base + 290) L.bytes_65
+  unfolding bytes
+  at_290 = lies 290 L.bytes_65 (drop 296 bytes) refl omega
+  -- mov QWORD PTR ds:0x4020e470,rsp
+  pub at_296 : Code layout profile cpu text (base + 296) L.bytes_66
+  unfolding bytes
+  at_296 = lies 296 L.bytes_66 (drop 304 bytes) refl omega
+  -- mov rsp,QWORD PTR ds:0x4020e478
+  pub at_304 : Code layout profile cpu text (base + 304) L.bytes_67
+  unfolding bytes
+  at_304 = lies 304 L.bytes_67 (drop 312 bytes) refl omega
+  -- mov QWORD PTR [rsp+0x28],rdi
+  pub at_312 : Code layout profile cpu text (base + 312) L.bytes_68
+  unfolding bytes
+  at_312 = lies 312 L.bytes_68 (drop 317 bytes) refl omega
+  -- mov rdi,rsp
+  pub at_317 : Code layout profile cpu text (base + 317) L.bytes_69
+  unfolding bytes
+  at_317 = lies 317 L.bytes_69 (drop 320 bytes) refl omega
+  -- mov rsp,QWORD PTR ds:0x4020e468
+  pub at_320 : Code layout profile cpu text (base + 320) L.bytes_70
+  unfolding bytes
+  at_320 = lies 320 L.bytes_70 (drop 328 bytes) refl omega
+  -- mov QWORD PTR [rdi],rax
+  pub at_328 : Code layout profile cpu text (base + 328) L.bytes_71
+  unfolding bytes
+  at_328 = lies 328 L.bytes_71 (drop 331 bytes) refl omega
+  -- mov QWORD PTR [rdi+0x80],rcx
+  pub at_331 : Code layout profile cpu text (base + 331) L.bytes_72
+  unfolding bytes
+  at_331 = lies 331 L.bytes_72 (drop 338 bytes) refl omega
+  -- mov QWORD PTR [rdi+0x88],r11
+  pub at_338 : Code layout profile cpu text (base + 338) L.bytes_73
+  unfolding bytes
+  at_338 = lies 338 L.bytes_73 (drop 345 bytes) refl omega
+  -- mov rax,QWORD PTR ds:0x4020e470
+  pub at_345 : Code layout profile cpu text (base + 345) L.bytes_74
+  unfolding bytes
+  at_345 = lies 345 L.bytes_74 (drop 353 bytes) refl omega
+  -- mov QWORD PTR [rdi+0x38],rax
+  pub at_353 : Code layout profile cpu text (base + 353) L.bytes_75
+  unfolding bytes
+  at_353 = lies 353 L.bytes_75 (drop 357 bytes) refl omega
+  -- mov QWORD PTR [rdi+0x90],0x100
+  pub at_357 : Code layout profile cpu text (base + 357) L.bytes_76
+  unfolding bytes
+  at_357 = lies 357 L.bytes_76 (drop 368 bytes) refl omega
+  -- mov QWORD PTR [rdi+0x98],0x0
+  pub at_368 : Code layout profile cpu text (base + 368) L.bytes_77
+  unfolding bytes
+  at_368 = lies 368 L.bytes_77 (drop 379 bytes) refl omega
+  -- mov QWORD PTR [rdi+0xa0],0x0
+  pub at_379 : Code layout profile cpu text (base + 379) L.bytes_78
+  unfolding bytes
+  at_379 = lies 379 L.bytes_78 (drop 390 bytes) refl omega
+  -- jmp 401002d4 <leave>
+  pub at_390 : Code layout profile cpu text (base + 390) L.bytes_79
+  unfolding bytes
+  at_390 = lies 390 L.bytes_79 (drop 392 bytes) refl omega
+  -- test BYTE PTR [rsp+0x18],0x3
+  pub at_392 : Code layout profile cpu text (base + 392) L.bytes_80
+  unfolding bytes
+  at_392 = lies 392 L.bytes_80 (drop 397 bytes) refl omega
+  -- je 4010066a <kernel_trap>
+  pub at_397 : Code layout profile cpu text (base + 397) L.bytes_81
+  unfolding bytes
+  at_397 = lies 397 L.bytes_81 (drop 403 bytes) refl omega
+  -- push rdi
+  pub at_403 : Code layout profile cpu text (base + 403) L.bytes_82
+  unfolding bytes
+  at_403 = lies 403 L.bytes_82 (drop 404 bytes) refl omega
+  -- mov rdi,QWORD PTR ds:0x4020e478
+  pub at_404 : Code layout profile cpu text (base + 404) L.bytes_83
+  unfolding bytes
+  at_404 = lies 404 L.bytes_83 (drop 412 bytes) refl omega
+  -- mov QWORD PTR [rdi],rax
+  pub at_412 : Code layout profile cpu text (base + 412) L.bytes_71
+  unfolding bytes
+  at_412 = lies 412 L.bytes_71 (drop 415 bytes) refl omega
+  -- pop rax
+  pub at_415 : Code layout profile cpu text (base + 415) L.bytes_84
+  unfolding bytes
+  at_415 = lies 415 L.bytes_84 (drop 416 bytes) refl omega
+  -- mov QWORD PTR [rdi+0x28],rax
+  pub at_416 : Code layout profile cpu text (base + 416) L.bytes_85
+  unfolding bytes
+  at_416 = lies 416 L.bytes_85 (drop 420 bytes) refl omega
+  -- pop rax
+  pub at_420 : Code layout profile cpu text (base + 420) L.bytes_84
+  unfolding bytes
+  at_420 = lies 420 L.bytes_84 (drop 421 bytes) refl omega
+  -- mov QWORD PTR [rdi+0x90],rax
+  pub at_421 : Code layout profile cpu text (base + 421) L.bytes_86
+  unfolding bytes
+  at_421 = lies 421 L.bytes_86 (drop 428 bytes) refl omega
+  -- pop rax
+  pub at_428 : Code layout profile cpu text (base + 428) L.bytes_84
+  unfolding bytes
+  at_428 = lies 428 L.bytes_84 (drop 429 bytes) refl omega
+  -- mov QWORD PTR [rdi+0x98],rax
+  pub at_429 : Code layout profile cpu text (base + 429) L.bytes_87
+  unfolding bytes
+  at_429 = lies 429 L.bytes_87 (drop 436 bytes) refl omega
+  -- pop rax
+  pub at_436 : Code layout profile cpu text (base + 436) L.bytes_84
+  unfolding bytes
+  at_436 = lies 436 L.bytes_84 (drop 437 bytes) refl omega
+  -- mov QWORD PTR [rdi+0x80],rax
+  pub at_437 : Code layout profile cpu text (base + 437) L.bytes_88
+  unfolding bytes
+  at_437 = lies 437 L.bytes_88 (drop 444 bytes) refl omega
+  -- pop rax
+  pub at_444 : Code layout profile cpu text (base + 444) L.bytes_84
+  unfolding bytes
+  at_444 = lies 444 L.bytes_84 (drop 445 bytes) refl omega
+  -- pop rax
+  pub at_445 : Code layout profile cpu text (base + 445) L.bytes_84
+  unfolding bytes
+  at_445 = lies 445 L.bytes_84 (drop 446 bytes) refl omega
+  -- mov QWORD PTR [rdi+0x88],rax
+  pub at_446 : Code layout profile cpu text (base + 446) L.bytes_89
+  unfolding bytes
+  at_446 = lies 446 L.bytes_89 (drop 453 bytes) refl omega
+  -- pop rax
+  pub at_453 : Code layout profile cpu text (base + 453) L.bytes_84
+  unfolding bytes
+  at_453 = lies 453 L.bytes_84 (drop 454 bytes) refl omega
+  -- mov QWORD PTR [rdi+0x38],rax
+  pub at_454 : Code layout profile cpu text (base + 454) L.bytes_75
+  unfolding bytes
+  at_454 = lies 454 L.bytes_75 (drop 458 bytes) refl omega
+  -- mov rax,cr2
+  pub at_458 : Code layout profile cpu text (base + 458) L.bytes_90
+  unfolding bytes
+  at_458 = lies 458 L.bytes_90 (drop 461 bytes) refl omega
+  -- mov QWORD PTR [rdi+0xa0],rax
+  pub at_461 : Code layout profile cpu text (base + 461) L.bytes_91
+  unfolding bytes
+  at_461 = lies 461 L.bytes_91 (drop 468 bytes) refl omega
+  -- mov QWORD PTR [rdi+0x8],rbx
+  pub at_468 : Code layout profile cpu text (base + 468) L.bytes_92
+  unfolding bytes
+  at_468 = lies 468 L.bytes_92 (drop 472 bytes) refl omega
+  -- mov QWORD PTR [rdi+0x10],rcx
+  pub at_472 : Code layout profile cpu text (base + 472) L.bytes_93
+  unfolding bytes
+  at_472 = lies 472 L.bytes_93 (drop 476 bytes) refl omega
+  -- mov QWORD PTR [rdi+0x18],rdx
+  pub at_476 : Code layout profile cpu text (base + 476) L.bytes_94
+  unfolding bytes
+  at_476 = lies 476 L.bytes_94 (drop 480 bytes) refl omega
+  -- mov QWORD PTR [rdi+0x20],rsi
+  pub at_480 : Code layout profile cpu text (base + 480) L.bytes_95
+  unfolding bytes
+  at_480 = lies 480 L.bytes_95 (drop 484 bytes) refl omega
+  -- mov QWORD PTR [rdi+0x30],rbp
+  pub at_484 : Code layout profile cpu text (base + 484) L.bytes_96
+  unfolding bytes
+  at_484 = lies 484 L.bytes_96 (drop 488 bytes) refl omega
+  -- mov QWORD PTR [rdi+0x40],r8
+  pub at_488 : Code layout profile cpu text (base + 488) L.bytes_97
+  unfolding bytes
+  at_488 = lies 488 L.bytes_97 (drop 492 bytes) refl omega
+  -- mov QWORD PTR [rdi+0x48],r9
+  pub at_492 : Code layout profile cpu text (base + 492) L.bytes_98
+  unfolding bytes
+  at_492 = lies 492 L.bytes_98 (drop 496 bytes) refl omega
+  -- mov QWORD PTR [rdi+0x50],r10
+  pub at_496 : Code layout profile cpu text (base + 496) L.bytes_99
+  unfolding bytes
+  at_496 = lies 496 L.bytes_99 (drop 500 bytes) refl omega
+  -- mov QWORD PTR [rdi+0x58],r11
+  pub at_500 : Code layout profile cpu text (base + 500) L.bytes_100
+  unfolding bytes
+  at_500 = lies 500 L.bytes_100 (drop 504 bytes) refl omega
+  -- mov QWORD PTR [rdi+0x60],r12
+  pub at_504 : Code layout profile cpu text (base + 504) L.bytes_101
+  unfolding bytes
+  at_504 = lies 504 L.bytes_101 (drop 508 bytes) refl omega
+  -- mov QWORD PTR [rdi+0x68],r13
+  pub at_508 : Code layout profile cpu text (base + 508) L.bytes_102
+  unfolding bytes
+  at_508 = lies 508 L.bytes_102 (drop 512 bytes) refl omega
+  -- mov QWORD PTR [rdi+0x70],r14
+  pub at_512 : Code layout profile cpu text (base + 512) L.bytes_103
+  unfolding bytes
+  at_512 = lies 512 L.bytes_103 (drop 516 bytes) refl omega
+  -- mov QWORD PTR [rdi+0x78],r15
+  pub at_516 : Code layout profile cpu text (base + 516) L.bytes_104
+  unfolding bytes
+  at_516 = lies 516 L.bytes_104 (drop 520 bytes) refl omega
+  -- mov eax,0x7
+  pub at_520 : Code layout profile cpu text (base + 520) L.bytes_32
+  unfolding bytes
+  at_520 = lies 520 L.bytes_32 (drop 525 bytes) refl omega
+  -- xor edx,edx
+  pub at_525 : Code layout profile cpu text (base + 525) L.bytes_33
+  unfolding bytes
+  at_525 = lies 525 L.bytes_33 (drop 527 bytes) refl omega
+  -- mov rcx,QWORD PTR ds:0x4020e480
+  pub at_527 : Code layout profile cpu text (base + 527) L.bytes_105
+  unfolding bytes
+  at_527 = lies 527 L.bytes_105 (drop 535 bytes) refl omega
+  -- xsave [rcx]
+  pub at_535 : Code layout profile cpu text (base + 535) L.bytes_106
+  unfolding bytes
+  at_535 = lies 535 L.bytes_106 (drop 538 bytes) refl omega
+  -- mov eax,0x40205000
+  pub at_538 : Code layout profile cpu text (base + 538) L.bytes_107
+  unfolding bytes
+  at_538 = lies 538 L.bytes_107 (drop 543 bytes) refl omega
+  -- mov cr3,rax
+  pub at_543 : Code layout profile cpu text (base + 543) L.bytes_108
+  unfolding bytes
+  at_543 = lies 543 L.bytes_108 (drop 546 bytes) refl omega
+  -- mov BYTE PTR ds:0x4020e488,0x0
+  pub at_546 : Code layout profile cpu text (base + 546) L.bytes_109
+  unfolding bytes
+  at_546 = lies 546 L.bytes_109 (drop 554 bytes) refl omega
+  -- mov eax,0x7
+  pub at_554 : Code layout profile cpu text (base + 554) L.bytes_32
+  unfolding bytes
+  at_554 = lies 554 L.bytes_32 (drop 559 bytes) refl omega
+  -- mov ecx,0x4020a000
+  pub at_559 : Code layout profile cpu text (base + 559) L.bytes_110
+  unfolding bytes
+  at_559 = lies 559 L.bytes_110 (drop 564 bytes) refl omega
+  -- xrstor [rcx]
+  pub at_564 : Code layout profile cpu text (base + 564) L.bytes_34
+  unfolding bytes
+  at_564 = lies 564 L.bytes_34 (drop 567 bytes) refl omega
+  -- xor eax,eax
+  pub at_567 : Code layout profile cpu text (base + 567) L.bytes_111
+  unfolding bytes
+  at_567 = lies 567 L.bytes_111 (drop 569 bytes) refl omega
+  -- mov ds,eax
+  pub at_569 : Code layout profile cpu text (base + 569) L.bytes_112
+  unfolding bytes
+  at_569 = lies 569 L.bytes_112 (drop 571 bytes) refl omega
+  -- mov es,eax
+  pub at_571 : Code layout profile cpu text (base + 571) L.bytes_113
+  unfolding bytes
+  at_571 = lies 571 L.bytes_113 (drop 573 bytes) refl omega
+  -- mov fs,eax
+  pub at_573 : Code layout profile cpu text (base + 573) L.bytes_114
+  unfolding bytes
+  at_573 = lies 573 L.bytes_114 (drop 575 bytes) refl omega
+  -- mov gs,eax
+  pub at_575 : Code layout profile cpu text (base + 575) L.bytes_115
+  unfolding bytes
+  at_575 = lies 575 L.bytes_115 (drop 577 bytes) refl omega
+  -- cld
+  pub at_577 : Code layout profile cpu text (base + 577) L.bytes_116
+  unfolding bytes
+  at_577 = lies 577 L.bytes_116 (drop 578 bytes) refl omega
+  -- mov rsp,QWORD PTR ds:0x4020e468
+  pub at_578 : Code layout profile cpu text (base + 578) L.bytes_70
+  unfolding bytes
+  at_578 = lies 578 L.bytes_70 (drop 586 bytes) refl omega
+  -- pop r15
+  pub at_586 : Code layout profile cpu text (base + 586) L.bytes_117
+  unfolding bytes
+  at_586 = lies 586 L.bytes_117 (drop 588 bytes) refl omega
+  -- pop r14
+  pub at_588 : Code layout profile cpu text (base + 588) L.bytes_118
+  unfolding bytes
+  at_588 = lies 588 L.bytes_118 (drop 590 bytes) refl omega
+  -- pop r13
+  pub at_590 : Code layout profile cpu text (base + 590) L.bytes_119
+  unfolding bytes
+  at_590 = lies 590 L.bytes_119 (drop 592 bytes) refl omega
+  -- pop r12
+  pub at_592 : Code layout profile cpu text (base + 592) L.bytes_120
+  unfolding bytes
+  at_592 = lies 592 L.bytes_120 (drop 594 bytes) refl omega
+  -- pop rbp
+  pub at_594 : Code layout profile cpu text (base + 594) L.bytes_121
+  unfolding bytes
+  at_594 = lies 594 L.bytes_121 (drop 595 bytes) refl omega
+  -- pop rbx
+  pub at_595 : Code layout profile cpu text (base + 595) L.bytes_122
+  unfolding bytes
+  at_595 = lies 595 L.bytes_122 (drop 596 bytes) refl omega
+  -- ret
+  pub at_596 : Code layout profile cpu text (base + 596) L.bytes_123
+  unfolding bytes
+  at_596 = lies 596 L.bytes_123 (drop 597 bytes) refl omega
+  -- push 0x0
+  pub at_608 : Code layout profile cpu text (base + 608) L.bytes_124
+  unfolding bytes
+  at_608 = lies 608 L.bytes_124 (drop 610 bytes) refl omega
+  -- push 0x0
+  pub at_610 : Code layout profile cpu text (base + 610) L.bytes_124
+  unfolding bytes
+  at_610 = lies 610 L.bytes_124 (drop 612 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_612 : Code layout profile cpu text (base + 612) L.bytes_125
+  unfolding bytes
+  at_612 = lies 612 L.bytes_125 (drop 617 bytes) refl omega
+  -- push 0x0
+  pub at_624 : Code layout profile cpu text (base + 624) L.bytes_124
+  unfolding bytes
+  at_624 = lies 624 L.bytes_124 (drop 626 bytes) refl omega
+  -- push 0x1
+  pub at_626 : Code layout profile cpu text (base + 626) L.bytes_127
+  unfolding bytes
+  at_626 = lies 626 L.bytes_127 (drop 628 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_628 : Code layout profile cpu text (base + 628) L.bytes_128
+  unfolding bytes
+  at_628 = lies 628 L.bytes_128 (drop 633 bytes) refl omega
+  -- push 0x0
+  pub at_640 : Code layout profile cpu text (base + 640) L.bytes_124
+  unfolding bytes
+  at_640 = lies 640 L.bytes_124 (drop 642 bytes) refl omega
+  -- push 0x2
+  pub at_642 : Code layout profile cpu text (base + 642) L.bytes_129
+  unfolding bytes
+  at_642 = lies 642 L.bytes_129 (drop 644 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_644 : Code layout profile cpu text (base + 644) L.bytes_130
+  unfolding bytes
+  at_644 = lies 644 L.bytes_130 (drop 649 bytes) refl omega
+  -- push 0x0
+  pub at_656 : Code layout profile cpu text (base + 656) L.bytes_124
+  unfolding bytes
+  at_656 = lies 656 L.bytes_124 (drop 658 bytes) refl omega
+  -- push 0x3
+  pub at_658 : Code layout profile cpu text (base + 658) L.bytes_131
+  unfolding bytes
+  at_658 = lies 658 L.bytes_131 (drop 660 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_660 : Code layout profile cpu text (base + 660) L.bytes_132
+  unfolding bytes
+  at_660 = lies 660 L.bytes_132 (drop 665 bytes) refl omega
+  -- push 0x0
+  pub at_672 : Code layout profile cpu text (base + 672) L.bytes_124
+  unfolding bytes
+  at_672 = lies 672 L.bytes_124 (drop 674 bytes) refl omega
+  -- push 0x4
+  pub at_674 : Code layout profile cpu text (base + 674) L.bytes_133
+  unfolding bytes
+  at_674 = lies 674 L.bytes_133 (drop 676 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_676 : Code layout profile cpu text (base + 676) L.bytes_134
+  unfolding bytes
+  at_676 = lies 676 L.bytes_134 (drop 681 bytes) refl omega
+  -- push 0x0
+  pub at_688 : Code layout profile cpu text (base + 688) L.bytes_124
+  unfolding bytes
+  at_688 = lies 688 L.bytes_124 (drop 690 bytes) refl omega
+  -- push 0x5
+  pub at_690 : Code layout profile cpu text (base + 690) L.bytes_135
+  unfolding bytes
+  at_690 = lies 690 L.bytes_135 (drop 692 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_692 : Code layout profile cpu text (base + 692) L.bytes_136
+  unfolding bytes
+  at_692 = lies 692 L.bytes_136 (drop 697 bytes) refl omega
+  -- push 0x0
+  pub at_704 : Code layout profile cpu text (base + 704) L.bytes_124
+  unfolding bytes
+  at_704 = lies 704 L.bytes_124 (drop 706 bytes) refl omega
+  -- push 0x6
+  pub at_706 : Code layout profile cpu text (base + 706) L.bytes_137
+  unfolding bytes
+  at_706 = lies 706 L.bytes_137 (drop 708 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_708 : Code layout profile cpu text (base + 708) L.bytes_138
+  unfolding bytes
+  at_708 = lies 708 L.bytes_138 (drop 713 bytes) refl omega
+  -- push 0x0
+  pub at_720 : Code layout profile cpu text (base + 720) L.bytes_124
+  unfolding bytes
+  at_720 = lies 720 L.bytes_124 (drop 722 bytes) refl omega
+  -- push 0x7
+  pub at_722 : Code layout profile cpu text (base + 722) L.bytes_139
+  unfolding bytes
+  at_722 = lies 722 L.bytes_139 (drop 724 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_724 : Code layout profile cpu text (base + 724) L.bytes_140
+  unfolding bytes
+  at_724 = lies 724 L.bytes_140 (drop 729 bytes) refl omega
+  -- push 0x8
+  pub at_736 : Code layout profile cpu text (base + 736) L.bytes_141
+  unfolding bytes
+  at_736 = lies 736 L.bytes_141 (drop 738 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_738 : Code layout profile cpu text (base + 738) L.bytes_142
+  unfolding bytes
+  at_738 = lies 738 L.bytes_142 (drop 743 bytes) refl omega
+  -- push 0x0
+  pub at_752 : Code layout profile cpu text (base + 752) L.bytes_124
+  unfolding bytes
+  at_752 = lies 752 L.bytes_124 (drop 754 bytes) refl omega
+  -- push 0x9
+  pub at_754 : Code layout profile cpu text (base + 754) L.bytes_143
+  unfolding bytes
+  at_754 = lies 754 L.bytes_143 (drop 756 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_756 : Code layout profile cpu text (base + 756) L.bytes_144
+  unfolding bytes
+  at_756 = lies 756 L.bytes_144 (drop 761 bytes) refl omega
+  -- push 0xa
+  pub at_768 : Code layout profile cpu text (base + 768) L.bytes_145
+  unfolding bytes
+  at_768 = lies 768 L.bytes_145 (drop 770 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_770 : Code layout profile cpu text (base + 770) L.bytes_146
+  unfolding bytes
+  at_770 = lies 770 L.bytes_146 (drop 775 bytes) refl omega
+  -- push 0xb
+  pub at_784 : Code layout profile cpu text (base + 784) L.bytes_147
+  unfolding bytes
+  at_784 = lies 784 L.bytes_147 (drop 786 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_786 : Code layout profile cpu text (base + 786) L.bytes_148
+  unfolding bytes
+  at_786 = lies 786 L.bytes_148 (drop 791 bytes) refl omega
+  -- push 0xc
+  pub at_800 : Code layout profile cpu text (base + 800) L.bytes_149
+  unfolding bytes
+  at_800 = lies 800 L.bytes_149 (drop 802 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_802 : Code layout profile cpu text (base + 802) L.bytes_150
+  unfolding bytes
+  at_802 = lies 802 L.bytes_150 (drop 807 bytes) refl omega
+  -- push 0xd
+  pub at_816 : Code layout profile cpu text (base + 816) L.bytes_151
+  unfolding bytes
+  at_816 = lies 816 L.bytes_151 (drop 818 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_818 : Code layout profile cpu text (base + 818) L.bytes_152
+  unfolding bytes
+  at_818 = lies 818 L.bytes_152 (drop 823 bytes) refl omega
+  -- push 0xe
+  pub at_832 : Code layout profile cpu text (base + 832) L.bytes_153
+  unfolding bytes
+  at_832 = lies 832 L.bytes_153 (drop 834 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_834 : Code layout profile cpu text (base + 834) L.bytes_154
+  unfolding bytes
+  at_834 = lies 834 L.bytes_154 (drop 839 bytes) refl omega
+  -- push 0x0
+  pub at_848 : Code layout profile cpu text (base + 848) L.bytes_124
+  unfolding bytes
+  at_848 = lies 848 L.bytes_124 (drop 850 bytes) refl omega
+  -- push 0xf
+  pub at_850 : Code layout profile cpu text (base + 850) L.bytes_155
+  unfolding bytes
+  at_850 = lies 850 L.bytes_155 (drop 852 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_852 : Code layout profile cpu text (base + 852) L.bytes_156
+  unfolding bytes
+  at_852 = lies 852 L.bytes_156 (drop 857 bytes) refl omega
+  -- push 0x0
+  pub at_864 : Code layout profile cpu text (base + 864) L.bytes_124
+  unfolding bytes
+  at_864 = lies 864 L.bytes_124 (drop 866 bytes) refl omega
+  -- push 0x10
+  pub at_866 : Code layout profile cpu text (base + 866) L.bytes_157
+  unfolding bytes
+  at_866 = lies 866 L.bytes_157 (drop 868 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_868 : Code layout profile cpu text (base + 868) L.bytes_158
+  unfolding bytes
+  at_868 = lies 868 L.bytes_158 (drop 873 bytes) refl omega
+  -- push 0x11
+  pub at_880 : Code layout profile cpu text (base + 880) L.bytes_159
+  unfolding bytes
+  at_880 = lies 880 L.bytes_159 (drop 882 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_882 : Code layout profile cpu text (base + 882) L.bytes_160
+  unfolding bytes
+  at_882 = lies 882 L.bytes_160 (drop 887 bytes) refl omega
+  -- push 0x0
+  pub at_896 : Code layout profile cpu text (base + 896) L.bytes_124
+  unfolding bytes
+  at_896 = lies 896 L.bytes_124 (drop 898 bytes) refl omega
+  -- push 0x12
+  pub at_898 : Code layout profile cpu text (base + 898) L.bytes_161
+  unfolding bytes
+  at_898 = lies 898 L.bytes_161 (drop 900 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_900 : Code layout profile cpu text (base + 900) L.bytes_162
+  unfolding bytes
+  at_900 = lies 900 L.bytes_162 (drop 905 bytes) refl omega
+  -- push 0x0
+  pub at_912 : Code layout profile cpu text (base + 912) L.bytes_124
+  unfolding bytes
+  at_912 = lies 912 L.bytes_124 (drop 914 bytes) refl omega
+  -- push 0x13
+  pub at_914 : Code layout profile cpu text (base + 914) L.bytes_163
+  unfolding bytes
+  at_914 = lies 914 L.bytes_163 (drop 916 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_916 : Code layout profile cpu text (base + 916) L.bytes_164
+  unfolding bytes
+  at_916 = lies 916 L.bytes_164 (drop 921 bytes) refl omega
+  -- push 0x0
+  pub at_928 : Code layout profile cpu text (base + 928) L.bytes_124
+  unfolding bytes
+  at_928 = lies 928 L.bytes_124 (drop 930 bytes) refl omega
+  -- push 0x14
+  pub at_930 : Code layout profile cpu text (base + 930) L.bytes_165
+  unfolding bytes
+  at_930 = lies 930 L.bytes_165 (drop 932 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_932 : Code layout profile cpu text (base + 932) L.bytes_166
+  unfolding bytes
+  at_932 = lies 932 L.bytes_166 (drop 937 bytes) refl omega
+  -- push 0x15
+  pub at_944 : Code layout profile cpu text (base + 944) L.bytes_167
+  unfolding bytes
+  at_944 = lies 944 L.bytes_167 (drop 946 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_946 : Code layout profile cpu text (base + 946) L.bytes_168
+  unfolding bytes
+  at_946 = lies 946 L.bytes_168 (drop 951 bytes) refl omega
+  -- push 0x0
+  pub at_960 : Code layout profile cpu text (base + 960) L.bytes_124
+  unfolding bytes
+  at_960 = lies 960 L.bytes_124 (drop 962 bytes) refl omega
+  -- push 0x16
+  pub at_962 : Code layout profile cpu text (base + 962) L.bytes_169
+  unfolding bytes
+  at_962 = lies 962 L.bytes_169 (drop 964 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_964 : Code layout profile cpu text (base + 964) L.bytes_170
+  unfolding bytes
+  at_964 = lies 964 L.bytes_170 (drop 969 bytes) refl omega
+  -- push 0x0
+  pub at_976 : Code layout profile cpu text (base + 976) L.bytes_124
+  unfolding bytes
+  at_976 = lies 976 L.bytes_124 (drop 978 bytes) refl omega
+  -- push 0x17
+  pub at_978 : Code layout profile cpu text (base + 978) L.bytes_171
+  unfolding bytes
+  at_978 = lies 978 L.bytes_171 (drop 980 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_980 : Code layout profile cpu text (base + 980) L.bytes_172
+  unfolding bytes
+  at_980 = lies 980 L.bytes_172 (drop 985 bytes) refl omega
+  -- push 0x0
+  pub at_992 : Code layout profile cpu text (base + 992) L.bytes_124
+  unfolding bytes
+  at_992 = lies 992 L.bytes_124 (drop 994 bytes) refl omega
+  -- push 0x18
+  pub at_994 : Code layout profile cpu text (base + 994) L.bytes_173
+  unfolding bytes
+  at_994 = lies 994 L.bytes_173 (drop 996 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_996 : Code layout profile cpu text (base + 996) L.bytes_174
+  unfolding bytes
+  at_996 = lies 996 L.bytes_174 (drop 1001 bytes) refl omega
+  -- push 0x0
+  pub at_1008 : Code layout profile cpu text (base + 1008) L.bytes_124
+  unfolding bytes
+  at_1008 = lies 1008 L.bytes_124 (drop 1010 bytes) refl omega
+  -- push 0x19
+  pub at_1010 : Code layout profile cpu text (base + 1010) L.bytes_175
+  unfolding bytes
+  at_1010 = lies 1010 L.bytes_175 (drop 1012 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_1012 : Code layout profile cpu text (base + 1012) L.bytes_176
+  unfolding bytes
+  at_1012 = lies 1012 L.bytes_176 (drop 1017 bytes) refl omega
+  -- push 0x0
+  pub at_1024 : Code layout profile cpu text (base + 1024) L.bytes_124
+  unfolding bytes
+  at_1024 = lies 1024 L.bytes_124 (drop 1026 bytes) refl omega
+  -- push 0x1a
+  pub at_1026 : Code layout profile cpu text (base + 1026) L.bytes_177
+  unfolding bytes
+  at_1026 = lies 1026 L.bytes_177 (drop 1028 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_1028 : Code layout profile cpu text (base + 1028) L.bytes_178
+  unfolding bytes
+  at_1028 = lies 1028 L.bytes_178 (drop 1033 bytes) refl omega
+  -- push 0x0
+  pub at_1040 : Code layout profile cpu text (base + 1040) L.bytes_124
+  unfolding bytes
+  at_1040 = lies 1040 L.bytes_124 (drop 1042 bytes) refl omega
+  -- push 0x1b
+  pub at_1042 : Code layout profile cpu text (base + 1042) L.bytes_40
+  unfolding bytes
+  at_1042 = lies 1042 L.bytes_40 (drop 1044 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_1044 : Code layout profile cpu text (base + 1044) L.bytes_179
+  unfolding bytes
+  at_1044 = lies 1044 L.bytes_179 (drop 1049 bytes) refl omega
+  -- push 0x0
+  pub at_1056 : Code layout profile cpu text (base + 1056) L.bytes_124
+  unfolding bytes
+  at_1056 = lies 1056 L.bytes_124 (drop 1058 bytes) refl omega
+  -- push 0x1c
+  pub at_1058 : Code layout profile cpu text (base + 1058) L.bytes_180
+  unfolding bytes
+  at_1058 = lies 1058 L.bytes_180 (drop 1060 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_1060 : Code layout profile cpu text (base + 1060) L.bytes_181
+  unfolding bytes
+  at_1060 = lies 1060 L.bytes_181 (drop 1065 bytes) refl omega
+  -- push 0x1d
+  pub at_1072 : Code layout profile cpu text (base + 1072) L.bytes_182
+  unfolding bytes
+  at_1072 = lies 1072 L.bytes_182 (drop 1074 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_1074 : Code layout profile cpu text (base + 1074) L.bytes_183
+  unfolding bytes
+  at_1074 = lies 1074 L.bytes_183 (drop 1079 bytes) refl omega
+  -- push 0x1e
+  pub at_1088 : Code layout profile cpu text (base + 1088) L.bytes_184
+  unfolding bytes
+  at_1088 = lies 1088 L.bytes_184 (drop 1090 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_1090 : Code layout profile cpu text (base + 1090) L.bytes_185
+  unfolding bytes
+  at_1090 = lies 1090 L.bytes_185 (drop 1095 bytes) refl omega
+  -- push 0x0
+  pub at_1104 : Code layout profile cpu text (base + 1104) L.bytes_124
+  unfolding bytes
+  at_1104 = lies 1104 L.bytes_124 (drop 1106 bytes) refl omega
+  -- push 0x1f
+  pub at_1106 : Code layout profile cpu text (base + 1106) L.bytes_186
+  unfolding bytes
+  at_1106 = lies 1106 L.bytes_186 (drop 1108 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_1108 : Code layout profile cpu text (base + 1108) L.bytes_187
+  unfolding bytes
+  at_1108 = lies 1108 L.bytes_187 (drop 1113 bytes) refl omega
+  -- push 0x0
+  pub at_1120 : Code layout profile cpu text (base + 1120) L.bytes_124
+  unfolding bytes
+  at_1120 = lies 1120 L.bytes_124 (drop 1122 bytes) refl omega
+  -- push 0x20
+  pub at_1122 : Code layout profile cpu text (base + 1122) L.bytes_188
+  unfolding bytes
+  at_1122 = lies 1122 L.bytes_188 (drop 1124 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_1124 : Code layout profile cpu text (base + 1124) L.bytes_189
+  unfolding bytes
+  at_1124 = lies 1124 L.bytes_189 (drop 1129 bytes) refl omega
+  -- push 0x0
+  pub at_1136 : Code layout profile cpu text (base + 1136) L.bytes_124
+  unfolding bytes
+  at_1136 = lies 1136 L.bytes_124 (drop 1138 bytes) refl omega
+  -- push 0x21
+  pub at_1138 : Code layout profile cpu text (base + 1138) L.bytes_190
+  unfolding bytes
+  at_1138 = lies 1138 L.bytes_190 (drop 1140 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_1140 : Code layout profile cpu text (base + 1140) L.bytes_191
+  unfolding bytes
+  at_1140 = lies 1140 L.bytes_191 (drop 1145 bytes) refl omega
+  -- push 0x0
+  pub at_1152 : Code layout profile cpu text (base + 1152) L.bytes_124
+  unfolding bytes
+  at_1152 = lies 1152 L.bytes_124 (drop 1154 bytes) refl omega
+  -- push 0x22
+  pub at_1154 : Code layout profile cpu text (base + 1154) L.bytes_192
+  unfolding bytes
+  at_1154 = lies 1154 L.bytes_192 (drop 1156 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_1156 : Code layout profile cpu text (base + 1156) L.bytes_193
+  unfolding bytes
+  at_1156 = lies 1156 L.bytes_193 (drop 1161 bytes) refl omega
+  -- push 0x0
+  pub at_1168 : Code layout profile cpu text (base + 1168) L.bytes_124
+  unfolding bytes
+  at_1168 = lies 1168 L.bytes_124 (drop 1170 bytes) refl omega
+  -- push 0x23
+  pub at_1170 : Code layout profile cpu text (base + 1170) L.bytes_46
+  unfolding bytes
+  at_1170 = lies 1170 L.bytes_46 (drop 1172 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_1172 : Code layout profile cpu text (base + 1172) L.bytes_194
+  unfolding bytes
+  at_1172 = lies 1172 L.bytes_194 (drop 1177 bytes) refl omega
+  -- push 0x0
+  pub at_1184 : Code layout profile cpu text (base + 1184) L.bytes_124
+  unfolding bytes
+  at_1184 = lies 1184 L.bytes_124 (drop 1186 bytes) refl omega
+  -- push 0x24
+  pub at_1186 : Code layout profile cpu text (base + 1186) L.bytes_195
+  unfolding bytes
+  at_1186 = lies 1186 L.bytes_195 (drop 1188 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_1188 : Code layout profile cpu text (base + 1188) L.bytes_196
+  unfolding bytes
+  at_1188 = lies 1188 L.bytes_196 (drop 1193 bytes) refl omega
+  -- push 0x0
+  pub at_1200 : Code layout profile cpu text (base + 1200) L.bytes_124
+  unfolding bytes
+  at_1200 = lies 1200 L.bytes_124 (drop 1202 bytes) refl omega
+  -- push 0x25
+  pub at_1202 : Code layout profile cpu text (base + 1202) L.bytes_197
+  unfolding bytes
+  at_1202 = lies 1202 L.bytes_197 (drop 1204 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_1204 : Code layout profile cpu text (base + 1204) L.bytes_198
+  unfolding bytes
+  at_1204 = lies 1204 L.bytes_198 (drop 1209 bytes) refl omega
+  -- push 0x0
+  pub at_1216 : Code layout profile cpu text (base + 1216) L.bytes_124
+  unfolding bytes
+  at_1216 = lies 1216 L.bytes_124 (drop 1218 bytes) refl omega
+  -- push 0x26
+  pub at_1218 : Code layout profile cpu text (base + 1218) L.bytes_199
+  unfolding bytes
+  at_1218 = lies 1218 L.bytes_199 (drop 1220 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_1220 : Code layout profile cpu text (base + 1220) L.bytes_200
+  unfolding bytes
+  at_1220 = lies 1220 L.bytes_200 (drop 1225 bytes) refl omega
+  -- push 0x0
+  pub at_1232 : Code layout profile cpu text (base + 1232) L.bytes_124
+  unfolding bytes
+  at_1232 = lies 1232 L.bytes_124 (drop 1234 bytes) refl omega
+  -- push 0x27
+  pub at_1234 : Code layout profile cpu text (base + 1234) L.bytes_201
+  unfolding bytes
+  at_1234 = lies 1234 L.bytes_201 (drop 1236 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_1236 : Code layout profile cpu text (base + 1236) L.bytes_202
+  unfolding bytes
+  at_1236 = lies 1236 L.bytes_202 (drop 1241 bytes) refl omega
+  -- push 0x0
+  pub at_1248 : Code layout profile cpu text (base + 1248) L.bytes_124
+  unfolding bytes
+  at_1248 = lies 1248 L.bytes_124 (drop 1250 bytes) refl omega
+  -- push 0x28
+  pub at_1250 : Code layout profile cpu text (base + 1250) L.bytes_203
+  unfolding bytes
+  at_1250 = lies 1250 L.bytes_203 (drop 1252 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_1252 : Code layout profile cpu text (base + 1252) L.bytes_204
+  unfolding bytes
+  at_1252 = lies 1252 L.bytes_204 (drop 1257 bytes) refl omega
+  -- push 0x0
+  pub at_1264 : Code layout profile cpu text (base + 1264) L.bytes_124
+  unfolding bytes
+  at_1264 = lies 1264 L.bytes_124 (drop 1266 bytes) refl omega
+  -- push 0x29
+  pub at_1266 : Code layout profile cpu text (base + 1266) L.bytes_205
+  unfolding bytes
+  at_1266 = lies 1266 L.bytes_205 (drop 1268 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_1268 : Code layout profile cpu text (base + 1268) L.bytes_206
+  unfolding bytes
+  at_1268 = lies 1268 L.bytes_206 (drop 1273 bytes) refl omega
+  -- push 0x0
+  pub at_1280 : Code layout profile cpu text (base + 1280) L.bytes_124
+  unfolding bytes
+  at_1280 = lies 1280 L.bytes_124 (drop 1282 bytes) refl omega
+  -- push 0x2a
+  pub at_1282 : Code layout profile cpu text (base + 1282) L.bytes_207
+  unfolding bytes
+  at_1282 = lies 1282 L.bytes_207 (drop 1284 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_1284 : Code layout profile cpu text (base + 1284) L.bytes_208
+  unfolding bytes
+  at_1284 = lies 1284 L.bytes_208 (drop 1289 bytes) refl omega
+  -- push 0x0
+  pub at_1296 : Code layout profile cpu text (base + 1296) L.bytes_124
+  unfolding bytes
+  at_1296 = lies 1296 L.bytes_124 (drop 1298 bytes) refl omega
+  -- push 0x2b
+  pub at_1298 : Code layout profile cpu text (base + 1298) L.bytes_209
+  unfolding bytes
+  at_1298 = lies 1298 L.bytes_209 (drop 1300 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_1300 : Code layout profile cpu text (base + 1300) L.bytes_210
+  unfolding bytes
+  at_1300 = lies 1300 L.bytes_210 (drop 1305 bytes) refl omega
+  -- push 0x0
+  pub at_1312 : Code layout profile cpu text (base + 1312) L.bytes_124
+  unfolding bytes
+  at_1312 = lies 1312 L.bytes_124 (drop 1314 bytes) refl omega
+  -- push 0x2c
+  pub at_1314 : Code layout profile cpu text (base + 1314) L.bytes_211
+  unfolding bytes
+  at_1314 = lies 1314 L.bytes_211 (drop 1316 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_1316 : Code layout profile cpu text (base + 1316) L.bytes_212
+  unfolding bytes
+  at_1316 = lies 1316 L.bytes_212 (drop 1321 bytes) refl omega
+  -- push 0x0
+  pub at_1328 : Code layout profile cpu text (base + 1328) L.bytes_124
+  unfolding bytes
+  at_1328 = lies 1328 L.bytes_124 (drop 1330 bytes) refl omega
+  -- push 0x2d
+  pub at_1330 : Code layout profile cpu text (base + 1330) L.bytes_213
+  unfolding bytes
+  at_1330 = lies 1330 L.bytes_213 (drop 1332 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_1332 : Code layout profile cpu text (base + 1332) L.bytes_214
+  unfolding bytes
+  at_1332 = lies 1332 L.bytes_214 (drop 1337 bytes) refl omega
+  -- push 0x0
+  pub at_1344 : Code layout profile cpu text (base + 1344) L.bytes_124
+  unfolding bytes
+  at_1344 = lies 1344 L.bytes_124 (drop 1346 bytes) refl omega
+  -- push 0x2e
+  pub at_1346 : Code layout profile cpu text (base + 1346) L.bytes_215
+  unfolding bytes
+  at_1346 = lies 1346 L.bytes_215 (drop 1348 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_1348 : Code layout profile cpu text (base + 1348) L.bytes_216
+  unfolding bytes
+  at_1348 = lies 1348 L.bytes_216 (drop 1353 bytes) refl omega
+  -- push 0x0
+  pub at_1360 : Code layout profile cpu text (base + 1360) L.bytes_124
+  unfolding bytes
+  at_1360 = lies 1360 L.bytes_124 (drop 1362 bytes) refl omega
+  -- push 0x2f
+  pub at_1362 : Code layout profile cpu text (base + 1362) L.bytes_217
+  unfolding bytes
+  at_1362 = lies 1362 L.bytes_217 (drop 1364 bytes) refl omega
+  -- jmp 40100288 <trap>
+  pub at_1364 : Code layout profile cpu text (base + 1364) L.bytes_218
+  unfolding bytes
+  at_1364 = lies 1364 L.bytes_218 (drop 1369 bytes) refl omega

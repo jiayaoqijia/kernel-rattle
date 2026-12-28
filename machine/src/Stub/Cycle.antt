@@ -1,0 +1,175 @@
+-- Copyright 2026 Anthropic PBC
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: Apache-2.0
+-- Changed by the kernel-rattle Authors: these are the rules for code at privilege level 0, and Rattle has them for user code.
+
+-- The fetch of a program's instruction, as Rattle's proof in `Instructions/Proofs/Fetching.antt` has it for the kernel's code.
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌<◌, ◌^◌
+from RattleX86Words.Lists use Every
+from RattleX86Words.Proofs.Equality use beq_of_eq
+from RattleX86Words.Proofs.Lists use Every-cons
+from RattleX86Words.Proofs.Words use toNat-add-ofNat_of_lt
+from Ring0.Execution.Environment use Post
+from Ring0.Execution.Proofs.Addresses use wrap-b64
+from Ring0.Execution.Proofs.Yields use
+    Yields-bind, Yields-lift, Yields-pure, Yields-regs, Yields-when_false
+from Ring0.Execution.Trees use Space
+from Ring0.Execution.User use Yields, with_rip
+from Ring0.Stub.Acts use Acts-modifyRegs
+from Ring0.Stub.Arrive use Program, in_64_bit, linear_target
+from Ring0.Stub.Fetched use
+    Does, Does-Acts, Does-bind, Does-lift, Does-pure, Does_Yields, InCode, ProgramWp, fetching
+from Ring0.Stub.SystemReads use no_violation
+from X86.Base.Address use Bytes, Bytes-loc, Contents, PAddr
+from X86.Base.Bits use Bits, Byte, toNat
+use X86.Base.Table
+from X86.Decode.Parser use Parser
+from X86.Fetch use fetch, nextByte, within
+from X86.Init use
+    Bool, List, [], eqBits, eqList, false, inr, refl, some, true, if◌then◌else◌, ◌#◌, ◌++◌, ◌∷◌, ◌≡◌
+use X86.Machine.Prog
+from X86.Proofs.Encode.Feed use Parser-feed
+from X86.Sem.Access use checkLass, fetchCode, linearAddress, locateCode, programAccess
+from X86.Sem.Physical use aligned, translate
+use X86.Sem.Sem
+from X86.Sem.Sem use Sem
+from X86.State.Mode use Regs-addressWidth, Regs-inUserMode
+from X86.State.Regs use Regs, Seg
+from X86.State.Translation use AccessKind
+from X86.Std.BitVec use add
+from X86.Std.List use get?, length, map
+from X86.Syntax.Instr use Instr
+
+mod _ {space : Space} {first size : ℕ} {place : ℕ → PAddr} (is_low : first + size < 2 ^ 47)
+    {context : Sem.Env} {memory : Contents} {regs : Regs} (program : Program regs) where
+  abbrev pub Runs : {A : Type 0} → Sem A → Regs → Post A → Type 0
+  Runs action now = Does space first size place context action now memory
+
+  mod _ (at : Bits 64) (in_code : InCode space first size place (toNat at)) where
+    abbrev here : Regs
+    here = with_rip regs at
+
+    is_64_bit : X86.State.Mode.Regs-in64BitMode here ≡ true
+    is_64_bit = in_64_bit {regs = here} program.settings program.code
+
+    Yields-linearAddress : Yields context here (linearAddress Seg.cs at 1 AccessKind.execute) at
+    unfolding linearAddress
+    Yields-linearAddress = Yields-bind Yields-regs (
+        Yields-bind (Yields-lift (linear_target {context = context} is_64_bit at omega)) (
+          Yields-bind (Yields-when_false refl _) (
+            Yields-bind (Yields-when_false refl _) (
+              Yields-bind (Yields-when_false refl _)
+                (Yields-bind (Yields-when_false refl _) (Yields-pure refl))))))
+
+    Yields-programAccess : Yields context here (programAccess AccessKind.execute) fetching
+    unfolding programAccess Regs-inUserMode Regs-addressWidth X86.Std.BitVec.toNat
+        X86.Std.BitVec.ofNat
+    Yields-programAccess =
+        Yields-bind Yields-regs (Yields-pure (rw (is_64_bit, program.level) refl))
+
+    Yields-checkLass : Yields context here (checkLass Seg.cs at 1 AccessKind.execute) tt
+    unfolding checkLass Sem.raiseIf
+    Yields-checkLass = Yields-bind Yields-programAccess (
+        Yields-bind Yields-regs
+          (Yields-when_false (no_violation {regs = here} program.settings fetching at 1) _))
+
+    ProgramWp-translate : {Then : PAddr → Contents → Type 0}
+        → Then (place (toNat at)) memory
+        → ProgramWp space first size place (translate at fetching) memory Then
+    unfolding translate Prog.request Prog.bind
+    ProgramWp-translate {Then} rest =
+        rw (wrap-b64 at)
+          (record { out = (inr (refl, in_code), λ found fits. rw (fits.1 refl in_code) rest) })
+
+    Does-locateCode :
+        {Then : Post PAddr} → Then (place (toNat at)) here memory → Runs (locateCode at) here Then
+    unfolding locateCode
+    Does-locateCode rest = Does_Yields Yields-linearAddress (
+        Does_Yields Yields-checkLass
+          (Does_Yields Yields-programAccess (Does-lift (ProgramWp-translate rest))))
+
+  -- With each byte the model fetches the earlier ones of its 8-byte block again, and starts over if they have changed. These haven't.
+  abbrev pub IsCurrent : Bytes → Type 0
+  IsCurrent held =
+      Every (Bytes-loc held)
+        (λ it. (address : ℕ) × InCode space first size place address × (it ≡ place address))
+      × (map (Table.get memory) (Bytes-loc held) ≡ map (λ it. it.1) held)
+
+  pub IsCurrent-nil : IsCurrent []
+  unfolding Bytes-loc
+  IsCurrent-nil = (λ _ listed. elim listed [ ], refl)
+
+  IsCurrent-cons : (address : ℕ) (held : Bytes)
+      → InCode space first size place address
+      → IsCurrent held
+      → IsCurrent ((place address, Table.get memory (place address)) ∷ held)
+  unfolding Bytes-loc
+  IsCurrent-cons address held in_code (are_code, same) =
+      (Every-cons (address, in_code, refl) are_code, rw same)
+
+  IsCurrent_in_block : (starts_block : Bool) (held : Bytes)
+      → IsCurrent held
+      → IsCurrent (if starts_block then [] else held)
+  IsCurrent_in_block true _ _ = IsCurrent-nil
+  IsCurrent_in_block false _ is_current = is_current
+
+  Does-nextByte : (at : Bits 64) (held : Bytes) {Then : Post _}
+      → InCode space first size place (toNat at)
+      → IsCurrent held
+      → ((more : Bytes)
+          → IsCurrent more
+          → Then
+              (some (Table.get memory (place (toNat at)), more))
+              (with_rip regs (add at (1 # 64)))
+              memory)
+      → Runs (nextByte held) (with_rip regs at) Then
+  unfolding nextByte fetchCode Sem.ask Prog.request Bytes-loc
+  Does-nextByte at held in_code is_current rest =
+      let address = toNat at in
+      let block : Bytes = if aligned (place address) 8 then [] else held in
+      let earlier = IsCurrent_in_block (aligned (place address) 8) held is_current in
+      let with_new = IsCurrent-cons address block in_code earlier in
+      Does_Yields Yields-regs (
+        Does-bind (
+          Does-locateCode at in_code (
+            Does-bind (Does-bind (Does-lift (record {
+              out = (inr with_new.0,
+                  λ answer same. rw (← same) (
+                    Does-pure (Does-bind (Does-Acts (Acts-modifyRegs (Does-pure
+                      (rw (beq_of_eq _ _ earlier.1) (rest _ with_new))))))));
+            }))))))
+
+  -- The code's bytes, from `at` on.
+  abbrev pub HasText : (at : ℕ) → List Byte → Type 0
+  HasText at code =
+      (index : ℕ) (byte : Byte)
+      → get? code index ≡ some byte
+      → InCode space first size place (at + index) × (Table.get memory (place (at + index)) ≡ byte)
+
+  pub Does-fetch :
+      {instruction : Instr} (parser : Parser Instr) (code seen : List Byte) (held : Bytes)
+      (at : Bits 64) {Then : Post _}
+      → IsCurrent held
+      → HasText (toNat at) code
+      → Parser-feed parser code ≡ some (instruction, [])
+      → ((next : Bits 64)
+          → toNat next ≡ toNat at + length code
+          → Then (some instruction) (with_rip regs next) memory)
+      → Runs (fetch (λ _ _. true) seen held parser) (with_rip regs at) Then
+  unfolding Parser-feed fetch within
+  Does-fetch {instruction} (Parser.ret result) code _ _ at _ _ decodes rest =
+      let same : (result ≡ instruction) × (code ≡ []) = grind_qf only decodes in
+      Does-pure (rw same.0 (rest at (rw same.1 omega)))
+  Does-fetch (Parser.next parser) (byte ∷ code) seen held at is_current has_text decodes rest =
+      let start : toNat at + 0 ≡ toNat at = omega in
+      let (in_code, finds) = rw start at (has_text 0 byte refl) in
+      let advances = toNat-add-ofNat_of_lt at 1 (omega (in_code.1, is_low)) in
+      Does-bind (
+        Does-nextByte at held in_code is_current λ more still_current. rw finds (
+          Does-fetch (parser byte) code (seen ++ [ byte ]) more (add at (1 # 64)) still_current
+            (λ index other listed.
+              let there : toNat at + suc index ≡ toNat (add at (1 # 64)) + index = omega advances in
+              rw there at (has_text (suc index) other listed))
+            decodes λ next ends. rest next (omega (ends, advances))))
+  Does-fetch _ _ _ _ _ _ _ decodes _ = absurd (grind_qf only decodes)

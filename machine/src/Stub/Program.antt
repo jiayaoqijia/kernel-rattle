@@ -1,0 +1,256 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What `machine_run` leaves is a program from which the kernel is reached again, whatever the program did in between.
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌
+from RattleLemmas.Processor use Core
+from Ring0.Execution.User use fixed_part
+from Ring0.Instructions.Cycle use after_fetch
+from Ring0.Stub.Arrive use Controls, Program, Settings, all_flags, code_selector
+from Ring0.Stub.Gate use Gate
+from Ring0.Stub.Interrupted use Prepared, SetUp
+use Ring0.Stub.Iret as I
+use Ring0.Stub.System as Y
+from Ring0.Stub.Theorem use Entered, Goes
+from Ring0.Stub.World use Layout, stub
+from X86.Base.Address use Contents
+from X86.Base.Bits use Bits, toNat
+from X86.Config.Config use CpuModel
+from X86.Config.Profile use Profile
+from X86.Init use Bool, false, none, ◌!=◌, ◌||◌
+from X86.State.Debug use PendingBreakpoint, eqPendingBreakpoint
+from X86.State.Mode use Regs-trapPending
+from X86.State.Regs use Regs, SystemRegs
+use X86.State.Segment as Seg-of
+from X86.State.Segment use CodeSize, Star, ring3
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## What a program can't change
+
+-- From `start` to `now` only what code of level 3 can change has changed: the general registers, RIP, the flags, the vector
+-- registers, the segments and memory of its own are free. The system registers, with the level in them, are the same. The code
+-- segment is still a 64-bit one. Nothing is pending: no trap of a breakpoint or a bus lock, and no delivery.
+pub record Unprivileged (start now : Regs) : Type 0 where
+  pub same_system : now.system ≡ start.system
+  pub code : Seg-of.codeSize now.cs ≡ CodeSize.code64
+  pub no_breakpoint_due : now.breakpointDue ≡ PendingBreakpoint.no
+  pub no_bus_lock_due : now.busLockDue ≡ false
+  pub not_delivering : now.delivering ≡ none
+
+abbrev Controlled : SystemRegs → Type 0
+Controlled system = Controls system.cr0 system.cr3 system.cr4 system.efer system.debug system.virt
+
+abbrev Ready : Layout → (bytes : ℕ → ℕ) → SystemRegs → (vector target stack : ℕ) → Type 0
+Ready layout bytes system = Prepared layout bytes system.idtr system.gdtr system.tr system.debug
+
+pub program_goes_on : {start now : Regs} → Program start → Unprivileged start now → Program now
+program_goes_on program since = record {
+  settings = subst Controlled (sym since.same_system) program.settings;
+  level = ap (λ (it : SystemRegs). it.cpl) since.same_system ∙ program.level;
+  code = since.code;
+  no_breakpoint_due = since.no_breakpoint_due;
+  no_bus_lock_due = since.no_bus_lock_due;
+}
+
+pub set_up_goes_on : {layout : Layout} {bytes : ℕ → ℕ} {start now : Regs} {vector target stack : ℕ}
+    → SetUp layout bytes start vector target stack
+    → Unprivileged start now
+    → SetUp layout bytes now vector target stack
+set_up_goes_on {layout} {bytes} {vector} {target} {stack} set_up since =
+    subst (λ (it : SystemRegs). Ready layout bytes it vector target stack) (sym since.same_system)
+      set_up
+
+-- What `syscall` reads: where to go, with which segment, and which flags to clear.
+pub record Calling (star : Star) (mask lstar entry : Bits 64) : Type 0 where
+  pub to_segment : star.kernel ≡ code_selector
+  pub masks : mask ≡ all_flags
+  pub to_entry : lstar ≡ entry
+  pub low : toNat entry < 2 ^ 47
+
+abbrev pub Calls : Regs → (entry : Bits 64) → Type 0
+Calls regs = Calling regs.star regs.fmask regs.lstar
+
+abbrev Called : (entry : Bits 64) → SystemRegs → Type 0
+Called entry system = Calling system.star system.fmask system.lstar entry
+
+pub calls_goes_on : {start now : Regs} {entry : Bits 64}
+    → Calls start entry
+    → Unprivileged start now
+    → Calls now entry
+calls_goes_on {entry} calls since = subst (Called entry) (sym since.same_system) calls
+
+-- The fetch of an instruction changes nothing of that, and ends an interrupt shadow.
+pub program_after_fetch :
+    {regs : Regs} (next : Bits 64) → Program regs → Program (after_fetch regs next)
+program_after_fetch _ program = record {
+  settings = program.settings;
+  level = program.level;
+  code = program.code;
+  no_breakpoint_due = program.no_breakpoint_due;
+  no_bus_lock_due = program.no_bus_lock_due;
+}
+
+-- ## From `iretq`
+
+none_due : (due : PendingBreakpoint) (lock : Bool)
+    → (due != PendingBreakpoint.no || lock) ≡ false
+    → (due ≡ PendingBreakpoint.no) × (lock ≡ false)
+none_due PendingBreakpoint.no lock is_none = (refl, is_none)
+none_due _ lock is_none = absurd (grind_qf only is_none)
+
+nothing_pending : {regs : Regs}
+    → Regs-trapPending regs ≡ false
+    → (regs.breakpointDue ≡ PendingBreakpoint.no) × (regs.busLockDue ≡ false)
+unfolding Regs-trapPending
+nothing_pending = none_due _ _
+
+program_code_wide : Seg-of.codeSize I.program_code ≡ CodeSize.code64
+unfolding Seg-of.codeSize Seg-of.flatCode64 Seg-of.flat
+program_code_wide = refl
+
+-- The kernel's registers `rest` before it enters the program. All of it is what `fixed_part` keeps.
+pub record Launches (rest : Regs) : Type 0 where
+  pub settings : Settings rest
+  pub nothing_pending : Regs-trapPending rest ≡ false
+  pub not_delivering : rest.delivering ≡ none
+
+pub record Launched (rest now : Regs) : Type 0 where
+  pub program : Program now
+  pub not_delivering : now.delivering ≡ none
+  -- The tables, CR3 and all the rest are the kernel's.
+  pub same_system : now.system ≡ record rest.system { cpl = ring3 }
+
+pub launched : {rest before now : Regs} {rip flags saved : ℕ}
+    → Launches rest
+    → fixed_part before ≡ fixed_part rest
+    → I.InProgram before rip flags saved now
+    → Launched rest now
+unfolding fixed_part
+launched {rest} {before} {now} launches same inside =
+    let system : now.system ≡ record rest.system { cpl = ring3 } =
+      inside.same_system ∙ ap (λ (it : Regs). record it.system { cpl = ring3 }) same in
+    let hidden = inside.exactly.1 in
+    let pending = nothing_pending {regs = rest} launches.nothing_pending in
+    record {
+      program = record {
+        settings = subst Controlled (sym system) launches.settings;
+        level = inside.level;
+        code = ap Seg-of.codeSize inside.code ∙ program_code_wide;
+        no_breakpoint_due =
+            ap (λ (it : Regs). it.breakpointDue) hidden
+            ∙ ap (λ (it : Regs). it.breakpointDue) same
+            ∙ pending.0;
+        no_bus_lock_due =
+            ap (λ (it : Regs). it.busLockDue) hidden
+            ∙ ap (λ (it : Regs). it.busLockDue) same
+            ∙ pending.1;
+      };
+      not_delivering =
+          ap (λ (it : Regs). it.delivering) hidden
+          ∙ ap (λ (it : Regs). it.delivering) same
+          ∙ launches.not_delivering;
+      same_system = system;
+    }
+
+-- The program's own FS base and page tables make no difference.
+pub launches_with : {rest : Regs} (base : Bits 64) (root : ℕ)
+    → Launches rest
+    → Launches (Y.with_root (Y.with_fs_base rest base) root)
+unfolding Regs-trapPending
+launches_with _ _ launches =
+    let settings = launches.settings in
+    record {
+      settings = record {
+        protected = settings.protected;
+        no_emulation = settings.no_emulation;
+        no_task_switch = settings.no_task_switch;
+        long = settings.long;
+        has_syscall = settings.has_syscall;
+        no_execute = settings.no_execute;
+        no_svm = settings.no_svm;
+        no_pointer_masking = settings.no_pointer_masking;
+        no_virtual_interrupts = settings.no_virtual_interrupts;
+        physical_extension = settings.physical_extension;
+        has_sse = settings.has_sse;
+        no_vmx = settings.no_vmx;
+        no_cet = settings.no_cet;
+        no_user_interrupts = settings.no_user_interrupts;
+        no_separation = settings.no_separation;
+        no_kernel_tags = settings.no_kernel_tags;
+        no_fred = settings.no_fred;
+        no_tags_57 = refl;
+        no_tags_48 = refl;
+        no_breakpoints = settings.no_breakpoints;
+        is_bare = settings.is_bare;
+        interrupts_enabled = settings.interrupts_enabled;
+      };
+      nothing_pending = launches.nothing_pending;
+      not_delivering = launches.not_delivering;
+    }
+
+mod _ {rest now : Regs} (start : Launched rest now) where
+  pub set_up_launched : {layout : Layout} {bytes : ℕ → ℕ} {vector target stack : ℕ}
+      → SetUp layout bytes rest vector target stack
+      → SetUp layout bytes now vector target stack
+  set_up_launched {layout} {bytes} {vector} {target} {stack} set_up =
+      subst (λ (it : SystemRegs). Ready layout bytes it vector target stack) (sym start.same_system)
+        set_up
+
+  pub calls_launched : {entry : Bits 64} → Calls rest entry → Calls now entry
+  calls_launched {entry} calls = subst (Called entry) (sym start.same_system) calls
+
+  -- Before it has done anything, the program has changed nothing.
+  pub at_first : Unprivileged now now
+  at_first = record {
+    same_system = refl;
+    code = start.program.code;
+    no_breakpoint_due = start.program.no_breakpoint_due;
+    no_bus_lock_due = start.program.no_bus_lock_due;
+    not_delivering = start.not_delivering;
+  }
+
+-- ## All the way
+
+-- When `machine_run` is done, the program runs. Later, whatever it did as in `Unprivileged`, the theorems of `Arrive`,
+-- `Interrupted` and `Faults` apply to it, with what the kernel had set up before.
+pub record Interruptible (layout : Layout) (bytes : ℕ → ℕ) (rest later : Regs) : Type 0 where
+  pub program : Program later
+  pub not_delivering : later.delivering ≡ none
+  pub tables : {vector target stack : ℕ}
+      → SetUp layout bytes rest vector target stack
+      → SetUp layout bytes later vector target stack
+  pub calls : {entry : Bits 64} → Calls rest entry → Calls later entry
+
+pub interruptible : (layout : Layout) (bytes : ℕ → ℕ) {rest now later : Regs}
+    → Launched rest now
+    → Unprivileged now later
+    → Interruptible layout bytes rest later
+interruptible layout bytes start since = record {
+  program = program_goes_on start.program since;
+  not_delivering = since.not_delivering;
+  tables = λ set_up. set_up_goes_on (set_up_launched start set_up) since;
+  calls = λ calls. calls_goes_on (calls_launched start calls) since;
+}
+
+mod _ {layout : Layout} {profile : Profile} {cpu : CpuModel} {text : ℕ → ℕ}
+    (gate : Gate layout text) where
+  -- After the last instruction alone.
+  pub goes_launched :
+      {rest : Regs} {core : Core stub} {rip flags saved : ℕ} {now : Regs} {last : Contents}
+      → Launches rest
+      → Goes {profile = profile} {cpu = cpu} gate rest core rip flags saved now last
+      → Launched rest now
+  goes_launched launches goes = launched launches goes.same_before goes.inside
+
+  -- After the whole way in.
+  pub entered_launched :
+      {rest : Regs} (base : Bits 64) (root : ℕ) {memory : ℕ → ℕ} {frame top : ℕ} {vec high : ℕ → ℕ} {now : Regs}
+      {last : Contents}
+      → Launches rest
+      → Entered {profile = profile} {cpu = cpu} gate
+          (Y.with_root (Y.with_fs_base rest base) root)
+          memory frame top vec high now last
+      → Launched (Y.with_root (Y.with_fs_base rest base) root) now
+  entered_launched base root launches entered =
+      launched (launches_with base root launches) entered.same_before entered.inside

@@ -1,0 +1,221 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- One instruction after the other: what each does to a simple view of the state, and how a row of them runs.
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌
+from RattleLemmas.Memory use can_fetch, can_read, can_write
+from RattleLemmas.Processor use Core
+from RattleX86Decoding.Decoding use Decodes
+from Ring0.Execution.Environment use CanFault, Environment, IsPaging, Wp, to_physical
+from Ring0.Execution.Proofs.Representation use Represents_is_kernel
+from Ring0.Execution.Proofs.Rules use Wp_weaken
+from Ring0.Execution.Proofs.Trees use TreeWp_weaken, TreeWp_weaken_both
+from Ring0.Execution.Proofs.User use IsKernelState_of_fixed
+from Ring0.Execution.Representation use Represents
+from Ring0.Execution.Trees use TreeWp
+from Ring0.Execution.User use IsKernelState, fixed_part
+from Ring0.Instructions.Cycle use IsAt, after_fetch
+from Ring0.Instructions.Proofs.Cycle use TreeWp-run, Wp-instructionCycle
+from Ring0.Instructions.Proofs.Fetching use fixed_part-after_fetch
+from Ring0.Stub.World use Kernel, Layout, Runs, kernel_space, stub, view
+from X86.Base.Address use Contents
+from X86.Base.Bits use Bits, Byte, toNat
+from X86.Config.Config use CpuModel
+from X86.Config.Profile use Profile
+from X86.Cycle use instructionCycle
+from X86.Init use List, false, some, true, ◌≡◌
+from X86.Insn.Instr use dispatch
+from X86.Isa use EntryPoint-run, isaWithin, x86Isa
+from X86.Machine.Processor use EntryPoint
+from X86.State.Interrupt use Exception
+from X86.State.Mode use Regs-mutesBreakpoints, Regs-runsPlainly
+from X86.State.Regs use Regs
+from X86.Std.List use get?, length
+from X86.Syntax.Instr use Instr
+from std.Path use ap, refl, sym, ◌∙◌
+
+pub same_place : (address : ℕ) → to_physical (λ page. page) address ≡ address
+unfolding to_physical
+same_place address = omega
+
+pub plainly : (regs rest : Regs) → fixed_part regs ≡ fixed_part rest → Regs-runsPlainly regs ≡ Regs-runsPlainly rest
+unfolding fixed_part Regs-runsPlainly Regs-mutesBreakpoints
+plainly _ _ same = ap Regs-runsPlainly same
+
+mod _ (layout : Layout) (profile : Profile) (cpu : CpuModel) where
+  -- The machine at the start of an instruction, when the registers are `start`.
+  unfoldable pub env_of : (start : Regs) → IsKernelState start → Environment
+  unfolding kernel_space
+  env_of start is_kernel = record {
+    cpu = cpu;
+    start = start;
+    is_kernel = is_kernel;
+    permissions = layout.permissions;
+    frame_of = λ page. page;
+    in_space = layout.in_space;
+    no_aliases = λ written other _ _ same. sym (same_place written) ∙ same ∙ same_place other;
+    MayPage = ⊥;
+    AtFault = λ _. ⊥;
+    space = kernel_space layout profile;
+    translates = λ _ address kind found says. rw (same_place (toNat address)) says;
+    translatable = λ _ _ _ _. tt;
+    readable = λ address may. rw (same_place address) may;
+    writable = λ address may. rw (same_place address) may;
+    executable = λ address may. rw (same_place address) may;
+  }
+
+  -- The registers and memory stand for `core`, at `pc`. All that `core` leaves out is as in `rest`.
+  pub record Here (text : ℕ → ℕ) (rest : Regs) (core : Core stub) (pc : ℕ) (regs : Regs) (memory : Contents)
+      : Type 0 where
+    pub kernel : Kernel rest
+    pub represents : Represents view (env_of rest kernel.state) core pc regs memory
+    -- The code is as it was linked.
+    pub has_text : (address : ℕ) → can_fetch (layout.permissions address) ≡ true → core.mem address ≡ text address
+
+  -- What the instruction does, if the next one is at `next`.
+  abbrev pub Effect : Instr → (rest : Regs) (core : Core stub) (next : ℕ) → (After : Regs → Core stub → ℕ → Type 0) → Type 0
+  Effect instruction rest core next After =
+      (is_kernel : IsKernelState rest) (start : Regs) (starts : IsKernelState start) (regs : Regs) (memory : Contents)
+      → fixed_part start ≡ fixed_part rest
+      → Represents view (env_of rest is_kernel) core next regs memory
+      → Wp (env_of start starts) (dispatch instruction) regs memory λ _ now last.
+        (new : Regs) × (after : Core stub) × (pc : ℕ) × (is_new : IsKernelState new) × After new after pc
+            × Represents view (env_of new is_new) after pc now last
+
+  -- The same with one outcome.
+  abbrev pub Gives : Instr → (rest : Regs) (core : Core stub) (next : ℕ) → (rest_after : Regs) (core_after : Core stub) (at : ℕ) → Type 0
+  Gives instruction rest core next rest_after core_after at =
+      Effect instruction rest core next λ new after pc. (new ≡ rest_after) × (after ≡ core_after) × (pc ≡ at)
+
+  pub record Code (text : ℕ → ℕ) (pc : ℕ) (bytes : List Byte) : Type 0 where
+    pub out : (index : ℕ) (byte : Byte)
+        → get? bytes index ≡ some byte
+        → (can_fetch (layout.permissions (pc + index)) ≡ true) × (toNat byte ≡ text (pc + index))
+
+  pub can_fault : {start : Regs} (starts : IsKernelState start) (memory : Contents) → CanFault (env_of start starts) memory
+  unfolding env_of kernel_space
+  can_fault _ _ = record { can_page = record { out = λ never. absurd never }; can_raise = λ _. tt }
+
+  -- The same registers, seen from their own state as the one that stays.
+  pub rebase : {rest other : Regs} (is_kernel : IsKernelState rest) (is_other : IsKernelState other) {core : Core stub} {pc : ℕ}
+      {regs : Regs} {memory : Contents}
+      → fixed_part rest ≡ fixed_part other
+      → Represents view (env_of rest is_kernel) core pc regs memory
+      → Represents view (env_of other is_other) core pc regs memory
+  unfolding env_of fixed_part
+  rebase is_kernel is_other same represents = record {
+    same_fixed = represents.same_fixed ∙ same;
+    rip = represents.rip;
+    flags = represents.flags;
+    gpr = represents.gpr;
+    vec = rw (ap (λ (it : Regs). it.xcr0.zmmHi256) same) at represents.vec;
+    vec_fits = represents.vec_fits;
+    mask = represents.mask;
+    mem = record { out = represents.mem.out };
+    perm = represents.perm;
+  }
+
+  -- An instruction that changes only what `core` has.
+  pub gives : (instruction : Instr) {rest : Regs} {core core_after : Core stub} {next at : ℕ}
+      → ((start : Regs) (starts : IsKernelState start) (regs : Regs) (memory : Contents)
+          → Represents view (env_of start starts) core next regs memory
+          → Wp (env_of start starts) (dispatch instruction) regs memory λ _. Represents view (env_of start starts) core_after at)
+      → Gives instruction rest core next rest core_after at
+  gives instruction {rest} runs is_kernel start starts regs memory same represents =
+      Wp_weaken (runs start starts regs memory (rebase is_kernel starts (sym same) represents))
+        λ _ _ _ done. (rest, _, _, is_kernel, (refl, refl, refl), rebase starts is_kernel same done)
+
+  -- One that changes the rest as well: it is enough to know the registers' `fixed_part` afterwards.
+  pub changes : (instruction : Instr) {rest rest_after : Regs} {core core_after : Core stub} {next at : ℕ}
+      (is_after : IsKernelState rest_after)
+      → ((start : Regs) (starts : IsKernelState start) (regs : Regs) (memory : Contents)
+          → fixed_part regs ≡ fixed_part rest
+          → Represents view (env_of start starts) core next regs memory
+          → Wp (env_of start starts) (dispatch instruction) regs memory λ _.
+              Represents view (env_of rest_after is_after) core_after at)
+      → Gives instruction rest core next rest_after core_after at
+  unfolding env_of
+  changes instruction {rest} is_after runs is_kernel start starts regs memory same represents =
+      let here = rebase is_kernel starts (sym same) represents in
+      Wp_weaken (runs start starts regs memory represents.same_fixed here)
+        λ _ _ _ done. (_, _, _, is_after, (refl, refl, refl), done)
+
+  never_pages : {start : Regs} (starts : IsKernelState start) (fault : Exception) (memory : Contents)
+      → IsPaging (env_of start starts) memory fault
+      → ⊥
+  unfolding env_of
+  never_pages _ _ _ (IsPaging.paged_out _ never) = never
+
+  -- One instruction from a state of the kernel's to any state.
+  pub leap :
+      {text : ℕ → ℕ} {rest : Regs} {core : Core stub} {pc : ℕ} {regs : Regs} {memory : Contents} {bytes : List Byte}
+      {instruction : Instr} {count : ℕ} {Then : Regs → Contents → Type 0}
+      → (here : Here text rest core pc regs memory)
+      → Decodes cpu bytes instruction
+      → Code text pc bytes
+      → ((starts : IsKernelState regs) (next : Bits 64)
+          → fixed_part (after_fetch regs next) ≡ fixed_part rest
+          → Represents view (env_of rest here.kernel.state) core (pc + length bytes) (after_fetch regs next) memory
+          → Wp (env_of regs starts) (dispatch instruction) (after_fetch regs next) memory λ _ now last.
+              (now.systemFlags.tf ≡ false) × Runs (kernel_space layout profile) cpu count now last Then)
+      → Runs (kernel_space layout profile) cpu (suc count) regs memory Then
+  unfolding x86Isa isaWithin EntryPoint-run env_of instructionCycle
+  leap {text} {rest} {core} {pc} {regs} {memory} {bytes} {instruction} {count} {Then} here decodes code does =
+      let represents = here.represents in
+      let is_kernel = IsKernelState_of_fixed regs represents.same_fixed here.kernel.state in
+      let env = env_of regs is_kernel in
+      let starts = rebase here.kernel.state is_kernel (sym represents.same_fixed) represents in
+      let is_at : IsAt env regs memory instruction (pc + length bytes) = record {
+        bytes = bytes;
+        decodes = decodes;
+        ends = rw represents.rip refl;
+        mem = core.mem;
+        has_bytes = starts.mem;
+        is_code = rw represents.rip λ index byte is_there.
+          let known = code.out index byte is_there in
+          (known.0, known.1 ∙ sym (here.has_text _ known.0));
+      } in
+      let runs : Wp env instructionCycle regs memory (λ _ now last. Runs (kernel_space layout profile) cpu count now last Then) =
+        Wp-instructionCycle is_kernel is_kernel (can_fault is_kernel memory).can_page is_at λ next is_next.
+          let fetched : Represents view (env_of rest here.kernel.state) core (pc + length bytes) (after_fetch regs next) memory = record {
+            same_fixed = fixed_part-after_fetch is_kernel next ∙ represents.same_fixed;
+            rip = is_next;
+            flags = represents.flags;
+            gpr = represents.gpr;
+            vec = represents.vec;
+            vec_fits = represents.vec_fits;
+            mask = represents.mask;
+            mem = represents.mem;
+            perm = represents.perm;
+          } in
+          does is_kernel next (fixed_part-after_fetch is_kernel next ∙ represents.same_fixed) fetched in
+      rw (plainly regs rest represents.same_fixed ∙ here.kernel.plain)
+        (TreeWp_weaken_both (TreeWp-run {env = env} runs) (never_pages is_kernel) λ _ _ done. done)
+
+  pub step :
+      {text : ℕ → ℕ} {rest : Regs} {core : Core stub} {pc : ℕ} {regs : Regs} {memory : Contents} {bytes : List Byte}
+      {instruction : Instr} {After : Regs → Core stub → ℕ → Type 0} {count : ℕ} {Then : Regs → Contents → Type 0}
+      → Here text rest core pc regs memory
+      → Decodes cpu bytes instruction
+      → Code text pc bytes
+      → Effect instruction rest core (pc + length bytes) After
+      → ((new : Regs) (after : Core stub) (at : ℕ)
+          → After new after at
+          → (Regs-runsPlainly new ≡ true)
+            × ((address : ℕ) → can_fetch (layout.permissions address) ≡ true → after.mem address ≡ core.mem address)
+            × ((now : Regs) (last : Contents)
+              → Here text new after at now last
+              → Runs (kernel_space layout profile) cpu count now last Then))
+      → Runs (kernel_space layout profile) cpu (suc count) regs memory Then
+  unfolding env_of
+  step {regs} {memory} {count} {Then} here decodes code effect goes_on = leap {count = count} {Then = Then} here decodes code λ starts next same fetched.
+      Wp_weaken (effect here.kernel.state regs starts (after_fetch regs next) memory here.represents.same_fixed fetched)
+        λ _ now last (new, after, at, is_new, holds, done).
+          let (plain, keeps, rest_runs) = goes_on new after at holds in
+          ((Represents_is_kernel done).no_single_step,
+            rest_runs now last (record {
+              kernel = record { state = is_new; plain = plain };
+              represents = done;
+              has_text = λ address may. keeps address may ∙ here.has_text address may;
+            }))

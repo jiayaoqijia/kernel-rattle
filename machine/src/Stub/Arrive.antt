@@ -1,0 +1,469 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- How the processor by itself gets from a program (privilege level 3) to the kernel's code: the instruction `syscall`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌^◌
+from RattleX86Words.Proofs.Addresses use canonical_of_low, flat_of_low
+from RattleX86Words.Proofs.Bits use bit-and, bit-slice, bit-zero, same_bits
+from RattleX86Words.Proofs.Words use zero-add
+from Ring0.Execution.Environment use Post
+from Ring0.Execution.Proofs.Addresses use wrap-b64
+from Ring0.Execution.Proofs.Yields use
+    Yields-bind, Yields-lift, Yields-pure, Yields-regs, Yields-when_false
+from Ring0.Execution.Trees use Space, TreeWp
+from Ring0.Execution.User use Yields
+from Ring0.Stub.Acts use
+    Acts, Acts-Yields, Acts-bind, Acts-modifyRegs, Acts-no, Acts-pure, Acts-quirk, Acts-regs,
+    Acts-showsIf, Acts-skip, Acts-when, Acts-yes
+from Ring0.Stub.World use Kernel
+from X86.Base.Address use Contents, Loc
+from X86.Base.Bits use Bits, bit, slice, toNat
+use X86.Base.Table
+from X86.Config.Profile use Profile
+from X86.Init use Bool, Option, [], false, some, true, !◌, ~~~◌, ◌#◌, ◌&&&◌, ◌&&◌, ◌==◌, ◌||◌
+use X86.Insn.ExecUnit
+from X86.Insn.ExecUnit use Instr-unit
+from X86.Insn.Instr use dispatch, exec
+use X86.Insn.System.FarInstr as FarRun
+from X86.Insn.System.KernelEntry use checkFastTarget, execSyscall, syscallLongMode
+use X86.Machine.Prog
+from X86.Proofs.Basics use eq_of_beq
+use X86.Sem.Access
+from X86.Sem.Breakpoint use dropHeldHits
+use X86.Sem.ControlFlow
+use X86.Sem.Fault
+use X86.Sem.Registers
+use X86.Sem.SegmentLoad
+use X86.Sem.Segmentation
+use X86.Sem.Sem
+from X86.Sem.ShadowFrame use enterShadowFast
+use X86.Sem.Stack
+use X86.State.Cet
+from X86.State.Control use
+    Cr0, Cr0-ofBits, Cr3, Cr4, Cr4-ofBits, Efer, Efer-known, Efer-ofBits, Flags, Flags-ofBits,
+    SystemFlags, SystemFlags-ofBits
+use X86.State.Debug
+from X86.State.Debug use Debug, Dr7-enabled, PendingBreakpoint, PendingBreakpoint-hits
+from X86.State.Mode use
+    CodeSize-mode, Mode, Regs-addressWidth, Regs-cetControl, Regs-in64BitMode, Regs-in8086Mode,
+    Regs-inRealMode, Regs-inUserMode, Regs-inV86Mode, Regs-mode, Regs-mutesBreakpoints,
+    Regs-runsPlainly, Regs-shadowActive, Regs-shadowEnabled, Regs-tracking, Regs-trapDue,
+    Regs-trapPending, eqMode, is64Bit
+use X86.State.Regs as State
+from X86.State.Regs use Gpr, InterruptShadow, Regs, Seg, eqGpr
+use X86.State.Segment as Seg-of
+from X86.State.Segment use
+    CodeSize, Segment, SegmentKind, Selector, Selector-plus, accessedBit, granularBit, ring0, ring3
+from X86.State.Translation use AccessKind
+use X86.State.Virt
+from X86.State.Virt use Virt
+use X86.Std.Option
+from X86.Syntax.General use FarInstr
+from X86.Syntax.Instr use Instr
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ## A program
+
+-- The settings under which the kernel runs programs. They are all that is used of CR0, CR3, CR4, EFER and the rest.
+pub record Controls (cr0 : Cr0) (cr3 : Cr3) (cr4 : Cr4) (efer : Efer) (debug : Debug) (virt : Virt)
+    : Type 0 where
+  pub protected : cr0.pe ≡ true
+  pub no_emulation : cr0.em ≡ false
+  pub no_task_switch : cr0.ts ≡ false
+  pub long : efer.lma ≡ true
+  pub has_syscall : efer.sce ≡ true
+  pub no_execute : efer.nxe ≡ true
+  pub no_svm : efer.svme ≡ false
+  pub no_pointer_masking : efer.uaie ≡ false
+  pub no_virtual_interrupts : cr4.pvi ≡ false
+  pub physical_extension : cr4.pae ≡ true
+  pub has_sse : cr4.osfxsr ≡ true
+  pub no_vmx : cr4.vmxe ≡ false
+  pub no_cet : cr4.cet ≡ false
+  pub no_user_interrupts : cr4.uintr ≡ false
+  pub no_separation : cr4.lass ≡ false
+  pub no_kernel_tags : cr4.lamSup ≡ false
+  pub no_fred : cr4.fred ≡ false
+  pub no_tags_57 : cr3.lamU57 ≡ false
+  pub no_tags_48 : cr3.lamU48 ≡ false
+  pub no_breakpoints : debug.dr7.enables ≡ 0 # 8
+  pub is_bare : Virt.isBare virt ≡ true
+  pub interrupts_enabled : virt.gif ≡ true
+
+abbrev pub Settings : Regs → Type 0
+Settings regs = Controls regs.cr0 regs.cr3 regs.cr4 regs.efer regs.debug regs.virt
+
+-- A program, between two instructions.
+pub record Program (regs : Regs) : Type 0 where
+  pub settings : Settings regs
+  pub level : regs.cpl ≡ ring3
+  pub code : Seg-of.codeSize regs.cs ≡ CodeSize.code64
+  pub no_breakpoint_due : regs.breakpointDue ≡ PendingBreakpoint.no
+  pub no_bus_lock_due : regs.busLockDue ≡ false
+
+-- ## What follows from the settings
+
+zero_and : (value : Bits 4) → 0 # 4 &&& value ≡ 0 # 4
+zero_and value = same_bits _ _ λ i _. rw (bit-and, bit-zero) refl
+
+mod _ {regs : Regs} (settings : Settings regs) where
+  long_mode : Seg-of.codeSize regs.cs ≡ CodeSize.code64 → Regs-mode regs ≡ Mode.long64
+  unfolding Regs-mode CodeSize-mode
+  long_mode code = rw (settings.protected, settings.long, code) (grind_qf only tt)
+
+  pub in_64_bit : Seg-of.codeSize regs.cs ≡ CodeSize.code64 → Regs-in64BitMode regs ≡ true
+  unfolding Regs-in64BitMode is64Bit
+  in_64_bit code = rw (long_mode code) refl
+
+  pub no_trap_due :
+      regs.breakpointDue ≡ PendingBreakpoint.no
+      → regs.busLockDue ≡ false
+      → Regs-trapDue regs ≡ false
+  unfolding Regs-trapDue PendingBreakpoint-hits X86.Std.BitVec.toNat X86.Std.BitVec.ofNat
+  no_trap_due no_breakpoint no_lock =
+      rw (no_breakpoint, no_lock, zero_and (Dr7-enabled regs.debug.dr7)) refl
+
+-- Without CET there is no shadow stack, and jumps may land anywhere.
+mod _ (regs : Regs) (no_cet : regs.cr4.cet ≡ false) where
+  pub no_shadow_stack_enabled : Regs-shadowEnabled regs ≡ false
+  unfolding Regs-shadowEnabled
+  no_shadow_stack_enabled = rw no_cet refl
+
+  pub no_shadow_stack : Regs-shadowActive regs ≡ false
+  unfolding Regs-shadowActive
+  no_shadow_stack = rw no_shadow_stack_enabled refl
+
+  pub no_tracking : Regs-tracking regs ≡ false
+  unfolding Regs-tracking
+  no_tracking = rw no_cet refl
+
+-- The settings follow from what the kernel writes to CR0, CR4 and EFER, if CR3 asks for no address tags.
+pub settings_of_values : {regs : Regs}
+    → regs.cr0 ≡ Cr0-ofBits (0x80010033 # 64)
+    → regs.cr4 ≡ Cr4-ofBits (0x40620 # 64)
+    → some regs.efer ≡ Efer-ofBits (0xD01 # 64)
+    → (regs.cr3.lamU57 ≡ false) × (regs.cr3.lamU48 ≡ false)
+    → regs.debug.dr7.enables ≡ 0 # 8
+    → (Virt.isBare regs.virt ≡ true) × (regs.virt.gif ≡ true)
+    → Settings regs
+unfolding Cr0-ofBits Cr4-ofBits Efer-ofBits Efer-known X86.Std.BitVec.toNat
+    X86.State.Control.Efer-toBits X86.Base.Bits.ofFlags X86.Base.Bits.setBit X86.Base.Bits.splice
+    X86.Init.◌^^^◌ X86.Std.BitVec.ofNat X86.Init.◌<<<◌ X86.Base.Bits.zext X86.Std.BitVec.setWidth
+    slice X86.Init.◌>>>◌ X86.Base.Bits.ofBool bit X86.Std.BitVec.getLsbD
+settings_of_values {regs} is_cr0 is_cr4 is_efer no_tags no_breakpoints bare =
+    let is_known : regs.efer ≡ Efer-known (0xD01 # 64) =
+      ap (λ (it : Option Efer). Option.getD it regs.efer) is_efer in
+    record {
+      protected = ap (λ (it : Cr0). it.pe) is_cr0;
+      no_emulation = ap (λ (it : Cr0). it.em) is_cr0;
+      no_task_switch = ap (λ (it : Cr0). it.ts) is_cr0;
+      long = ap (λ (it : Efer). it.lma) is_known;
+      has_syscall = ap (λ (it : Efer). it.sce) is_known;
+      no_execute = ap (λ (it : Efer). it.nxe) is_known;
+      no_svm = ap (λ (it : Efer). it.svme) is_known;
+      no_pointer_masking = ap (λ (it : Efer). it.uaie) is_known;
+      no_virtual_interrupts = ap (λ (it : Cr4). it.pvi) is_cr4;
+      physical_extension = ap (λ (it : Cr4). it.pae) is_cr4;
+      has_sse = ap (λ (it : Cr4). it.osfxsr) is_cr4;
+      no_vmx = ap (λ (it : Cr4). it.vmxe) is_cr4;
+      no_cet = ap (λ (it : Cr4). it.cet) is_cr4;
+      no_user_interrupts = ap (λ (it : Cr4). it.uintr) is_cr4;
+      no_separation = ap (λ (it : Cr4). it.lass) is_cr4;
+      no_kernel_tags = ap (λ (it : Cr4). it.lamSup) is_cr4;
+      no_fred = ap (λ (it : Cr4). it.fred) is_cr4;
+      no_tags_57 = no_tags.0;
+      no_tags_48 = no_tags.1;
+      no_breakpoints = no_breakpoints;
+      is_bare = bare.0;
+      interrupts_enabled = bare.1;
+    }
+
+-- The registers are such that `Here` can start.
+pub kernel_of_settings : {regs : Regs}
+    → Settings regs
+    → regs.cpl ≡ ring0
+    → Seg-of.codeSize regs.cs ≡ CodeSize.code64
+    → regs.systemFlags.tf ≡ false
+    → regs.breakpointDue ≡ PendingBreakpoint.no
+    → regs.busLockDue ≡ false
+    → regs.interruptShadow ≡ InterruptShadow.none
+    → Kernel regs
+unfolding Regs-inUserMode Regs-trapPending Regs-runsPlainly Regs-mutesBreakpoints
+    X86.Std.BitVec.toNat X86.Std.BitVec.ofNat
+kernel_of_settings {regs} settings level code no_step no_breakpoint no_lock no_shadow = record {
+  state = record {
+    is_long_mode = long_mode settings code;
+    in_kernel_mode = rw level refl;
+    no_single_step = no_step;
+    no_breakpoints = settings.no_breakpoints;
+    no_pending_trap = rw (no_breakpoint, no_lock) refl;
+    no_interrupt_shadow = no_shadow;
+    no_pointer_masking = settings.no_pointer_masking;
+    no_virtual_interrupts = settings.no_virtual_interrupts;
+    no_shadow_stack = no_shadow_stack regs settings.no_cet;
+    no_branch_tracking = no_tracking regs settings.no_cet;
+    no_separation = settings.no_separation;
+    has_sse = settings.has_sse;
+    no_emulation = settings.no_emulation;
+    no_task_switch = settings.no_task_switch;
+  };
+  plain = rw (settings.is_bare, settings.interrupts_enabled, settings.no_vmx, settings.no_svm) refl;
+}
+
+-- ## The kernel's segments
+
+abbrev pub code_selector : Selector
+code_selector = record { index = 1 # 13; isLocal = false; rpl = 0 # 2 }
+
+abbrev pub stack_selector : Selector
+stack_selector = record { index = 2 # 13; isLocal = false; rpl = 0 # 2 }
+
+abbrev pub kernel_code : Segment
+kernel_code = Seg-of.flatCode64 code_selector ring0
+
+abbrev pub kernel_stack : Segment
+kernel_stack = Seg-of.flatData stack_selector ring0
+
+-- ## What `syscall` leaves
+
+abbrev pub no_flags : Flags
+no_flags = record {
+  cf = false;
+  pf = false;
+  af = false;
+  zf = false;
+  sf = false;
+  of = false;
+  df = false;
+}
+
+abbrev pub no_system_flags : SystemFlags
+no_system_flags = record {
+  tf = false;
+  ie = false;
+  nt = false;
+  rf = false;
+  vm = false;
+  ac = false;
+  vif = false;
+  vip = false;
+  id = false;
+  iopl = 0 # 2;
+}
+
+-- The registers at the kernel's entry. RCX and R11 have the program's next instruction and its flags. `line` is the memory
+-- that MONITOR watches: some processors stop watching when the level changes.
+abbrev pub after_syscall : Regs → Loc → Regs
+after_syscall regs line = record regs {
+  user.gpr = Table.set (Table.set regs.gpr Gpr.rcx regs.rip) Gpr.r11 (State.rflags regs);
+  user.rip = regs.lstar;
+  user.flags = no_flags;
+  user.systemFlags = no_system_flags;
+  user.cs = kernel_code;
+  user.ss = kernel_stack;
+  system.cpl = ring0;
+  hidden.monitored = line;
+}
+
+-- FMASK clears every flag that there is.
+abbrev pub all_flags : Bits 64
+all_flags = 0xFFFFFFFD # 64
+
+mod _ (value : Bits 64) where
+  masked : (i : ℕ) → bit (~~~ all_flags) i ≡ false → bit (value &&& ~~~ all_flags) i ≡ false
+  masked i is_masked = grind_qf only (bit-and value (~~~ all_flags) i, is_masked)
+
+  flags_masked : Flags-ofBits (value &&& ~~~ all_flags) ≡ no_flags
+  unfolding Flags-ofBits bit X86.Std.BitVec.getLsbD X86.Std.BitVec.toNat X86.Init.◌>>>◌
+      X86.Std.BitVec.ofNat ~~~◌
+  flags_masked =
+      rw (masked 0 refl, masked 2 refl, masked 4 refl, masked 6 refl, masked 7 refl, masked 10 refl,
+          masked 11 refl)
+        refl
+
+  system_flags_masked : SystemFlags-ofBits (value &&& ~~~ all_flags) ≡ no_system_flags
+  unfolding SystemFlags-ofBits bit X86.Std.BitVec.getLsbD X86.Std.BitVec.toNat X86.Init.◌>>>◌
+      X86.Std.BitVec.ofNat ~~~◌
+  system_flags_masked =
+      let level : slice (value &&& ~~~ all_flags) 12 2 ≡ 0 # 2 = same_bits _ _ (elim [
+        | zero ↦ λ _. rw (bit-slice, bit-zero, masked 12 refl) refl
+        | suc zero ↦ λ _. rw (bit-slice, bit-zero, masked 13 refl) refl
+        | suc (suc _) ↦ λ inside. absurd omega
+      ]) in
+      rw (level, masked 8 refl, masked 9 refl, masked 14 refl, masked 16 refl, masked 17 refl,
+          masked 18 refl, masked 19 refl, masked 20 refl, masked 21 refl)
+        refl
+
+-- ## The steps
+
+pub mode_of_64_bit : {regs : Regs} → Regs-in64BitMode regs ≡ true → Regs-mode regs ≡ Mode.long64
+unfolding Regs-in64BitMode is64Bit
+mode_of_64_bit = eq_of_beq _ _
+
+mod _ {space : Space} {context : Sem.Env} {regs : Regs} {memory : Contents} {Then : Post Unit} where
+  -- The code segment changes, and the privilege level with it.
+  pub Acts-setCode : (segment : Segment) (level : Bits 2)
+      → Regs-in64BitMode regs ≡ true
+      → ((line : Loc)
+          → Then tt
+              (record regs {
+                user.cs = record segment { selector.rpl = level };
+                system.cpl = level;
+                hidden.monitored = line;
+              })
+              memory)
+      → Acts space context (SegmentLoad.setCode segment level) regs memory Then
+  unfolding SegmentLoad.setCode SegmentLoad.selectCode SegmentLoad.widenFrom
+      SegmentLoad.noteFarTransfer Registers.setMonitored
+  Acts-setCode segment level is_64_bit rest = Acts-bind (Acts-regs (Acts-bind (Acts-bind (
+      Acts-regs (Acts-bind (Acts-bind (
+        Acts-quirk _ (elim [
+          | true ↦
+              Acts-when true
+                (λ _. Acts-modifyRegs (Acts-bind (Acts-modifyRegs (Acts-bind (Acts-regs (
+                    Acts-when _ (λ new. absurd (grind_qf only (is_64_bit, new)))
+                      λ _. Acts-bind (Acts-regs (
+                          Acts-when _ (λ new. absurd (grind_qf only (is_64_bit, new)))
+                            λ _. rest []))))))))
+                λ never. absurd (grind_qf only never)
+          | false ↦
+              Acts-when false (λ never. absurd (grind_qf only never))
+                λ _. Acts-bind (Acts-modifyRegs (Acts-bind (Acts-regs (
+                    Acts-when _ (λ new. absurd (grind_qf only (is_64_bit, new)))
+                      λ _. Acts-bind (Acts-regs (
+                          Acts-when _ (λ new. absurd (grind_qf only (is_64_bit, new)))
+                            λ _. rest _))))))
+        ]))))))))
+
+-- ## `syscall`
+
+-- A low address is good for a jump, at any privilege level.
+mod _ {context : Sem.Env} {regs : Regs} (is_64_bit : Regs-in64BitMode regs ≡ true)
+    (target : Bits 64) (low : toNat target < 2 ^ 47) where
+  code_starts_at_zero : Segmentation.start regs Seg.cs target ≡ target
+  unfolding Segmentation.start Segmentation.longModeBase Regs-addressWidth
+  code_starts_at_zero = rw (is_64_bit, wrap-b64) (zero-add target)
+
+  pub linear_target : Segmentation.linear regs Seg.cs target 1 AccessKind.execute ≡ Prog.ret target
+  unfolding Segmentation.linear
+  linear_target =
+      rw (mode_of_64_bit is_64_bit)
+        (flat_of_low regs target 1 omega Seg.cs AccessKind.execute code_starts_at_zero)
+
+  Yields-checkTarget : Yields context regs (Stack.checkTarget target) tt
+  unfolding Stack.checkTarget Sem.void Access.linearAddress
+  Yields-checkTarget =
+      Yields-bind
+        (Yields-bind Yields-regs (
+          Yields-bind (Yields-lift linear_target) (
+            Yields-bind (Yields-when_false refl _) (
+              Yields-bind (Yields-when_false refl _) (
+                Yields-bind (Yields-when_false refl _)
+                  (Yields-bind (Yields-when_false refl _) (Yields-pure refl)))))))
+        (Yields-pure refl)
+
+mod _ {space : Space} {context : Sem.Env} {regs : Regs} {memory : Contents} (program : Program regs)
+    (star : regs.star.kernel ≡ code_selector) (mask : regs.fmask ≡ all_flags)
+    (low : toNat regs.lstar < 2 ^ 47) where
+  is_64_bit : Regs-in64BitMode regs ≡ true
+  is_64_bit = in_64_bit program.settings program.code
+
+  -- Some processors check that the kernel's entry is a proper address.
+  Acts-checkFastTarget : {Then : Post Unit}
+      → Then tt regs memory
+      → Acts space context (checkFastTarget regs.lstar) regs memory Then
+  unfolding checkFastTarget
+  Acts-checkFastTarget rest = Acts-bind (
+      Acts-quirk _ λ _.
+        Acts-when _ (λ _. Acts-Yields (Yields-checkTarget is_64_bit regs.lstar low) rest) λ _. rest)
+
+  left_by_syscall : {Then : Post Unit} (line : Loc) (kernel : Selector) (cleared : Bits 64)
+      → kernel ≡ code_selector
+      → cleared ≡ all_flags
+      → Then tt (after_syscall regs line) memory
+      → Then tt
+          (record regs {
+            user.gpr = Table.set (Table.set regs.gpr Gpr.rcx regs.rip) Gpr.r11 (State.rflags regs);
+            user.rip = regs.lstar;
+            user.flags = Flags-ofBits (State.rflags regs &&& ~~~ cleared);
+            user.systemFlags = SystemFlags-ofBits (State.rflags regs &&& ~~~ cleared);
+            user.cs = record (Seg-of.flatCode64 kernel ring0) { selector.rpl = ring0 };
+            user.ss = Seg-of.flatData (Selector-plus kernel (1 # 13)) ring0;
+            system.cpl = ring0;
+            hidden.monitored = line;
+          })
+          memory
+  unfolding Seg-of.flatCode64 Selector-plus Seg-of.flat Seg-of.flatData X86.Base.Bits.allOnes
+      X86.Init.◌|||◌ X86.Std.BitVec.add X86.Std.BitVec.ofNat X86.Std.BitVec.toNat
+  left_by_syscall _ _ _ is_kernel is_all rest =
+      rw (is_kernel, is_all, flags_masked (State.rflags regs),
+          system_flags_masked (State.rflags regs))
+        rest
+
+  Acts-syscallLongMode : {Then : Post Unit}
+      → ((line : Loc) → Then tt (after_syscall regs line) memory)
+      → Acts space context syscallLongMode regs memory Then
+  unfolding syscallLongMode Sem.raiseIf Fault.gpIf Stack.stackBits enterShadowFast
+      ControlFlow.setTracker SegmentLoad.setSegment Registers.setGpr Registers.setRflags
+      State.setSegment
+  Acts-syscallLongMode {Then} rest =
+      let no_cet = program.settings.no_cet in
+      Acts-bind (Acts-regs (
+        rw is_64_bit (
+          Acts-bind (Acts-checkFastTarget (
+            rw (canonical_of_low regs.lstar low regs) (
+              Acts-bind (
+                Acts-showsIf _ _ λ _. Acts-bind (
+                  Acts-skip refl (
+                    Acts-bind (
+                      Acts-skip refl (
+                        Acts-bind (
+                          Acts-setCode _ _ is_64_bit λ line. Acts-bind (Acts-bind (
+                              Acts-skip (no_shadow_stack regs no_cet) (
+                                Acts-bind (
+                                  Acts-skip (rw (no_shadow_stack_enabled regs no_cet) refl) (
+                                    Acts-bind (Acts-regs (
+                                      Acts-skip (no_shadow_stack _ no_cet) (
+                                        Acts-bind (Acts-modifyRegs (Acts-bind (Acts-modifyRegs (
+                                        Acts-bind (Acts-modifyRegs (Acts-bind (Acts-modifyRegs (
+                                        Acts-bind (Acts-modifyRegs (Acts-bind (Acts-regs (
+                                          Acts-skip (no_tracking _ no_cet) (
+                                            left_by_syscall {Then = Then} line _ _ star mask
+                                              (rest line))))))))))))))))))))))))))))))))))
+
+  not_due : (Regs-trapDue regs && ! regs.busLockDue) ≡ false
+  not_due = rw (no_trap_due program.settings program.no_breakpoint_due program.no_bus_lock_due) refl
+
+  pub syscall_acts : {Then : Post Unit}
+      → ((line : Loc) → Then tt (after_syscall regs line) memory)
+      → Acts space context (dispatch (Instr.far FarInstr.syscall)) regs memory Then
+  unfolding dispatch exec FarRun.run execSyscall ExecUnit.enter Instr-unit dropHeldHits
+  syscall_acts rest =
+      let settings = program.settings in
+      Acts-bind (Acts-pure (Acts-bind (Acts-regs (Acts-bind (
+        Acts-skip (rw settings.has_syscall refl) (
+          Acts-bind (Acts-bind (Acts-regs (
+            Acts-skip not_due (
+              Acts-no settings.no_fred
+                (Acts-yes settings.long (Acts-syscallLongMode rest))))))))))))
+
+  -- The same as a statement about the tree of requests, whatever the machine may answer: no fault, nothing stuck, memory as it
+  -- was, and the kernel's entry comes next.
+  pub syscall_arrives :
+      TreeWp space
+        (λ _ _. ⊥)
+        (dispatch (Instr.far FarInstr.syscall) context regs)
+        memory
+        λ result last. (last ≡ memory) × (line : Loc) × (result.1 ≡ after_syscall regs line)
+  syscall_arrives = (syscall_acts λ line. (refl, line, refl)).out
+
+-- `Here` can start there.
+pub kernel_after_syscall : {regs : Regs} (line : Loc)
+    → Program regs
+    → regs.interruptShadow ≡ InterruptShadow.none
+    → Kernel (after_syscall regs line)
+unfolding Seg-of.flatCode64 Seg-of.flat Seg-of.codeSize
+kernel_after_syscall line program no_shadow =
+    kernel_of_settings program.settings refl refl refl program.no_breakpoint_due
+      program.no_bus_lock_due no_shadow

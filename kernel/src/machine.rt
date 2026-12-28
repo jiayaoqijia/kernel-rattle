@@ -86,7 +86,7 @@ unsafe extern "C" {
     #[total]
     pub safe fn machine_output(bytes: &[u8]);
 
-    /// The nanoseconds since the first call.
+    /// The nanoseconds since the start, by the processor's clock.
     #[total]
     pub safe fn machine_clock() -> u64;
 

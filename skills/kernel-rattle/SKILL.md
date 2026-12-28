@@ -34,7 +34,7 @@ no network, so programs in Go don't run.
   `bazel build //kernel` gives a verdict.
 - A new system call needs an arm in `calls.rt` (or in `programs.rt`, if it is about several programs), a predicate in
   `kernel/specs`, a clause in its contract, and the proof in `kernel/proofs`.
-- Never weaken a contract of `kernel/src/machine.rt` to fit the kernel, or strengthen one without checking `stub/stub.S`: they are
+- Never weaken a contract of `kernel/src/machine.rt` to fit the kernel, or strengthen one without checking `stub/stub.S` and `stub/gate.S`: they are
   axioms, and a false one voids every proof.
 - Tell the user what is proved and what is assumed as [SOUNDNESS.md](../../SOUNDNESS.md) puts it. Don't call the kernel
   production ready.

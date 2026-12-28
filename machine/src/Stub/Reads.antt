@@ -1,0 +1,376 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Actions that store nothing, and never fault. Their requests may mix with those of another such action in any order.
+
+from Ring0.Execution.Environment use Environment, IsPaging, Post, Wp, context_of, paged_out
+from Ring0.Execution.Proofs.Sharing use
+    Becomes_refl, Finds-anyBool, Finds-ret, Finds-shows, SharedWp-Finds, SharedWp-attempt, SharedWp-par,
+    SharedWp_weaken
+from Ring0.Execution.Proofs.Trees use TreeWp-ask, TreeWp-raise, TreeWp-ret, TreeWp_weaken
+from Ring0.Execution.Sharing use Becomes, Finds, PagesOr, asks, pages, read_only, returns
+from Ring0.Execution.Trees use Allows, TreeWp, memory_after
+from Ring0.Execution.User use Yields
+from X86.Base.Address use Contents
+from X86.Config.Choice use Choice
+from X86.Config.Config use CpuModel
+from X86.Config.Quirk use Quirk, liftedBy
+from X86.Init use Bool, Option, false, if◌then◌else◌, inl, inr, none, refl, some, true, ◌||◌, ◌≡◌, ◌⊎◌
+from X86.Machine.Memory use Fence
+use X86.Machine.Prog
+from X86.Machine.Prog use Prog
+from X86.Machine.Request use Req, Req-Ans
+use X86.Sem.Access
+from X86.Sem.BusLock use inTurnLocking, keepLocks, parLocking, withLock
+from X86.Sem.Order use faultsInOrder, inTurn, inTurnUnder
+use X86.Sem.Sem
+from X86.Sem.Sem use Sem, ◌>>=◌
+from X86.State.Interrupt use Exception
+from X86.State.Regs use Regs
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- Whatever the answers and whatever the order, the action ends in `Then`, and memory is as before.
+pub record Reads (env : Environment) {A : Type 0} (action : Sem A) (regs : Regs) (memory : Contents)
+    (Then : A → Regs → Type 0) : Type 0 where
+  pub out : Finds env read_only memory (action (context_of env) regs) λ result. Then result.0 result.1
+
+-- No page is ever out.
+pub record Quiet (env : Environment) : Type 0 where
+  pub out : (memory : Contents) → env.AtFault memory → ⊥
+
+alone : {env : Environment} {A : Type 0} {Then : A → Type 0} {tree : Prog A} {now : Contents}
+    → Finds env read_only now tree Then
+    → TreeWp env.space (λ fault last. IsPaging env last fault) tree now λ result last. Then result × (last ≡ now)
+alone {now} (returns holds) = TreeWp-ret (holds now (Becomes_refl now), refl)
+alone {now} (pages holds) = TreeWp-raise (holds now (Becomes_refl now))
+alone {now} (asks allowed guarantee rest) = TreeWp-ask allowed λ answer fits.
+    let unchanged = (guarantee now).out in
+    TreeWp_weaken (alone (rest now (Becomes_refl now) answer fits)) λ _ _ found. (found.0, found.1 ∙ sym unchanged)
+
+pub Wp-Reads : {env : Environment} {A : Type 0} {action : Sem A} {regs : Regs} {memory : Contents} {Then : Post A}
+    → Reads env action regs memory (λ result after. Then result after memory)
+    → Wp env action regs memory Then
+Wp-Reads {Then} holds = record { out = TreeWp_weaken (alone holds.out) λ result last found. rw found.1 found.0 }
+
+mod _ {env : Environment} {memory : Contents} where
+  mod _ {regs : Regs} {A : Type 0} {Then : A → Regs → Type 0} where
+    pub Reads-pure : (result : A) → Then result regs → Reads env (Sem.pure result) regs memory Then
+    unfolding Sem.pure
+    Reads-pure _ rest = record { out = Finds-ret rest }
+
+    pub Reads-bind : {B : Type 0} {first : Sem B} {second : B → Sem A}
+        → Reads env first regs memory (λ result after. Reads env (second result) after memory Then)
+        → Reads env (◌>>=◌ first second) regs memory Then
+    unfolding ◌>>=◌
+    Reads-bind holds = record { out = SharedWp-Finds holds.out λ _ rest. rest.out }
+
+    pub Reads-Yields : {action : Sem A} {result : A}
+        → Yields (context_of env) regs action result
+        → Then result regs
+        → Reads env action regs memory Then
+    Reads-Yields yields rest = record { out = rw yields.out (Finds-ret rest) }
+
+    pub Reads-if : (test : Bool) {yes no : Sem A}
+        → (test ≡ true → Reads env yes regs memory Then)
+        → (test ≡ false → Reads env no regs memory Then)
+        → Reads env (if test then yes else no) regs memory Then
+    Reads-if true on_true _ = on_true refl
+    Reads-if false _ on_false = on_false refl
+
+    -- The tree only finds a result.
+    pub Reads-lift : {tree : Prog A}
+        → Finds env read_only memory tree (λ result. Then result regs)
+        → Reads env (Sem.lift tree) regs memory Then
+    unfolding Sem.lift
+    Reads-lift finds = record { out = SharedWp-Finds finds λ _ holds. Finds-ret holds }
+
+    pub Reads-Finds : {tree : Prog A} {result : A}
+        → Finds env read_only memory tree (◌≡ result)
+        → Then result regs
+        → Reads env (Sem.lift tree) regs memory Then
+    Reads-Finds finds rest = Reads-lift (SharedWp_weaken finds λ _ _ _ same. rw same rest)
+
+    pub Reads_weaken : {action : Sem A} {Old : A → Regs → Type 0}
+        → Reads env action regs memory Old
+        → ((result : A) (after : Regs) → Old result after → Then result after)
+        → Reads env action regs memory Then
+    Reads_weaken holds implies = record { out = SharedWp_weaken holds.out λ _ _ _ old. implies _ _ old }
+
+    pub Reads-scratch : {action : Sem A}
+        → Reads env action regs memory (λ result _. Then result regs)
+        → Reads env (Sem.scratch action) regs memory Then
+    unfolding Sem.scratch Sem.detach
+    Reads-scratch holds = Reads-bind (
+        record { out = Finds-ret (Reads-lift (SharedWp-Finds holds.out λ _ rest. Finds-ret rest)) })
+
+  mod _ {regs : Regs} where
+    pub Reads-regs : {Then : Regs → Regs → Type 0} → Then regs regs → Reads env Sem.regs regs memory Then
+    unfolding Sem.regs
+    Reads-regs rest = record { out = Finds-ret rest }
+
+    pub Reads-startRegs : {Then : Regs → Regs → Type 0}
+        → Then env.start regs → Reads env Sem.startRegs regs memory Then
+    unfolding Sem.startRegs
+    Reads-startRegs rest = record { out = Finds-ret rest }
+
+    pub Reads-cpu : {Then : CpuModel → Regs → Type 0} → Then env.cpu regs → Reads env Sem.cpu regs memory Then
+    unfolding Sem.cpu
+    Reads-cpu rest = record { out = Finds-ret rest }
+
+    pub Reads-modifyRegs : (change : Regs → Regs) {Then : Unit → Regs → Type 0}
+        → Then tt (change regs)
+        → Reads env (Sem.modifyRegs change) regs memory Then
+    unfolding Sem.modifyRegs
+    Reads-modifyRegs _ rest = record { out = Finds-ret rest }
+
+    -- A request that leaves memory alone.
+    pub Reads-ask : (request : Req) {Then : Req-Ans request → Regs → Type 0}
+        → Allows env.space request
+        → memory_after request ≡ (λ same. same)
+        → ((answer : Req-Ans request) → Then answer regs)
+        → Reads env (Sem.ask request) regs memory Then
+    unfolding Sem.ask Prog.request
+    Reads-ask _ allowed keeps rest = Reads-lift (
+        asks allowed (λ same. rw keeps (Becomes_refl same)) λ _ _ answer _. Finds-ret (rest answer))
+
+    mod _ {Then : Bool → Regs → Type 0} (rest : (answer : Bool) → Then answer regs) where
+      pub Reads-shows : (choice : Choice) → Reads env (Sem.shows choice) regs memory Then
+      unfolding Sem.shows
+      Reads-shows choice = Reads-lift (SharedWp_weaken (Finds-shows choice) λ _ _ _ _. rest _)
+
+      pub Reads-anyBool : Reads env Sem.anyBool regs memory Then
+      unfolding Sem.anyBool
+      Reads-anyBool = Reads-lift (SharedWp_weaken Finds-anyBool λ _ _ _ _. rest _)
+
+    pub Reads-usually : {Then : Bool → Regs → Type 0} (choice : Choice) (usual : Bool)
+        → ((answer : Bool) → Then answer regs)
+        → Reads env (Sem.usually choice usual) regs memory Then
+    unfolding Sem.usually
+    Reads-usually choice _ rest = Reads-bind (Reads-shows (λ _. Reads-pure _ (rest _)) choice)
+
+    pub Reads-quirk : {Then : Bool → Regs → Type 0} (quirk : Quirk)
+        → ((answer : Bool) → Then answer regs)
+        → Reads env (Sem.quirk quirk) regs memory Then
+    unfolding Sem.quirk
+    Reads-quirk {Then} quirk rest = by_lifting (liftedBy quirk) refl
+      where
+        by_lifting : (choice : Option Choice)
+            → liftedBy quirk ≡ choice
+            → Reads env (Sem.quirk quirk) regs memory Then
+        by_lifting none found = rw found (Reads-bind (Reads-cpu (Reads-pure _ (rest _))))
+        by_lifting (some choice) found = rw found (Reads-bind (Reads-cpu (Reads-usually choice _ rest)))
+
+    mod _ {Then : Unit → Regs → Type 0} where
+      pub Reads-void : {A : Type 0} {action : Sem A}
+          → Reads env action regs memory (λ _. Then tt)
+          → Reads env (Sem.void action) regs memory Then
+      unfolding Sem.void
+      Reads-void holds = Reads-bind (Reads_weaken holds λ _ _. Reads-pure tt)
+
+      pub Reads-when : (test : Bool) {action : Sem Unit}
+          → (test ≡ true → Reads env action regs memory Then)
+          → (test ≡ false → Then tt regs)
+          → Reads env (Sem.when test action) regs memory Then
+      unfolding Sem.when
+      Reads-when test runs skips = Reads-if test runs λ fails. Reads-pure tt (skips fails)
+
+      pub Reads-skip : {test : Bool} {action : Sem Unit}
+          → test ≡ false
+          → Then tt regs
+          → Reads env (Sem.when test action) regs memory Then
+      unfolding Sem.when
+      Reads-skip fails rest = rw fails (Reads-pure tt rest)
+
+      pub Reads-run : {test : Bool} {action : Sem Unit}
+          → test ≡ true
+          → Reads env action regs memory Then
+          → Reads env (Sem.when test action) regs memory Then
+      unfolding Sem.when
+      Reads-run holds runs = rw holds runs
+
+      pub Reads-raiseIf : {test : Bool} {fault : Exception}
+          → test ≡ false
+          → Then tt regs
+          → Reads env (Sem.raiseIf test fault) regs memory Then
+      unfolding Sem.raiseIf
+      Reads-raiseIf = Reads-skip
+
+      pub Reads-fence : (fence : Fence) → Then tt regs → Reads env (Access.fence fence) regs memory Then
+      unfolding Access.fence
+      Reads-fence fence rest = Reads-ask (Req.fence fence) tt refl λ _. rest
+
+      pub Reads-persist : (change : Regs → Regs)
+          → env.space.IsHarmless change
+          → Then tt (change regs)
+          → Reads env (Sem.persist change) regs memory Then
+      unfolding Sem.persist
+      Reads-persist change harmless rest =
+          Reads-bind (Reads-ask (Req.persist change) harmless refl λ _. Reads-modifyRegs change rest)
+
+    pub Reads-showsIf : {Then : Bool → Regs → Type 0} {matters : Bool} (choice : Choice)
+        → matters ≡ false
+        → Then false regs
+        → Reads env (Sem.showsIf choice matters) regs memory Then
+    unfolding Sem.showsIf
+    Reads-showsIf _ fails rest = rw fails (Reads-pure false rest)
+
+  -- ## Catching a fault, when there is none
+
+  mod _ (quiet : Quiet env) {regs : Regs} {A : Type 0} {action : Sem A} where
+    pub Reads-attempt : {Then : Exception ⊎ A → Regs → Type 0}
+        → Reads env action regs memory (λ result _. Then (inr result) regs)
+        → Reads env (Sem.attempt action) regs memory Then
+    unfolding Sem.attempt Sem.detach
+    Reads-attempt {Then} holds = Reads-bind (record { out = Finds-ret (
+        Reads-lift (SharedWp_weaken
+          (SharedWp-attempt (SharedWp-Finds holds.out λ _ rest. Finds-ret {Fact = λ it. Then (inr it) regs} rest))
+          no_fault)) })
+      where
+        no_fault : (result : Exception ⊎ A) (last : Contents) → Becomes read_only memory last
+            → PagesOr env (λ it _. Then (inr it) regs) result last → Then result regs
+        no_fault (inl _) _ _ (paged_out _ never) = absurd (quiet.out _ never)
+        no_fault (inr _) _ _ rest = rest
+
+  mod _ (quiet : Quiet env) {regs : Regs} {A : Type 0} {action : Sem A} where
+    pub Reads-onFault : {handler : Exception → Sem A} {Then : A → Regs → Type 0}
+        → Reads env action regs memory Then
+        → Reads env (Sem.onFault action handler) regs memory Then
+    unfolding Sem.onFault
+    Reads-onFault holds = Reads-bind (Reads-attempt quiet (
+        Reads-bind (Reads_weaken holds λ _ _ rest.
+          Reads-bind (Reads-regs (Reads-pure _ (Reads-bind (Reads-modifyRegs _ (Reads-pure _ rest))))))))
+
+    pub Reads-faultsInOrder : {ordered : Sem A} {Then : A → Regs → Type 0}
+        → Reads env action regs memory Then
+        → Reads env ordered regs memory Then
+        → Reads env (faultsInOrder action ordered) regs memory Then
+    unfolding faultsInOrder
+    Reads-faultsInOrder loose strict =
+        Reads-bind (Reads-shows (elim [ true ↦ Reads-onFault loose | false ↦ strict ]) _)
+
+  -- ## Two at once
+
+  mod _ {regs : Regs} {A B : Type 0} {First : A → Type 0} {Second : B → Type 0} {Then : A × B → Regs → Type 0}
+      {first : Sem A} {second : Sem B}
+      (one : Reads env first regs memory (λ result _. First result))
+      (other : Reads env second regs memory (λ result _. Second result))
+      (rest : (a : A) (b : B) → First a → Second b → Then (a, b) regs) where
+    pub Reads-parUnder : (order : Choice) → Reads env (Sem.parUnder order first second) regs memory Then
+    unfolding Sem.parUnder Sem.detach
+    Reads-parUnder order = Reads-bind (record { out = Finds-ret (Reads-bind (record { out = Finds-ret (
+        Reads-lift (SharedWp_weaken
+          (SharedWp-par order (SharedWp-Finds one.out λ _ is_a. Finds-ret {Fact = First} is_a)
+            (SharedWp-Finds other.out λ _ is_b. Finds-ret {Fact = Second} is_b))
+          λ _ _ _ found. rest _ _ found.0 found.1)) })) })
+
+  mod _ {regs : Regs} {A B : Type 0} {First : A → Type 0} {Second : B → Type 0} {Then : A × B → Regs → Type 0}
+      {first : Sem A} {second : Sem B}
+      (one : Reads env first regs memory (λ result _. First result))
+      (other : Reads env second regs memory (λ result _. Second result))
+      (rest : (a : A) (b : B) → First a → Second b → Then (a, b) regs) where
+    pub Reads-inTurnUnder : Quiet env
+        → (order faults : Choice) → Reads env (inTurnUnder order faults first second) regs memory Then
+    unfolding inTurnUnder
+    Reads-inTurnUnder quiet order faults = Reads-bind (Reads-shows (elim [
+        | true ↦ Reads-parUnder one other rest order
+        | false ↦ Reads-bind (Reads-parUnder {First = First} {Second = Returned} one
+            (Reads-attempt quiet other) (λ a. elim [ inl _ ↦ λ _ never. absurd never | inr b ↦ λ is_a is_b. Reads-pure _ (rest a b is_a is_b) ]) order)
+      ]) faults)
+      where
+        Returned : Exception ⊎ B → Type 0
+        Returned (inl _) = ⊥
+        Returned (inr b) = Second b
+
+  mod _ {regs : Regs} (no_lock : regs.busLockDue ≡ false) {A B : Type 0} {First : A → Type 0} {Second : B → Type 0}
+      {Then : A × B → Regs → Type 0} {first : Sem A} {second : Sem B}
+      (one : Reads env first regs memory (λ result after. First result × (after.busLockDue ≡ false)))
+      (other : Reads env second regs memory (λ result after. Second result × (after.busLockDue ≡ false)))
+      (rest : (a : A) (b : B) → First a → Second b → Then (a, b) regs) where
+    abbrev Free : {C : Type 0} → (C → Type 0) → C × Bool → Type 0
+    Free Fact it = Fact it.0 × (it.1 ≡ false)
+
+    noting : {C : Type 0} {Fact : C → Type 0} {action : Sem C}
+        → Reads env action regs memory (λ result after. Fact result × (after.busLockDue ≡ false))
+        → Reads env (withLock action) regs memory (λ result _. Free Fact result)
+    unfolding withLock
+    noting holds = Reads-bind (Reads_weaken holds λ _ _ found. Reads-bind (Reads-regs (Reads-pure _ found)))
+
+    keeping : {both : Sem ((A × Bool) × (B × Bool))}
+        → Reads env both regs memory (λ it after. Free First it.0 × Free Second it.1 × (after ≡ regs))
+        → Reads env (keepLocks both) regs memory Then
+    unfolding keepLocks
+    keeping holds = Reads-bind (Reads_weaken holds λ it after (is_a, is_b, same).
+        Reads-bind (Reads-modifyRegs _ (Reads-pure _ (
+          subst (Then (it.0.0, it.1.0))
+            (ap (λ b. record regs { busLockDue = b }) (no_lock ∙ unlocked it.0.1 it.1.1 is_a.1 is_b.1)
+              ∙ ap (λ r. record r { busLockDue = it.0.1 || it.1.1 }) (sym same))
+            (rest _ _ is_a.0 is_b.0)))))
+      where
+        unlocked : (a b : Bool) → a ≡ false → b ≡ false → false ≡ (a || b)
+        unlocked _ _ p q = rw (p, q)
+
+    pub Reads-parLocking : Reads env (parLocking first second) regs memory Then
+    unfolding parLocking Sem.par
+    Reads-parLocking = keeping (Reads-parUnder (noting one) (noting other) (λ _ _ p q. (p, q, refl)) _)
+
+    pub Reads-inTurnLocking : Quiet env → (faults : Choice) → Reads env (inTurnLocking faults first second) regs memory Then
+    unfolding inTurnLocking inTurn
+    Reads-inTurnLocking quiet faults =
+        keeping (Reads-inTurnUnder (noting one) (noting other) (λ _ _ p q. (p, q, refl)) quiet _ faults)
+
+-- ## Actions with one possible result
+
+-- The action finds this, and changes nothing.
+abbrev pub Gets : (env : Environment) {A : Type 0} (action : Sem A) → Regs → Contents → A → Type 0
+Gets env action regs memory value = Reads env action regs memory λ result after. (result ≡ value) × (after ≡ regs)
+
+mod _ {env : Environment} {memory : Contents} {regs : Regs} where
+  pub Reads-Gets : {A : Type 0} {action : Sem A} {value : A} {Then : A → Regs → Type 0}
+      → Gets env action regs memory value
+      → Then value regs
+      → Reads env action regs memory Then
+  Reads-Gets gets rest = Reads_weaken gets λ _ _ found. rw (found.0, found.1) rest
+
+  pub Reads-after : {A B : Type 0} {first : Sem B} {second : B → Sem A} {value : B} {Then : A → Regs → Type 0}
+      → Gets env first regs memory value
+      → Reads env (second value) regs memory Then
+      → Reads env (◌>>=◌ first second) regs memory Then
+  Reads-after gets rest = Reads-bind (Reads-Gets gets rest)
+
+  -- Whether it is done or not doesn't matter.
+  pub Reads-idle : {test : Bool} {action : Sem Unit} {Then : Unit → Regs → Type 0}
+      → Gets env action regs memory tt
+      → Then tt regs
+      → Reads env (Sem.when test action) regs memory Then
+  Reads-idle {test} gets rest = Reads-when test (λ _. Reads-Gets gets rest) λ _. rest
+
+  mod _ {A B : Type 0} {first : Sem A} {second : Sem B} {a : A} {b : B}
+      (one : Gets env first regs memory a) (other : Gets env second regs memory b) where
+    known : {C : Type 0} {action : Sem C} {value : C}
+        → Gets env action regs memory value
+        → Reads env action regs memory (λ result _. result ≡ value)
+    known gets = Reads_weaken gets λ _ _ found. found.0
+
+    unlocked : {C : Type 0} {action : Sem C} {value : C}
+        → regs.busLockDue ≡ false
+        → Gets env action regs memory value
+        → Reads env action regs memory (λ result after. (result ≡ value) × (after.busLockDue ≡ false))
+    unlocked no_lock gets = Reads_weaken gets λ _ _ found. (found.0, ap (λ (r : Regs). r.busLockDue) found.1 ∙ no_lock)
+
+    pair : (x : A) (y : B) → x ≡ a → y ≡ b → (◌≡◌ {A = A × B} (x, y) (a, b)) × (regs ≡ regs)
+    pair _ _ p q = (rw (p, q), refl)
+
+    pub Gets-parUnder : (order : Choice) → Gets env (Sem.parUnder order first second) regs memory (a, b)
+    Gets-parUnder = Reads-parUnder {First = ◌≡ a} {Second = ◌≡ b} (known one) (known other) pair
+
+    pub Gets-inTurnUnder : Quiet env → (order faults : Choice) → Gets env (inTurnUnder order faults first second) regs memory (a, b)
+    Gets-inTurnUnder = Reads-inTurnUnder {First = ◌≡ a} {Second = ◌≡ b} (known one) (known other) pair
+
+    mod _ (no_lock : regs.busLockDue ≡ false) where
+      pub Gets-parLocking : Gets env (parLocking first second) regs memory (a, b)
+      Gets-parLocking =
+          Reads-parLocking no_lock {First = ◌≡ a} {Second = ◌≡ b} (unlocked no_lock one) (unlocked no_lock other) pair
+
+      pub Gets-inTurnLocking : Quiet env → (faults : Choice) → Gets env (inTurnLocking faults first second) regs memory (a, b)
+      Gets-inTurnLocking =
+          Reads-inTurnLocking no_lock {First = ◌≡ a} {Second = ◌≡ b} (unlocked no_lock one) (unlocked no_lock other) pair

@@ -1,0 +1,687 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the theorems of `Border` ask for can all hold at once: a state of the processor and of memory, with the numbers of the real
+-- kernel, for which each hypothesis is proved.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleLemmas.Memory use Permission, can_fetch, can_read, load_bytes, store_bytes
+from RattleLemmas.Processor use Core
+from RattleLists.Cases use by_test
+from RattleX86Words.Proofs.Words use toNat-ofNat_of_lt
+from Ring0.Stub.Arrive use kernel_code, kernel_stack, settings_of_values
+from Ring0.Stub.Chain use At, Below, Home, Runs_weaken, TookAll, Wired, flags_at_trap, not_yet, there_and_back_by_interrupt, way_in
+from Ring0.Stub.Entry use gate_high, gate_low
+from Ring0.Stub.Program use Calls
+from Ring0.Execution.Trees use TreeWp
+from X86.Isa use x86Isa
+from X86.Machine.Accept use Accepted
+from X86.Machine.Processor use EntryPoint
+from X86.State.Interrupt use Interrupt
+from Ring0.Stub.Border use Call, Caught, Running, States, Waiting, area_of, enters, returns_after_call, returns_after_trap
+from Ring0.Stub.Gate use Gate, bytes
+from Ring0.Stub.Image use UsualPlaces, ValidArea
+use Ring0.Stub.Enter as E
+use Ring0.Stub.Iret as I
+from Ring0.Stub.Memory use Readable, Writable, word
+from Ring0.Stub.Ours use Arrives, Ours, arrives_of_ours, kernel_of_ours
+from Ring0.Stub.Row use more
+from Ring0.Stub.Step use Here, env_of, same_place
+from Ring0.Stub.World use Layout, Runs, kernel_space, stub
+from X86.Base.Address use Contents
+from X86.Base.Bits use Byte, ofNat, toNat
+use X86.Base.Table
+from X86.Config.Config use CpuModel, CpuModel-has
+from X86.Config.Feature use misalignedSse, xsave
+from X86.Config.Profile use Profile
+from X86.Init use List, [], false, true, ◌#◌, ◌∷◌, ◌≡◌
+from X86.Std.BitVec use toNat_lt
+use X86.State.Cet
+from X86.State.Control use Cr0-ofBits, Cr3-ofBits, Cr4-ofBits, Efer-known, Flags-ofBits, SystemFlags-ofBits
+use X86.State.Debug
+use X86.State.Fred
+use X86.State.Mxcsr
+from X86.State.Regs use Gpr-number, Gpr-ofNumber, HiddenRegs-initial, Regs
+use X86.State.Segment
+from X86.State.Segment use Segment, SegmentKind, Selector-isNull, Selector-null, ring0
+from X86.Base.Size use Size16To32
+use X86.State.Tiles
+use X86.State.Uintr
+use X86.State.Virt
+use X86.State.X87
+from X86.Std.List use get?
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false≢true, ◌&&◌, ◌||◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use refl, sym
+
+-- ## Memory
+
+abbrev between : (first past address : ℕ) → Bool
+between first past address = leb first address && ltb address past
+
+-- The linked code may be run. The kernel's data and all of its stack may be written.
+abbrev permission_at : ℕ → Permission
+permission_at address =
+    cond (between 0x40100100 0x40100660 address) Permission.executable
+      (cond (between 0x40200000 0x44000000 address) Permission.writable Permission.unmapped)
+
+abbrev layout : Layout
+layout = record {
+  permissions = permission_at;
+  in_space = spaced;
+}
+  where
+    spaced : (address : ℕ) → can_read (permission_at address) ≡ true → 64 ≤ address × address < 2 ^ 47 - 64
+    spaced address may =
+        by_test (between 0x40100100 0x40100660 address)
+          (λ in_code. grind (in_code))
+          λ not_code. by_test (between 0x40200000 0x44000000 address)
+            (λ in_data. grind (in_data))
+            λ not_data. absurd (false≢true (rw (not_code, not_data) at may))
+
+runs_there : (address : ℕ) → 0x40100100 ≤ address → address < 0x40100660 → permission_at address ≡ Permission.executable
+runs_there address above below =
+    let inside : between 0x40100100 0x40100660 address ≡ true = grind (above, below) in
+    rw inside refl
+
+writes_there : (address : ℕ) → 0x40200000 ≤ address → address < 0x44000000 → permission_at address ≡ Permission.writable
+writes_there address above below =
+    let outside : between 0x40100100 0x40100660 address ≡ false = grind (above, below) in
+    let inside : between 0x40200000 0x44000000 address ≡ true = grind (above, below) in
+    rw (outside, inside) refl
+
+writable : (first size : ℕ) → 0x40200000 ≤ first → first + size ≤ 0x44000000 → Writable layout first size
+writable first size above below = record { out = λ address a b. writes_there address omega omega }
+
+readable : (first size : ℕ) → 0x40200000 ≤ first → first + size ≤ 0x44000000 → Readable layout first size
+readable first size above below = record { out = λ address a b. rw (writes_there address omega omega) refl }
+
+-- A list of words in memory, each with its address. All else is zero, but for the code.
+abbrev Words : Type 0
+Words = List (ℕ × ℕ)
+
+data_at : Words → ℕ → ℕ
+data_at [] _ = 0
+data_at ((first, value) ∷ rest) address =
+    cond (between first (first + 8) address) (value / 256 ^ (address - first) % 256) (data_at rest address)
+
+data_small : (words : Words) (address : ℕ) → data_at words address < 256
+unfolding data_at
+data_small [] _ = omega
+data_small ((first, value) ∷ rest) address =
+    by_test (between first (first + 8) address)
+      (λ here. rw here omega)
+      λ not_here. rw not_here (data_small rest address)
+
+byte_of : Option Byte → ℕ
+byte_of none = 0
+byte_of (some byte) = toNat byte
+
+byte_small : (byte : Option Byte) → byte_of byte < 256
+unfolding byte_of
+byte_small none = omega
+byte_small (some byte) = toNat_lt byte
+
+memory_of : Words → ℕ → ℕ
+memory_of words address =
+    cond (between 0x40100100 0x40100660 address) (byte_of (get? bytes (address - 0x40100100))) (data_at words address)
+
+memory_small : (words : Words) (address : ℕ) → memory_of words address < 256
+unfolding memory_of
+memory_small words address =
+    by_test (between 0x40100100 0x40100660 address)
+      (λ here. rw here (byte_small (get? bytes (address - 0x40100100))))
+      λ not_here. rw not_here (data_small words address)
+
+code_of : ℕ → ℕ
+code_of address = byte_of (get? bytes (address - 0x40100100))
+
+memory_is_code : (words : Words) (address : ℕ) → can_fetch (permission_at address) ≡ true → memory_of words address ≡ code_of address
+unfolding memory_of code_of
+memory_is_code words address may =
+    by_test (between 0x40100100 0x40100660 address)
+      (λ here. rw here refl)
+      λ not_here. by_test (between 0x40200000 0x44000000 address)
+        (λ in_data. absurd (false≢true (rw (not_here, in_data) at may)))
+        λ not_data. absurd (false≢true (rw (not_here, not_data) at may))
+
+gate : Gate layout code_of
+unfolding code_of byte_of
+gate = record {
+  runs = λ index inside. rw (runs_there (0x40100100 + index) omega omega) refl;
+  has = λ index byte found.
+      let same : 0x40100100 + index - 0x40100100 ≡ index = omega in
+      rw (same, found) refl;
+}
+
+-- Physical memory with these bytes.
+physical : (ℕ → ℕ) → Contents
+physical mem = Table.ofFn λ address. ofNat 8 (mem address)
+
+-- ## A processor
+
+-- Any processor that has XSAVE, and AVX's registers where processors have them.
+cpu_like : CpuModel → CpuModel
+cpu_like any = record any {
+  cpuid = λ _ _. record { eax = 256 # 32; ebx = 576 # 32; ecx = 0 # 32; edx = 0 # 32 };
+  features = λ _. true;
+}
+
+usual : (any : CpuModel) → UsualPlaces (cpu_like any)
+unfolding X86.Proofs.Unfold.all cpu_like
+usual any = record { offset = refl; size = refl }
+
+has_xsave : (any : CpuModel) → CpuModel-has (cpu_like any) xsave ≡ true
+unfolding CpuModel-has cpu_like
+has_xsave any = refl
+
+-- ## The registers
+
+mod _ (general : ℕ → ℕ) (at : ℕ) where
+  -- As `stub.S` sets them up: CR0, CR4, EFER, XCR0, the segments and the table of segments. The other registers are as after a reset.
+  registers : Regs
+  registers = record {
+    user = record {
+      gpr = Table.ofFn λ register. ofNat 64 (general (Gpr-number register));
+      rip = ofNat 64 at;
+      flags = Flags-ofBits (0 # 64);
+      systemFlags = SystemFlags-ofBits (0 # 64);
+      es = nothing; ds = nothing; fs = nothing; gs = nothing;
+      cs = kernel_code;
+      ss = kernel_stack;
+      vec = Table.const (0 # 512);
+      mask = Table.const (0 # 64);
+      x87 = X86.State.X87.initial;
+      mxcsr = X86.State.Mxcsr.initial;
+      tiles = X86.State.Tiles.initial;
+      pkru = 0 # 32;
+      ssp = 0 # 64;
+    };
+    system = record {
+      ldtr = record { selector = Selector-null ring0; table = record { base = 0 # 64; limit = 0 # 32 }; accessRights = 0x82 # 16 };
+      tr = record {
+        toSystemSegment = record {
+          selector = record { index = 5 # 13; isLocal = false; rpl = 0 # 2 };
+          table = record { base = 0x4020e400 # 64; limit = 0x67 # 32 };
+          accessRights = 0x8B # 16;
+        };
+        size = Size16To32.b32;
+      };
+      gdtr = record { base = 0x40200000 # 64; limit = 0x47 # 16 };
+      idtr = record { base = 0x40221000 # 64; limit = 0x2ff # 16 };
+      cpl = ring0;
+      cr0 = Cr0-ofBits (0x80010033 # 64);
+      cr2 = 0 # 64;
+      cr3 = Cr3-ofBits (0x40205000 # 64);
+      cr4 = Cr4-ofBits (0x40620 # 64);
+      cr8 = 0 # 4;
+      xcr0 = record {
+        x87 = true; sse = true; avx = true; bndregs = false; bndcsr = false; opmask = false; zmmHi256 = false;
+        hi16Zmm = false; pkru = false; tilecfg = false; tiledata = false; apx = false;
+      };
+      xss = 0 # 64;
+      xfd = 0 # 64;
+      xfdErr = 0 # 64;
+      efer = Efer-known (0xD01 # 64);
+      debug = X86.State.Debug.initial;
+      star = X86.State.Segment.Star-ofBits (0x800000000 # 64);
+      lstar = 0x4010021a # 64;
+      cstar = 0 # 64;
+      fmask = 0xFFFFFFFD # 64;
+      kernelGsBase = 0 # 64;
+      sysenter = record { cs = Selector-null ring0; rsp = 0 # 64; rip = 0 # 64; spare = 0 # 16 };
+      tscAux = 0 # 32;
+      tscAdjust = 0 # 64;
+      pat = 0x0007040600070406 # 64;
+      pkrs = 0 # 32;
+      pasid = 0 # 64;
+      userMsrCtl = 0 # 64;
+      cet = X86.State.Cet.initial;
+      fred = X86.State.Fred.initial;
+      uintr = X86.State.Uintr.initial;
+      virt = X86.State.Virt.initial;
+    };
+    hidden = HiddenRegs-initial;
+  }
+    where
+      nothing : Segment
+      nothing = record {
+        selector = Selector-null ring0; base = 0 # 64; limit = 0 # 32; kind = SegmentKind.unusable; dpl = ring0; spareBits = 0 # 16;
+      }
+
+  ours : Ours registers
+  unfolding X86.Proofs.Unfold.all registers
+  ours = record {
+    settings = settings_of_values {regs = registers} refl refl refl (refl, refl) refl (refl, refl);
+    no_pcide = refl;
+    level = refl;
+    code = refl;
+    no_step = refl;
+    no_nesting = refl;
+    no_v86 = refl;
+    no_breakpoint_due = refl;
+    no_bus_lock_due = refl;
+    no_shadow = refl;
+    hidden = record { es = refl; ds = refl; fs = refl; gs = refl };
+    has_entries = omega;
+  }
+
+  states : (any : CpuModel) → States (cpu_like any) registers
+  unfolding X86.Proofs.Unfold.all registers cpu_like
+  states any = record {
+    has_xsave = has_xsave any;
+    usual = usual any;
+    is_on = refl;
+    enabled = refl;
+    no_xfd = refl;
+    reserved_clear = λ _. refl;
+  }
+
+  table_base : toNat registers.gdtr.base ≡ 0x40200000
+  unfolding X86.Proofs.Unfold.all registers
+  table_base = refl
+
+number_of : (n : ℕ) → n < 16 → Gpr-number (Gpr-ofNumber n) ≡ n
+unfolding X86.Proofs.Unfold.all
+number_of zero _ = refl
+number_of (suc zero) _ = refl
+number_of (suc (suc zero)) _ = refl
+number_of (suc (suc (suc zero))) _ = refl
+number_of (suc (suc (suc (suc zero)))) _ = refl
+number_of (suc (suc (suc (suc (suc zero))))) _ = refl
+number_of (suc (suc (suc (suc (suc (suc zero)))))) _ = refl
+number_of (suc (suc (suc (suc (suc (suc (suc zero))))))) _ = refl
+number_of (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) _ = refl
+number_of (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))) _ = refl
+number_of (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))) _ = refl
+number_of (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))) _ = refl
+number_of (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))) _ = refl
+number_of (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))) _ = refl
+number_of (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))) _ = refl
+number_of (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))) _ = refl
+number_of (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc _)))))))))))))))) few = absurd omega
+
+-- The simple view of the same state.
+core_of : (general : ℕ → ℕ) (words : Words) → Core stub
+core_of general words = record {
+  gpr = general;
+  vec = λ _. 0;
+  high = λ _. 0;
+  mask = λ _. 0;
+  flags = record { zf = none; cf = none };
+  mem = memory_of words;
+  perm = permission_at;
+}
+
+zero_vector : toNat (0 # 512) % 2 ^ 256 ≡ 0
+unfolding X86.Std.BitVec.toNat X86.Std.BitVec.ofNat
+zero_vector = refl
+
+zero_mask : toNat (0 # 64) ≡ 0
+unfolding X86.Std.BitVec.toNat X86.Std.BitVec.ofNat
+zero_mask = refl
+
+-- The machine is in this state, at the address `at`.
+here : (profile : Profile) (cpu : CpuModel) (general : ℕ → ℕ) (words : Words) (at : ℕ)
+    → ((n : ℕ) → n < 16 → general n < 2 ^ 64)
+    → at < 2 ^ 64
+    → Here layout profile cpu code_of (registers general at) (core_of general words) at (registers general at) (physical (memory_of words))
+unfolding env_of core_of registers physical Table.get Table.ofFn Table.const
+here profile cpu general words at fits low = record {
+  kernel = kernel_of_ours (ours general at);
+  represents = record {
+    same_fixed = refl;
+    rip = toNat-ofNat_of_lt 64 at low;
+    flags = record { zf = tt; cf = tt };
+    gpr = λ n few. rw (number_of n few) (toNat-ofNat_of_lt 64 (general n) (fits n few));
+    vec = λ n few. zero_vector;
+    vec_fits = λ n few. omega;
+    mask = λ n few. zero_mask;
+    mem = record { out = λ address _. rw (same_place address) (toNat-ofNat_of_lt 8 (memory_of words address) (memory_small words address)) };
+    perm = refl;
+  };
+  has_text = memory_is_code words;
+}
+
+-- ## The way in
+
+abbrev top : ℕ
+top = 0x43fff000
+
+-- The frame of a program, further up on the stack.
+abbrev frame : ℕ
+frame = 0x43fff100
+
+quiet : Words → (low high : ℕ) → Bool
+quiet [] _ _ = true
+quiet ((first, _) ∷ rest) low high = (leb (first + 8) low || leb high first) && quiet rest low high
+
+data_quiet : (words : Words) (low high address : ℕ) → quiet words low high ≡ true → low ≤ address → address < high → data_at words address ≡ 0
+unfolding data_at quiet
+data_quiet [] _ _ _ _ _ _ = refl
+data_quiet ((first, value) ∷ rest) low high address holds above below =
+    let apart : (leb (first + 8) low || leb high first) ≡ true = grind_qf only holds in
+    let outside : between first (first + 8) address ≡ false = grind (apart, above, below) in
+    rw outside (data_quiet rest low high address (grind_qf only holds) above below)
+
+memory_quiet : (words : Words) (low high address : ℕ) → quiet words low high ≡ true → 0x40200000 ≤ low → low ≤ address → address < high
+    → memory_of words address ≡ 0
+unfolding memory_of
+memory_quiet words low high address holds far above below =
+    let outside : between 0x40100100 0x40100660 address ≡ false = grind (far, above) in
+    rw outside (data_quiet words low high address holds above below)
+
+-- Both areas are as `stub.S` leaves them: the default modes, and zeros.
+abbrev areas : Words → Words
+areas rest = (0x40206000, 0x37f) ∷ (0x40206018, 0x1f80) ∷ (0x4020a000, 0x37f) ∷ (0x4020a018, 0x1f80) ∷ rest
+
+before : Words
+before = areas ((0x40200008, 0x00af9b000000ffff) ∷ (0x402210e0, gate_low 0x40100440) ∷ (0x402210e8, 0) ∷ (0x40221200, gate_low 0x40100560) ∷ (0x40221208, 0)
+    ∷ (0x40200018, 0x00cff3000000ffff) ∷ (0x40200020, 0x00affb000000ffff)
+    ∷ (top, 0x40230000) ∷ (top + 8, 1) ∷ (frame + 56, 0x3ffffff0) ∷ (frame + 128, 0x1000000) ∷ (frame + 136, 0x246) ∷ [])
+
+-- The arguments of `machine_run`.
+arguments : ℕ → ℕ
+arguments n =
+    cond (eqb n 7) frame (cond (eqb n 6) 0x44000000 (cond (eqb n 2) 0x406000 (cond (eqb n 1) 0
+      (cond (eqb n 8) 0x1000000 (cond (eqb n 9) 0x3f000000 (cond (eqb n 4) top 0))))))
+
+arguments_fit : (n : ℕ) → arguments n < 2 ^ 64
+unfolding arguments
+arguments_fit n = grind
+
+valid_program : (any : CpuModel) → ValidArea (cpu_like any) (memory_of before) (area_of 0)
+unfolding X86.Proofs.Unfold.all cpu_like memory_of data_at before load_bytes quiet
+valid_program any = record {
+  header = record {
+    first = omega;
+    rest = λ place above below. memory_quiet before 0x40206200 0x40206240 (0x40206000 + place) refl omega omega omega;
+  };
+  mxcsr = refl;
+}
+
+valid_fresh : (any : CpuModel) → ValidArea (cpu_like any) (memory_of before) 0x4020a000
+unfolding X86.Proofs.Unfold.all cpu_like memory_of data_at before load_bytes quiet
+valid_fresh any = record {
+  header = record {
+    first = omega;
+    rest = λ place above below. memory_quiet before 0x4020a200 0x4020a240 (0x4020a000 + place) refl omega omega omega;
+  };
+  mxcsr = refl;
+}
+
+in_registers : Regs
+in_registers = registers arguments 0x40100100
+
+in_core : Core stub
+in_core = core_of arguments before
+
+call : (any : CpuModel) → Call layout (cpu_like any) in_registers in_core 0 frame top
+unfolding in_registers in_core core_of arguments memory_of data_at before load_bytes
+call any = record {
+  few = omega;
+  ours = ours arguments 0x40100100;
+  states = states arguments 0x40100100 any;
+  same_perm = refl;
+  fits = λ n _. arguments_fit n;
+  are_bytes = memory_small before;
+  at_frame = refl;
+  at_tables = refl;
+  words = refl;
+  at_who = refl;
+  at_user = refl;
+  space = refl;
+  at_stack = refl;
+  room = record {
+    high = omega;
+    low = omega;
+    stack = writable _ _ omega omega;
+    notes = writable _ _ omega omega;
+    apart = inr omega;
+  };
+  flag_readable = readable _ _ omega omega;
+  far = omega;
+  frame_readable = readable _ _ omega omega;
+  from_stack = inr omega;
+  frame_writable = writable _ _ omega omega;
+  back_readable = readable _ _ omega omega;
+  stack_low = omega;
+  back_apart = inr omega;
+  back_low = omega;
+  fresh = valid_fresh any;
+  from_notes = inr omega;
+  segments = rw (table_base arguments 0x40100100) (record {
+    readable = readable _ _ omega omega;
+    apart = inl omega;
+    stack = refl;
+    code = refl;
+  });
+  table_apart = rw (table_base arguments 0x40100100) (inl omega);
+  table_from_stack = rw (table_base arguments 0x40100100) (inl omega);
+  next_low = omega;
+  base_low = omega;
+  valid = valid_program any;
+}
+
+at_machine_run : (any : CpuModel) (profile : Profile)
+    → Here layout profile (cpu_like any) code_of in_registers in_core 0x40100100 in_registers (physical (memory_of before))
+unfolding in_registers in_core
+at_machine_run any profile = here profile (cpu_like any) arguments before 0x40100100 (λ n _. arguments_fit n) omega
+
+-- So `enters` applies, and the program runs: 60 instructions later, since the turn is new.
+program_runs : (any : CpuModel) (profile : Profile)
+    → Runs (kernel_space layout profile) (cpu_like any) (more 10 (E.timed_steps (load_bytes in_core.mem 1 (in_core.gpr 4 + 8)) (more 17 30)))
+        in_registers (physical (memory_of before))
+        λ now last. Running {profile = profile} {cpu = cpu_like any} gate in_registers in_core 0 frame top now last
+program_runs any profile =
+    enters {profile = profile} {cpu = cpu_like any} gate {Then = λ now last. Running {profile = profile} {cpu = cpu_like any} gate in_registers in_core 0 frame top now last}
+      (call any) (λ _ _ runs. runs) in_registers (physical (memory_of before)) (at_machine_run any profile)
+
+-- The gates of the timer and of page faults, the task's segment and the kernel's code segment are as `stub.S` leaves them.
+bases : (toNat in_registers.gdtr.base ≡ 0x40200000) × (toNat in_registers.idtr.base ≡ 0x40221000) × (toNat in_registers.tr.table.base ≡ 0x4020e400)
+unfolding X86.Proofs.Unfold.all in_registers registers
+bases = (refl, refl, refl)
+
+limits : (toNat in_registers.gdtr.limit ≡ 0x47) × (toNat in_registers.idtr.limit ≡ 0x2ff) × (toNat in_registers.tr.table.limit ≡ 0x67)
+unfolding X86.Proofs.Unfold.all in_registers registers
+limits = (refl, refl, refl)
+
+task_loaded : Selector-isNull in_registers.tr.selector ≡ false
+unfolding X86.Proofs.Unfold.all in_registers registers
+task_loaded = refl
+
+fixed_registers : (in_registers.delivering ≡ none) × (in_registers.debug.debugCtl.btf ≡ false) × (in_registers.tr.size ≡ Size16To32.b32)
+unfolding X86.Proofs.Unfold.all in_registers registers
+fixed_registers = (refl, refl, refl)
+
+wired : (vector target : ℕ) → vector < 48 → target < 2 ^ 47
+    → load_bytes (store_bytes (memory_of before) 8 0x4020e404 (top - 48)) 8 (0x40221000 + 16 * vector) ≡ gate_low target
+    → load_bytes (store_bytes (memory_of before) 8 0x4020e404 (top - 48)) 8 (0x40221000 + (16 * vector + 8)) ≡ gate_high target
+    → Wired layout in_registers (memory_of before) vector target top
+unfolding memory_of data_at before load_bytes store_bytes
+wired vector target few low starts ends = record {
+  task_at = bases.2;
+  set_up = record {
+    gate_inside = rw limits.1 omega;
+    gate_readable = λ address a b. rw (writes_there address (omega (bases.1, a)) (omega (bases.1, b, few))) refl;
+    gate_starts = rw bases.1 starts;
+    gate_ends = rw bases.1 ends;
+    segment_inside = rw limits.0 omega;
+    segment_readable = λ address a b. rw (writes_there address (omega (bases.0, a)) (omega (bases.0, b))) refl;
+    segment_is = rw bases.0 refl;
+    task_loaded = task_loaded;
+    task_wide = fixed_registers.2;
+    stack_inside = rw limits.2 omega;
+    stack_readable = λ address a b. rw (writes_there address (omega (bases.2, a)) (omega (bases.2, b))) refl;
+    stack_is = rw bases.2 refl;
+    target_low = low;
+    stack_low = omega;
+    no_branch_steps = fixed_registers.1;
+  };
+  gate_from_notes = rw bases.1 (inr omega);
+  gate_from_stack = rw bases.1 (inl omega);
+  segment_from_notes = rw bases.0 (inl omega);
+  segment_from_stack = rw bases.0 (inl omega);
+}
+
+below : Below layout frame (top - 48)
+below = record { high = omega; writable = writable _ _ omega omega; from_frame = inr omega; from_notes = inr omega }
+
+timer_wired : Wired layout in_registers (memory_of before) 32 0x40100560 top
+unfolding memory_of data_at before load_bytes store_bytes
+timer_wired = wired 32 0x40100560 omega omega refl refl
+
+pages_wired : Wired layout in_registers (memory_of before) 14 0x40100440 top
+unfolding memory_of data_at before load_bytes store_bytes
+pages_wired = wired 14 0x40100440 omega omega refl refl
+
+calls_set_up : Calls in_registers (ofNat 64 0x4010021a)
+unfolding X86.Proofs.Unfold.all in_registers registers
+calls_set_up = record { to_segment = refl; masks = refl; to_entry = refl; low = omega }
+
+has_all : (any : CpuModel) → CpuModel-has (cpu_like any) misalignedSse ≡ true
+unfolding CpuModel-has cpu_like
+has_all any = refl
+
+returns_there : word in_core.mem top ≡ 0x40230000
+unfolding in_core core_of memory_of data_at before load_bytes
+returns_there = refl
+
+-- There and back, with a timer that comes at the program's first instruction: 60 instructions in, and 60 out.
+there_and_back : (any : CpuModel) (profile : Profile)
+    → Runs (kernel_space layout profile) (cpu_like any) (way_in in_core) in_registers (physical (memory_of before)) λ now last.
+      TreeWp (kernel_space layout profile) (λ _ _. ⊥)
+        (x86Isa (cpu_like any) now (EntryPoint.accepted (Accepted.deliver (Interrupt.external (32 # 8))) none)) last
+        λ entered final. Runs (kernel_space layout profile) (cpu_like any) 60 entered final
+          (At {profile = profile} {cpu = cpu_like any} gate 0x40230000 λ rest after.
+            ((resume : Bool) × TookAll now frame (flags_at_trap now resume) 32 0 (toNat now.cr2) after.mem)
+            × Home {profile = profile} {cpu = cpu_like any} gate in_core 0 frame top now last rest after)
+there_and_back any profile =
+    Runs_weaken (way_in in_core)
+      (there_and_back_by_interrupt {profile = profile} {cpu = cpu_like any} gate (call any) fixed_registers.0 fixed_registers.1 below (unfold in_core core_of in timer_wired)
+        in_registers (physical (memory_of before)) (at_machine_run any profile))
+      λ now last (running, back). rw returns_there at (back now last none (not_yet {profile = profile} {cpu = cpu_like any} gate (call any) fixed_registers.0 running λ _. has_all any))
+
+-- ## The ways back
+
+abbrev stack : ℕ
+stack = top - 48
+
+abbrev notes : Words → Words
+notes rest = (0x4020e468, stack) ∷ (0x4020e478, frame) ∷ (0x4020e480, 0x40206000) ∷ (0x4020e488, 1) ∷ rest
+
+-- While program 0 runs. The last seven words are those of the timer's interrupt, as `trap` finds them.
+during : Words
+during = areas (notes ((0x40200018, 0x00cff3000000ffff) ∷ (0x40200020, 0x00affb000000ffff) ∷ (top, 0x40230000)
+    ∷ (stack - 56, 32) ∷ (stack - 40, 0x1000002) ∷ (stack - 32, 0x23) ∷ (stack - 24, 0x246) ∷ (stack - 16, 0x3ffffff0) ∷ (stack - 8, 0x1b) ∷ []))
+
+during_valid : (any : CpuModel) → ValidArea (cpu_like any) (memory_of during) (area_of 0)
+unfolding X86.Proofs.Unfold.all cpu_like memory_of data_at during load_bytes quiet
+during_valid any = record {
+  header = record {
+    first = omega;
+    rest = λ place above below. memory_quiet during 0x40206200 0x40206240 (0x40206000 + place) refl omega omega omega;
+  };
+  mxcsr = refl;
+}
+
+during_fresh : (any : CpuModel) → ValidArea (cpu_like any) (memory_of during) 0x4020a000
+unfolding X86.Proofs.Unfold.all cpu_like memory_of data_at during load_bytes quiet
+during_fresh any = record {
+  header = record {
+    first = omega;
+    rest = λ place above below. memory_quiet during 0x4020a200 0x4020a240 (0x4020a000 + place) refl omega omega omega;
+  };
+  mxcsr = refl;
+}
+
+waiting : (any : CpuModel) (profile : Profile) → Waiting {profile = profile} {cpu = cpu_like any} gate 0 frame stack 0x40230000 (memory_of during)
+unfolding memory_of data_at during load_bytes
+waiting any profile = record {
+  few = omega;
+  places = record {
+    far = omega;
+    writable = writable _ _ omega omega;
+    notes = writable _ _ omega omega;
+    apart = inr omega;
+  };
+  stack_readable = readable _ _ omega omega;
+  stack_low = omega;
+  stack_apart = inr omega;
+  frame_apart = inr omega;
+  flag = refl;
+  frame_note = refl;
+  stack_note = refl;
+  area_note = refl;
+  to_back = refl;
+  back_low = omega;
+  valid = during_valid any;
+  fresh = during_fresh any;
+}
+
+-- The program's registers when it calls the kernel: its stack, the next address in rcx, its flags in r11.
+calling : ℕ → ℕ
+calling n = cond (eqb n 4) 0x3ffffff0 (cond (eqb n 1) 0x1000002 (cond (eqb n 11) 0x246 0))
+
+calling_fit : (n : ℕ) → calling n < 2 ^ 64
+unfolding calling
+calling_fit n = grind
+
+-- The same for a trap: the kernel's stack, below what the processor and the gate have pushed.
+trapped : ℕ → ℕ
+trapped n = cond (eqb n 4) (stack - 56) 0
+
+trapped_fit : (n : ℕ) → trapped n < 2 ^ 64
+unfolding trapped
+trapped_fit n = grind
+
+mod _ (any : CpuModel) (profile : Profile) where
+  Back : (general : ℕ → ℕ) (at : ℕ) (Extra : ℕ → Type 0) (sp rip flags cause code fault : ℕ) → Regs → Contents → Type 0
+  Back general at Extra sp rip flags cause code fault now last =
+      (rest : Regs) × (core : Core stub)
+      × Caught {profile = profile} {cpu = cpu_like any} gate Extra (registers general at) rest (core_of general during) core 0 frame stack sp rip flags cause code fault
+      × Here layout profile (cpu_like any) code_of rest core 0x40230000 now last
+
+  -- So `returns_after_call` applies.
+  call_returns : Runs (kernel_space layout profile) (cpu_like any) (more 53 0) (registers calling 0x4010021a) (physical (memory_of during))
+      (Back calling 0x4010021a (λ address. (address < 0x4020e470) ⊎ (0x4020e478 ≤ address)) 0x3ffffff0 0x1000002 0x246 256 0 0)
+  unfolding core_of calling Back
+  call_returns =
+      returns_after_call {profile = profile} {cpu = cpu_like any} gate {Then = Back calling 0x4010021a (λ address. (address < 0x4020e470) ⊎ (0x4020e478 ≤ address)) 0x3ffffff0 0x1000002 0x246 256 0 0}
+        {core = core_of calling during} {count = 0}
+        (waiting any profile) (arrives_of_ours (ours calling 0x4010021a)) (states calling 0x4010021a any) refl (λ n _. calling_fit n)
+        (λ rest core caught now last there. (rest, core, caught, there))
+        (registers calling 0x4010021a) (physical (memory_of during))
+        (here profile (cpu_like any) calling during 0x4010021a (λ n _. calling_fit n) omega)
+
+  -- And `returns_after_trap`, for the timer.
+  trap_returns : Runs (kernel_space layout profile) (cpu_like any) (more 57 0) (registers trapped 0x40100288) (physical (memory_of during))
+      (Back trapped 0x40100288 (λ address. (address < stack - 56 - 8) ⊎ (stack - 56 ≤ address)) 0x3ffffff0 0x1000002 0x246 32 0 (toNat (registers trapped 0x40100288).cr2))
+  unfolding core_of trapped Back memory_of data_at during load_bytes
+  trap_returns =
+      returns_after_trap {profile = profile} {cpu = cpu_like any} gate {Then = Back trapped 0x40100288 (λ address. (address < stack - 56 - 8) ⊎ (stack - 56 ≤ address)) 0x3ffffff0 0x1000002 0x246 32 0 (toNat (registers trapped 0x40100288).cr2)}
+        {core = core_of trapped during} {count = 0} (stack - 56)
+        (waiting any profile) (arrives_of_ours (ours trapped 0x40100288)) (states trapped 0x40100288 any) refl (λ n _. trapped_fit n) (memory_small during)
+        (record { high = omega; low = omega; writable = writable _ _ omega omega; apart = inl omega; from_notes = inr omega })
+        (inl omega) refl refl
+        (λ rest core caught now last there. (rest, core, caught, there))
+        (registers trapped 0x40100288) (physical (memory_of during))
+        (here profile (cpu_like any) trapped during 0x40100288 (λ n _. trapped_fit n) omega)
+
+-- ## Segments that the program has loaded
+
+-- `Ours` says that DS, ES, FS and GS are null. That is not so once a program has run `mov ds, 0x1b`, so the ways back ask for less.
+not_ours : Ours (record (registers calling 0x4010021a) { user.ds = I.program_stack }) → ⊥
+unfolding X86.Proofs.Unfold.all
+not_ours ours = false≢true (sym ours.hidden.ds)
+
+still_arrives : Arrives (record (registers calling 0x4010021a) { user.ds = I.program_stack })
+still_arrives =
+    let was = arrives_of_ours (ours calling 0x4010021a) in
+    record {
+      settings = was.settings; no_pcide = was.no_pcide; level = was.level; code = was.code; no_step = was.no_step; no_nesting = was.no_nesting;
+      no_v86 = was.no_v86; no_breakpoint_due = was.no_breakpoint_due; no_bus_lock_due = was.no_bus_lock_due; no_shadow = was.no_shadow;
+      has_entries = was.has_entries;
+    }

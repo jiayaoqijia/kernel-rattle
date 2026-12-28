@@ -1,0 +1,302 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the kernel's settings make of XSAVE's and XRSTOR's first steps: the three components, their area, and its probe.
+
+from Prim.Native.Nat use max, suc, zero, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌
+from Ring0.Execution.Environment use Environment
+from Ring0.Execution.Sharing use Rely
+from Ring0.Execution.User use IsKernelState
+from Ring0.Execution.Proofs.Yields use Yields-bind, Yields-pure, Yields-regs
+from Ring0.Stub.Areas use Found-requireAreaAligned, HasArea, Yields-linearStart, at_rcx
+from Ring0.Stub.Image use Holds, UsualPlaces, saved_fields, view_of
+from Ring0.Stub.Parts use Found, Found-pure, Found-anyBool, Found-quirk, Found-raiseIf, Found-showsIf, Part-weaken,
+    Found-when, Part-Yields, Part-if, next, next_cpu, next_regs
+from RattleX86Words.Proofs.Lists use mem-cons, not-mem-nil
+from RattleX86Words.Proofs.Words use toNat-append, toNat-ofNat_of_lt, toNat-zext
+from X86.Std.BitVec use ext
+from X86.Base.Address use Contents
+from X86.Base.Bits use Bits, bit, ofNat, toNat, zext
+from X86.Base.Size use Size32Up
+use X86.Base.Table
+from X86.Config.Config use CpuModel
+from X86.Init use Bool, List, [], eqBits, false, inl, inr, refl, true, if◌then◌else◌, !◌, ◌&&◌, ◌#◌, ◌&&&◌, ◌==◌, ◌∷◌,
+    ◌≡◌, ~~~◌, ◌+++◌, ◌++◌, ◌>>>◌, ◌|||◌
+use X86.Insn.ExecUnit
+from X86.Insn.ExecUnit use ExecUnit
+from X86.Insn.ReadWrite use readEdxEax, readGpr, readGprPair
+from X86.Insn.Xsave.Area use areaView, dropAny, savedRegs
+from X86.Insn.Xsave.Fields use
+    XsaveComponent, Regs-xsaveInitial, eqXsaveComponent, XsaveComponent-agrees, XsaveComponent-among, XsaveComponent-number, XsaveComponent-fields, XsaveComponent-toBits, XsaveComponent-tracked, XsaveView-extent, XsaveView-looseFields
+from X86.Insn.Xsave.Fields.XsaveComponent use avx, sse, x87
+from X86.Insn.Xsave.StateInstr use SaveOp-looseFields, movesMxcsr, namesCompacted, xcompBv, xstateBv, areaAddress, enabledComponents, firstUsed, inUse, requestedComponents
+from X86.Msr.XsaveOffsets use CpuModel-componentSize, XsaveFormat, XsaveFormat-ofBits, XsaveFormat-offset, tileDataOnly
+from X86.Insn.Xsave.Fields use XsaveField-mxcsr
+use X86.Proofs.Unfold
+from X86.Sem.Fault use stuckUnless
+use X86.Sem.Registers
+use X86.Sem.Sem
+use X86.State.X87
+from X86.State.X87 use X87
+use X86.State.Tiles
+use X86.Base.Bits as Bits
+from X86.Msr.Masks use high32
+from X86.Std.List use contains, filter, flatMap, ◌∈◌
+from X86.Syntax.System use SaveOp
+from X86.State.Control use Xcr0-toBits
+from X86.State.Regs use Gpr, Regs
+from X86.State.Translation use AccessKind
+
+from std.Path use sym, ◌∙◌
+
+abbrev pub seven : Bits 64
+seven = ofNat 64 7
+
+pub moves : movesMxcsr false seven ≡ true
+unfolding X86.Proofs.Unfold.all
+moves = refl
+
+pub all_seven : seven &&& seven ≡ seven
+unfolding X86.Proofs.Unfold.all
+all_seven = refl
+
+known : (XsaveComponent-toBits (XsaveComponent-among (seven &&& seven)) == (seven &&& seven)) ≡ true
+unfolding X86.Proofs.Unfold.all
+known = refl
+
+-- XCR0 is 7, nothing is disabled, and EDX:EAX asks for all three components.
+pub record AsksForAll (regs : Regs) : Type 0 where
+  pub is_on : regs.cr4.osxsave ≡ true
+  pub enabled : Xcr0-toBits regs.xcr0 ≡ seven
+  pub no_xfd : regs.xfd ≡ ofNat 64 0
+  pub eax : toNat (Table.get regs.gpr Gpr.rax) % 2 ^ 32 ≡ 7
+  pub edx : toNat (Table.get regs.gpr Gpr.rdx) % 2 ^ 32 ≡ 0
+
+pub are_three : XsaveComponent-among seven ≡ [ x87, sse, avx ]
+unfolding X86.Proofs.Unfold.all
+are_three = refl
+
+live_if_enabled : seven &&& ~~~ (ofNat 64 0) ≡ seven
+unfolding X86.Proofs.Unfold.all
+live_if_enabled = refl
+
+pub all_live : {regs : Regs} → AsksForAll regs → seven &&& ~~~ regs.xfd ≡ seven
+all_live asks = rw asks.no_xfd live_if_enabled
+
+pub starts_at_zero : firstUsed seven XsaveFormat.standard ≡ 0
+unfolding X86.Proofs.Unfold.all
+starts_at_zero = refl
+
+pub none_unknown : filter (λ it. ! XsaveComponent-tracked it) [ x87, sse, avx ] ≡ []
+unfolding X86.Proofs.Unfold.all
+none_unknown = refl
+
+pub no_interrupts : contains [ x87, sse, avx ] XsaveComponent.uintr ≡ false
+unfolding X86.Proofs.Unfold.all
+no_interrupts = refl
+
+pub fields_written : (cpu : CpuModel) (skipped : List XsaveComponent)
+    → flatMap (XsaveComponent-fields (view_of cpu)) (filter XsaveComponent-tracked [ x87, sse, avx ])
+        ++ SaveOp-looseFields (view_of cpu) [ x87, sse, avx ] skipped SaveOp.xsave
+      ≡ saved_fields cpu
+unfolding X86.Proofs.Unfold.all saved_fields
+fields_written _ _ = refl
+
+-- What the first word of a good header says.
+pub record Says (named : ℕ) : Type 0 where
+  pub loaded : seven &&& xstateBv (ofNat 512 named) ≡ ofNat 64 named
+  pub standard : XsaveFormat-ofBits (xcompBv (ofNat 512 named)) ≡ XsaveFormat.standard
+  pub not_compacted : namesCompacted (ofNat 512 named) ≡ false
+  pub is_subset : Bits.subsetOf (xstateBv (ofNat 512 named)) seven ≡ true
+  pub nothing_else : Bits.slice (ofNat 512 named) 64 128 ≡ ofNat 128 0
+  pub no_tail : ofNat 512 named >>> 192 ≡ ofNat 512 0
+  pub two_words : ofNat 512 named ||| ofNat 512 0 ≡ ofNat 512 named
+  pub live : ofNat 64 named &&& ofNat 64 0 ≡ ofNat 64 0
+
+pub header_says : (named : ℕ) → named < 8 → Says named
+unfolding X86.Proofs.Unfold.all
+header_says zero _ = record { loaded = refl; standard = refl; not_compacted = refl; is_subset = refl; nothing_else = refl; no_tail = refl; two_words = refl; live = refl }
+header_says (suc zero) _ = record { loaded = refl; standard = refl; not_compacted = refl; is_subset = refl; nothing_else = refl; no_tail = refl; two_words = refl; live = refl }
+header_says (suc (suc zero)) _ = record { loaded = refl; standard = refl; not_compacted = refl; is_subset = refl; nothing_else = refl; no_tail = refl; two_words = refl; live = refl }
+header_says (suc (suc (suc zero))) _ = record { loaded = refl; standard = refl; not_compacted = refl; is_subset = refl; nothing_else = refl; no_tail = refl; two_words = refl; live = refl }
+header_says (suc (suc (suc (suc zero)))) _ = record { loaded = refl; standard = refl; not_compacted = refl; is_subset = refl; nothing_else = refl; no_tail = refl; two_words = refl; live = refl }
+header_says (suc (suc (suc (suc (suc zero))))) _ = record { loaded = refl; standard = refl; not_compacted = refl; is_subset = refl; nothing_else = refl; no_tail = refl; two_words = refl; live = refl }
+header_says (suc (suc (suc (suc (suc (suc zero)))))) _ = record { loaded = refl; standard = refl; not_compacted = refl; is_subset = refl; nothing_else = refl; no_tail = refl; two_words = refl; live = refl }
+header_says (suc (suc (suc (suc (suc (suc (suc zero))))))) _ = record { loaded = refl; standard = refl; not_compacted = refl; is_subset = refl; nothing_else = refl; no_tail = refl; two_words = refl; live = refl }
+header_says (suc (suc (suc (suc (suc (suc (suc (suc _)))))))) big = absurd omega
+
+mod _ {cpu : CpuModel} (usual : UsualPlaces cpu) where
+  pub extent_is : XsaveView-extent (view_of cpu) seven ≡ 832
+  unfolding X86.Proofs.Unfold.all
+  extent_is = 
+      let is : max 576 (XsaveFormat-offset XsaveFormat.standard cpu 2 + CpuModel-componentSize cpu 2) ≡ 832 =
+        rw (usual.offset, usual.size) refl in is
+
+mod _ {env : Environment} {rely : Rely} {regs : Regs} {now : Contents} (is_kernel : IsKernelState regs) (asks : AsksForAll regs) where
+  pub Found-enter : Found env rely (ExecUnit.enter ExecUnit.xsave) regs now λ _. Unit
+  unfolding ExecUnit.enter ExecUnit.requireXsave
+  Found-enter =
+      next (next_regs (Found-raiseIf _ (rw asks.is_on refl))) λ _ _. next_regs (Found-raiseIf _ is_kernel.no_task_switch)
+
+  pub Found-readEdxEax : Found env rely readEdxEax regs now (◌≡ seven)
+  unfolding readEdxEax readGprPair readGpr Registers.gpr
+  Found-readEdxEax = 
+      Part-Yields
+        (Yields-bind (Yields-bind (Yields-bind Yields-regs (Yields-pure refl)) (Yields-pure refl))
+          (Yields-bind (Yields-bind (Yields-bind Yields-regs (Yields-pure refl)) (Yields-pure refl))
+            (Yields-pure is_seven))) λ _ _. refl
+    where
+      is_seven : zext 32 (Table.get regs.gpr Gpr.rdx) +++ zext 32 (Table.get regs.gpr Gpr.rax) ≡ seven
+      is_seven = ext _ _ (rw (toNat-append, toNat-zext, toNat-zext, asks.eax, asks.edx, toNat-ofNat_of_lt 64 7 omega) refl)
+
+  pub Found-requestedComponents : Found env rely (requestedComponents seven) regs now (◌≡ seven)
+  unfolding requestedComponents stuckUnless Sem.when Sem.pure bit X86.Std.BitVec.getLsbD X86.Std.BitVec.toNat X86.Init.◌>>>◌ X86.Std.BitVec.ofNat ◌&&&◌
+  Found-requestedComponents = 
+      next Found-readEdxEax λ _ same. rw same (
+        next (Found-unless known) λ _ _. next_cpu (next (Found-unless refl) λ _ _. Found-pure all_seven))
+    where
+      Found-unless : {test : Bool} → test ≡ true → Found env rely (stuckUnless test) regs now λ _. Unit
+      Found-unless holds = rw holds (Found-pure tt)
+
+  pub Found-areaView : Found env rely (areaView Size32Up.b32 XsaveFormat.standard) regs now (◌≡ view_of env.cpu)
+  unfolding areaView
+  Found-areaView = next_cpu (next_regs (Found-pure (rw is_kernel.is_long_mode refl)))
+
+mod _ {env : Environment} {rely : Rely} {regs : Regs} {now : Contents} {area : ℕ} (asks : AsksForAll regs)
+    (has : HasArea env regs AccessKind.read area 1024) where
+  pub Found-enabledComponents : Found env rely (enabledComponents false at_rcx) regs now (◌≡ seven)
+  unfolding enabledComponents
+  Found-enabledComponents =
+      next_regs (next (Found-when _ λ never. absurd grind_qf) λ _ _.
+        next (Found-requireAreaAligned has omega) λ _ _. Found-pure asks.enabled)
+
+  pub Found-areaAddress : Found env rely (areaAddress at_rcx) regs now λ _. Unit
+  unfolding areaAddress
+  Found-areaAddress = next_regs (next {Fact = λ _. Unit} (Part-Yields (Yields-linearStart {rely = rely} {now = now} has) λ _ _. tt) λ _ _. Found-pure tt)
+
+-- ## The registers as they are saved
+
+-- On some processors the pointers to the last x87 instruction are not all saved. The rest is.
+abbrev pub without_pointers : X87 → X87
+without_pointers it = record it { lastOpcode = 0 # 11; lastIp = 0 # 64; lastData = 0 # 64; lastCs = 0 # 16; lastDs = 0 # 16 }
+
+pub record Shown (regs saved : Regs) : Type 0 where
+  pub vec : saved.vec ≡ regs.vec
+  pub mxcsr : saved.mxcsr ≡ regs.mxcsr
+  pub x87 : without_pointers saved.x87 ≡ without_pointers regs.x87
+
+-- The components in use have the bits of `named`; the others are in their first state.
+pub record InUse (cpu : CpuModel) (regs : Regs) (used : List XsaveComponent) (named : ℕ) : Type 0 where
+  pub small : named < 8
+  pub is_named : XsaveComponent-toBits used ≡ ofNat 64 named
+  pub no_uintr : contains used XsaveComponent.uintr ≡ false
+  pub others : (component : XsaveComponent) → component ∈ [ x87, sse, avx ]
+      → bit (ofNat 64 named) (XsaveComponent-number component) ≡ false
+      → (saved : Regs) × Shown regs saved × (XsaveComponent-agrees (view_of cpu) saved (Regs-xsaveInitial saved) component ≡ true)
+
+-- What is left of a list if only the optional items may go.
+abbrev Thinned : {A : Type 0} → (A → Bool) → List A → List A → Type 0
+Thinned _ [] found = found ≡ []
+Thinned {A} optional (item ∷ rest) found =
+    (others : List A) × Thinned optional rest others × (keep : Bool) × (keep ≡ false → optional item ≡ true)
+      × (found ≡ (if keep then item ∷ others else others))
+
+abbrev three : (x y z : Bool) → List XsaveComponent
+three x y z =
+    let last = if z then [ avx ] else [] in
+    let later = if y then sse ∷ last else last in
+    if x then x87 ∷ later else later
+
+abbrev number : (x y z : Bool) → ℕ
+number x y z = (if x then 1 else 0) + (if y then 2 else 0) + (if z then 4 else 0)
+
+abbrev Numbered : (x y z : Bool) → Type 0
+Numbered x y z =
+    (number x y z < 8)
+    × (XsaveComponent-toBits (three x y z) ≡ ofNat 64 (number x y z))
+    × (contains (three x y z) XsaveComponent.uintr ≡ false)
+    × (bit (ofNat 64 (number x y z)) 0 ≡ x) × (bit (ofNat 64 (number x y z)) 1 ≡ y) × (bit (ofNat 64 (number x y z)) 2 ≡ z)
+
+numbered : (x y z : Bool) → Numbered x y z
+unfolding X86.Proofs.Unfold.all
+numbered true true true = (omega, refl, refl, refl, refl, refl)
+numbered true true false = (omega, refl, refl, refl, refl, refl)
+numbered true false true = (omega, refl, refl, refl, refl, refl)
+numbered true false false = (omega, refl, refl, refl, refl, refl)
+numbered false true true = (omega, refl, refl, refl, refl, refl)
+numbered false true false = (omega, refl, refl, refl, refl, refl)
+numbered false false true = (omega, refl, refl, refl, refl, refl)
+numbered false false false = (omega, refl, refl, refl, refl, refl)
+
+mod _ {env : Environment} {rely : Rely} {regs : Regs} {now : Contents} where
+  pub Found-savedRegs : Found env rely savedRegs regs now (Shown regs)
+  unfolding savedRegs
+  Found-savedRegs =
+      next_regs (next (Found-quirk _) λ hides _. next (Found-showsIf _ _) λ cuts _. Found-pure (shown (hides && ! X87.pending regs.x87) cuts))
+    where
+      pointers : (hides cuts : Bool) → without_pointers (if hides then without_pointers regs.x87
+          else if cuts then record regs.x87 { lastData = regs.x87.lastData &&& ~~~ high32 } else regs.x87) ≡ without_pointers regs.x87
+      pointers true _ = refl
+      pointers false true = refl
+      pointers false false = refl
+      shown : (hides cuts : Bool) → Shown regs (record regs {
+        x87 = if hides then without_pointers regs.x87
+            else if cuts then record regs.x87 { lastData = regs.x87.lastData &&& ~~~ high32 } else regs.x87;
+        tiles = if Bits.subsetOf tileDataOnly regs.xfd then Tiles.withConfig Tiles.initial (Tiles.config regs.tiles) else regs.tiles;
+      })
+      shown hides cuts = record { vec = refl; mxcsr = refl; x87 = pointers hides cuts }
+
+  Found-dropAny : {A : Type 0} (optional : A → Bool) (items : List A)
+      → Found env rely (dropAny optional items) regs now (Thinned optional items)
+  unfolding dropAny
+  Found-dropAny _ [] = Found-pure refl
+  Found-dropAny optional (item ∷ rest) =
+      next (Found-dropAny optional rest) λ others thinned.
+        next {Fact = λ keep. keep ≡ false → optional item ≡ true}
+          (Part-if (optional item) (λ may. Part-weaken Found-anyBool λ _ _ _ _. may) λ _. Found-pure λ never. absurd grind_qf)
+          λ keep only_if. Found-pure (others, thinned, keep, only_if, refl)
+
+  pub Found-inUse : Found env rely (inUse (view_of env.cpu) [ x87, sse, avx ]) regs now λ used. (named : ℕ) × InUse env.cpu regs used named
+  unfolding inUse XsaveComponent-number
+  Found-inUse = next Found-savedRegs λ saved is_shown.
+      Part-weaken (Found-dropAny _ [ x87, sse, avx ])
+        λ used _ (later, (last, (none, no_more, z, no_z, is_last), y, no_y, is_later), x, no_x, is_used).
+          let same : used ≡ three x y z = rw (is_used, is_later, is_last, no_more) refl in
+          let (small, is_named, no_uintr, first, second, third) = numbered x y z in
+          (number x y z, record {
+            small = small;
+            is_named = rw same is_named;
+            no_uintr = rw same no_uintr;
+            others = λ component listed.
+                elim (mem-cons listed) [
+                  | inl is_x87 ↦ rw is_x87 λ clear. (saved, is_shown, no_x (sym first ∙ clear))
+                  | inr listed ↦ elim (mem-cons listed) [
+                    | inl is_sse ↦ rw is_sse λ clear. (saved, is_shown, no_y (sym second ∙ clear))
+                    | inr listed ↦ elim (mem-cons listed) [
+                      | inl is_avx ↦ rw is_avx λ clear. (saved, is_shown, no_z (sym third ∙ clear))
+                      | inr never ↦ absurd (not-mem-nil never)
+                    ]
+                  ]
+                ];
+          })
+
+  pub Found-nothing : {X A : Type 0} (action : X → Sem.Sem A) → Found env rely (Sem.mapM action []) regs now (◌≡ [])
+  unfolding Sem.mapM
+  Found-nothing _ = Found-pure refl
+
+-- ## A saved state
+
+-- The bytes of the area say all of the state of `regs`: each field, and in the header which components are not in their first
+-- state. (The x87 pointers may be left out; what is saved is `source`.)
+pub record KeepsState (cpu : CpuModel) (regs : Regs) (mem : ℕ → ℕ) (area : ℕ) : Type 0 where
+  pub source : Regs
+  pub shown : Shown regs source
+  pub used : List XsaveComponent
+  pub named : ℕ
+  pub in_use : InUse cpu regs used named
+  pub header : mem (area + 512) ≡ named
+  pub fields : Holds cpu source λ place. mem (area + place)
+
+pub loose_is : (cpu : CpuModel) → XsaveView-looseFields (view_of cpu) [ x87, sse, avx ] ≡ [ XsaveField-mxcsr cpu ]
+unfolding X86.Proofs.Unfold.all
+loose_is _ = refl

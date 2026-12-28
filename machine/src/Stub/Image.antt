@@ -1,0 +1,369 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What XSAVE writes for x87, SSE and AVX state in the standard layout: the fields, their places, and what the bytes say.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleLemmas.Memory use load_bytes
+from RattleLemmas.Proofs.Tests use le_of_leb, lt_of_ltb
+from RattleLists.Cases use by_test
+from RattleX86Words.Lists use Every
+from RattleLemmas.Proofs.Tests use by_equality, by_order
+from RattleX86Words.Proofs.Bits use bit-and, bit-not, bit-zero, bitwise_rules, same_bits
+from RattleX86Words.Proofs.Lists use contains-range', mem_of_contains, passes_of_all, Every-cons, Every-map, Every-nil, mem-append_left, mem-append_right, not-mem-nil
+from X86.Base.Bits use Bits, bit, lane, ofFlags, slice, splice, ofNat, toNat
+from X86.Base.Size use Size32Up
+from X86.Config.Config use CpuModel, CpuModel-has
+from X86.Config.Feature use misalignedSse
+from X86.State.Mxcsr use Mxcsr
+from X86.Init use Bool, List, [], eqBits, eqNat, ◌==◌, false, inl, inr, refl, true, ◌&&◌, ◌++◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌||◌, ◌⊎◌, ◌&&&◌, ~~~◌
+from X86.Insn.Xsave.Fields use
+    Regs-xsaveInitial, XsaveComponent-agrees, XsaveComponent-contents, XsaveComponent-number, XsaveField-ofX87, XsaveField-plain,
+    XsaveField-pointer, XsaveField-stack, XsaveField-vectors, XsaveField-x87Last, XsaveField-x87Words,
+    CpuModel-mxcsrMask, XsaveComponent, XsaveComponent-fields, XsaveField, XsaveField-mxcsr, XsaveView
+from X86.Insn.Xsave.Fields.XsaveComponent use avx, sse, x87
+from X86.Msr.XsaveOffsets use CpuModel-componentSize, XsaveFormat, XsaveFormat-offset
+from X86.Proofs.Basics use and_left, and_right, eq_of_beq
+use X86.Base.Table
+from X86.Insn.Xsave.Fields use XsaveComponent-start
+use X86.Proofs.Unfold
+from X86.State.Mode use Mode
+from X86.State.Regs use Regs
+from X86.Std.List use all, flatMap, head, map, range, tail, ◌∈◌
+from RattleLemmas.Proofs.Memory use load_bytes_alike, load_bytes_of_digits
+from RattleX86Words.Proofs.Lanes use lane-append, lane-zext
+from RattleX86Words.Proofs.Numbers use two-pow-bytes
+from X86.Std.BitVec use toNat_lt
+from RattleX86Words.Proofs.Words use ofNat-toNat, toNat-lane, toNat-ofNat_of_lt
+from native.Bool use leb, ltb
+from native.Bits use test_bit, two-pow-le-two-pow
+from native.Nat use div-eq_of_lt
+from std.Path use ap, subst, ◌∙◌
+
+-- The processor keeps AVX state where processors do: 256 bytes, just after the header.
+pub record UsualPlaces (cpu : CpuModel) : Type 0 where
+  pub offset : XsaveFormat-offset XsaveFormat.standard cpu 2 ≡ 576
+  pub size : CpuModel-componentSize cpu 2 ≡ 256
+
+abbrev pub view_of : CpuModel → XsaveView
+view_of cpu = record { cpu = cpu; mode = Mode.long64; pointers = Size32Up.b32; format = XsaveFormat.standard }
+
+unfoldable pub saved_fields : CpuModel → List XsaveField
+saved_fields cpu =
+    flatMap (XsaveComponent-fields (view_of cpu)) [ x87, sse, avx ] ++ [ XsaveField-mxcsr cpu ]
+
+-- ## Places
+
+-- Offset, length and the length in use.
+abbrev Shape : Type 0
+Shape = ℕ × ℕ × ℕ
+
+abbrev shape : XsaveField → Shape
+shape field = (field.offset, field.bytes, field.used)
+
+shapes : (avx_at : ℕ) → List Shape
+unfolding X86.Proofs.Unfold.all
+shapes avx_at = [
+  (0, 6, 5), (6, 2, 2), (8, 8, 6), (16, 8, 6),
+  (32, 16, 10), (48, 16, 10), (64, 16, 10), (80, 16, 10), (96, 16, 10), (112, 16, 10), (128, 16, 10), (144, 16, 10),
+  (160, 16, 16), (176, 16, 16), (192, 16, 16), (208, 16, 16), (224, 16, 16), (240, 16, 16), (256, 16, 16), (272, 16, 16),
+  (288, 16, 16), (304, 16, 16), (320, 16, 16), (336, 16, 16), (352, 16, 16), (368, 16, 16), (384, 16, 16), (400, 16, 16),
+  (avx_at + 0, 16, 16), (avx_at + 16, 16, 16), (avx_at + 32, 16, 16), (avx_at + 48, 16, 16),
+  (avx_at + 64, 16, 16), (avx_at + 80, 16, 16), (avx_at + 96, 16, 16), (avx_at + 112, 16, 16),
+  (avx_at + 128, 16, 16), (avx_at + 144, 16, 16), (avx_at + 160, 16, 16), (avx_at + 176, 16, 16),
+  (avx_at + 192, 16, 16), (avx_at + 208, 16, 16), (avx_at + 224, 16, 16), (avx_at + 240, 16, 16),
+  (24, 8, 8),
+]
+
+shapes_right : (cpu : CpuModel) → map shape (saved_fields cpu) ≡ shapes (XsaveFormat-offset XsaveFormat.standard cpu 2)
+unfolding X86.Proofs.Unfold.all saved_fields shapes
+shapes_right cpu = refl
+
+fits_well : Shape → Bool
+fits_well (offset, bytes, used) = (leb (offset + bytes) 512 || (leb 576 offset && leb (offset + bytes) 832)) && ((ltb 0 used && leb used bytes) && leb bytes 64)
+
+apart : Shape → Shape → Bool
+apart (offset, bytes, _) (other, others, _) = leb (offset + bytes) other || leb (other + others) offset
+
+all_apart : List Shape → Bool
+all_apart [] = true
+all_apart (first ∷ rest) = all rest (apart first) && all_apart rest
+
+pub record Fits (field : XsaveField) : Type 0 where
+  pub beside_header : (field.offset + field.bytes ≤ 512) ⊎ (576 ≤ field.offset × field.offset + field.bytes ≤ 832)
+  pub some_used : 0 < field.used
+  pub used_first : field.used ≤ field.bytes
+  pub is_small : field.bytes ≤ 64
+
+shapes_fit : all (shapes 576) fits_well ≡ true
+unfolding shapes fits_well
+shapes_fit = refl
+
+shapes_are_apart : all_apart (shapes 576) ≡ true
+unfolding shapes all_apart apart
+shapes_are_apart = refl
+
+fits_of_shape : (field : XsaveField) → fits_well (shape field) ≡ true → Fits field
+unfolding fits_well
+fits_of_shape field good =
+    let low = leb (field.offset + field.bytes) 512 in
+    let high = leb 576 field.offset && leb (field.offset + field.bytes) 832 in
+    let used = (ltb 0 field.used && leb field.used field.bytes) && leb field.bytes 64 in
+    let places : (low || high) ≡ true = and_left _ used good in
+    let sizes : used ≡ true = and_right (low || high) _ good in
+    record {
+      beside_header = by_test low (λ below. inl (le_of_leb _ _ below))
+        λ above. let is_high : high ≡ true = grind_qf only (above, places) in
+          inr (le_of_leb _ _ (and_left _ _ is_high), le_of_leb _ _ (and_right _ _ is_high));
+      some_used = lt_of_ltb _ _ (and_left _ _ (and_left _ (leb field.bytes 64) sizes));
+      used_first = le_of_leb _ _ (and_right (ltb 0 field.used) _ (and_left _ (leb field.bytes 64) sizes));
+      is_small = le_of_leb _ _ (and_right (ltb 0 field.used && leb field.used field.bytes) _ sizes);
+    }
+
+abbrev Covers_place : (place : ℕ) → XsaveField → Type 0
+Covers_place place field = field.offset ≤ place × place < field.offset + field.bytes
+
+not_both : (place : ℕ) (one other : XsaveField) → apart (shape one) (shape other) ≡ true
+    → Covers_place place one → Covers_place place other → ⊥
+unfolding apart
+not_both place one other holds in_one in_other =
+    by_test (leb (one.offset + one.bytes) other.offset) (λ below. absurd (omega (le_of_leb _ _ below)))
+      λ above. absurd (omega (le_of_leb (other.offset + other.bytes) one.offset (grind_qf only (above, holds))))
+
+all_fit : (fields : List XsaveField) → all (map shape fields) fits_well ≡ true → Every fields Fits
+all_fit [] _ = Every-nil _
+all_fit (first ∷ rest) holds =
+    Every-cons (fits_of_shape first (and_left _ _ holds)) (all_fit rest (and_right _ _ holds))
+
+clash : (place : ℕ) (first : XsaveField) (rest : List XsaveField) → all (map shape rest) (apart (shape first)) ≡ true
+    → {second : XsaveField} → second ∈ rest
+    → Covers_place place first → Covers_place place second → ⊥
+clash _ _ [] _ never = absurd (not-mem-nil never)
+clash place first (second ∷ rest) holds head = not_both place first second (and_left _ _ holds)
+clash place first (_ ∷ rest) holds (tail later) = clash place first rest (and_right _ _ holds) later
+
+unique : (place : ℕ) (fields : List XsaveField) → all_apart (map shape fields) ≡ true
+    → {one other : XsaveField} → one ∈ fields → other ∈ fields
+    → Covers_place place one → Covers_place place other → one ≡ other
+unfolding all_apart
+unique _ [] _ never _ _ _ = absurd (not-mem-nil never)
+unique place (first ∷ rest) holds head head _ _ = refl
+unique place (first ∷ rest) holds head (tail later) here there =
+    absurd (clash place first rest (and_left _ _ holds) later here there)
+unique place (first ∷ rest) holds (tail later) head here there =
+    absurd (clash place first rest (and_left _ _ holds) later there here)
+unique place (first ∷ rest) holds (tail one) (tail other) here there =
+    unique place rest (and_right _ _ holds) one other here there
+
+mod _ {cpu : CpuModel} (usual : UsualPlaces cpu) where
+  usual_shapes : map shape (saved_fields cpu) ≡ shapes 576
+  usual_shapes = shapes_right cpu ∙ ap shapes usual.offset
+
+  pub fields_fit : Every (saved_fields cpu) Fits
+  fields_fit = all_fit (saved_fields cpu) (rw usual_shapes shapes_fit)
+
+  -- A byte belongs to one field at most.
+  pub same_field : (place : ℕ) {one other : XsaveField}
+      → one ∈ saved_fields cpu → other ∈ saved_fields cpu
+      → Covers_place place one → Covers_place place other → one ≡ other
+  same_field place = unique place (saved_fields cpu) (rw usual_shapes shapes_are_apart)
+
+-- ## What the bytes of an area say
+
+-- The header names no component but these three, in the standard layout.
+pub record GoodHeader (image : ℕ → ℕ) : Type 0 where
+  pub first : image 512 < 8
+  pub rest : (place : ℕ) → 512 < place → place < 576 → image place ≡ 0
+
+-- The area can be loaded: its header is as above, and the reserved bits of its MXCSR are clear.
+pub record ValidArea (cpu : CpuModel) (mem : ℕ → ℕ) (area : ℕ) : Type 0 where
+  pub header : GoodHeader (λ place. mem (area + place))
+  pub mxcsr : ofNat 32 (load_bytes mem 4 (area + 24)) &&& ~~~ CpuModel-mxcsrMask cpu ≡ ofNat 32 0
+
+-- Every field has the value that it has in these registers.
+pub record Holds (cpu : CpuModel) (regs : Regs) (image : ℕ → ℕ) : Type 0 where
+  pub out : (field : XsaveField) → field ∈ saved_fields cpu → (index : ℕ) → index < field.used
+      → image (field.offset + index) ≡ toNat (lane (field.get regs) 8 index)
+
+-- What a byte is to be while the registers are saved, and in the end. `named` is the header's first byte.
+unfoldable pub Good : (cpu : CpuModel) (regs : Regs) (old : ℕ → ℕ) (area named : ℕ) → Bool → (address byte : ℕ) → Type 0
+Good _ _ old area _ false address byte =
+    ((address < area) ⊎ (area + 832 ≤ address) → byte ≡ old address)
+    × (GoodHeader (λ place. old (area + place))
+      → (address ≡ area + 512 → byte < 8) × (area + 512 < address → address < area + 576 → byte ≡ 0))
+Good cpu regs old area named true address byte =
+    ((field : XsaveField) → field ∈ saved_fields cpu → (index : ℕ) → index < field.used
+      → address ≡ area + (field.offset + index) → byte ≡ toNat (lane (field.get regs) 8 index))
+    × (GoodHeader (λ place. old (area + place)) → address ≡ area + 512 → byte ≡ named)
+
+mod _ {cpu : CpuModel} (usual : UsualPlaces cpu) (regs : Regs) (old : ℕ → ℕ) (area named : ℕ) where
+  -- A field may be stored with anything in its reserved bytes.
+  pub Good-field : {field : XsaveField} → field ∈ saved_fields cpu → {width : ℕ} (value : Bits width)
+      → ((index : ℕ) → index < field.used → lane value 8 index ≡ lane (field.get regs) 8 index)
+      → (index : ℕ) → index < field.bytes
+      → (stage : Bool) → Good cpu regs old area named stage (area + (field.offset + index)) (toNat (lane value 8 index))
+  unfolding Good
+  Good-field {field} listed value agrees index inside false =
+      let fits = (fields_fit usual field listed).beside_header in
+      (λ outside. absurd (omega (fits, outside)), λ _. (λ same. absurd omega, λ above below. absurd omega))
+  Good-field {field} listed value agrees index inside true =
+      let fits = (fields_fit usual field listed).beside_header in
+      (λ other is_other place in_use same.
+          let is_same = same_field usual (field.offset + index) listed is_other (omega, omega)
+            (omega ((fields_fit usual other is_other).used_first), omega ((fields_fit usual other is_other).used_first)) in
+          ap toNat (matches other is_same place in_use omega),
+        λ _ same. absurd omega)
+    where
+      matches : (other : XsaveField) → field ≡ other → (place : ℕ) → place < other.used
+          → field.offset + index ≡ other.offset + place
+          → lane value 8 index ≡ lane (other.get regs) 8 place
+      matches other is_same place in_use same_place =
+          subst (λ other. (place < other.used) → (field.offset + index ≡ other.offset + place)
+              → lane value 8 index ≡ lane (other.get regs) 8 place) is_same
+            (λ in_field here. let same_index : index ≡ place = omega in rw (← same_index) (agrees index (rw same_index in_field)))
+            in_use same_place
+
+  first_byte : {value : Bits 64} → named < 8 → value ≡ ofNat 64 named → (index : ℕ) → index ≡ 0 → toNat (lane value 8 index) ≡ named
+  first_byte small is_value index is_first =
+      rw (is_value, is_first, toNat-lane, toNat-ofNat_of_lt 64 named (omega small)) (first_of (omega, grind))
+
+  other_bytes : {value : Bits 64} → named < 8 → value ≡ ofNat 64 named → (index : ℕ) → 0 < index → toNat (lane value 8 index) ≡ 0
+  other_bytes small is_value index is_later =
+      let beyond : named / 2 ^ (8 * index) ≡ 0 = div-eq_of_lt (omega (small, two-pow-le-two-pow 3 (8 * index) omega)) in
+      rw (is_value, toNat-lane, toNat-ofNat_of_lt 64 named (omega small), beyond) refl
+
+  pub Good-header : (value : Bits 64)
+      → named < 8
+      → (GoodHeader (λ place. old (area + place)) → value ≡ ofNat 64 named)
+      → (index : ℕ) → index < 8
+      → (stage : Bool) → Good cpu regs old area named stage (area + (512 + index)) (toNat (lane value 8 index))
+  unfolding Good
+  Good-header value small is_named index inside false =
+      (λ outside. absurd omega, λ good. (λ same. rw (first_byte small (is_named good) index omega) small, λ above below. other_bytes small (is_named good) index omega))
+  Good-header value small is_named index inside true =
+      (λ field listed place in_use same.
+          absurd (omega ((fields_fit usual field listed).beside_header, (fields_fit usual field listed).used_first)),
+        λ good same. first_byte small (is_named good) index omega)
+
+-- ## The fields of one component
+
+pub in_component : {cpu : CpuModel} (component : XsaveComponent) → component ∈ [ x87, sse, avx ]
+    → Every (XsaveComponent-fields (view_of cpu) component) λ field. field ∈ saved_fields cpu
+unfolding saved_fields flatMap
+in_component _ head field listed = mem-append_left _ (mem-append_left _ listed)
+in_component _ (tail head) field listed =
+    mem-append_left _ (mem-append_right (XsaveComponent-fields (view_of _) x87) (mem-append_left _ listed))
+in_component _ (tail (tail head)) field listed =
+    mem-append_left _ (mem-append_right (XsaveComponent-fields (view_of _) x87)
+      (mem-append_right (XsaveComponent-fields (view_of _) sse) (mem-append_left _ listed)))
+in_component _ (tail (tail (tail never))) field listed = absurd (not-mem-nil never)
+
+pub mxcsr_listed : (cpu : CpuModel) → XsaveField-mxcsr cpu ∈ saved_fields cpu
+unfolding saved_fields
+mxcsr_listed cpu = mem-append_right (flatMap (XsaveComponent-fields (view_of cpu)) [ x87, sse, avx ]) head
+
+-- ## MXCSR's reserved bits
+
+low_bits_allowed : all (range 16) (λ i. bit (ofNat 32 65535) i && bit (ofNat 32 196607) i) ≡ true
+unfolding X86.Proofs.Unfold.all test_bit
+low_bits_allowed = refl
+
+bit_17 : bit (ofNat 32 196607) 17 ≡ true
+unfolding X86.Proofs.Unfold.all test_bit
+bit_17 = refl
+
+high_bits : (m : Mxcsr) (i : ℕ) → 16 ≤ i → i ≢ 17 → bit (X86.State.Mxcsr.toBits m) i ≡ false
+unfolding X86.State.Mxcsr.toBits ofFlags
+high_bits m i high not_17 = simp bitwise_rules grind_qf
+
+flag_17 : (m : Mxcsr) → bit (X86.State.Mxcsr.toBits m) 17 ≡ m.allowsMisaligned
+unfolding X86.State.Mxcsr.toBits ofFlags
+flag_17 m = simp bitwise_rules grind_qf
+
+pub reserved_bits_clear : (cpu : CpuModel) (m : Mxcsr) → (m.allowsMisaligned ≡ true → CpuModel-has cpu misalignedSse ≡ true)
+    → X86.State.Mxcsr.toBits m &&& ~~~ CpuModel-mxcsrMask cpu ≡ ofNat 32 0
+unfolding CpuModel-mxcsrMask
+reserved_bits_clear cpu m only_if = same_bits _ _ λ i inside.
+    by_order i 16
+      (λ low.
+        let listed : i ∈ range 16 = mem_of_contains (range 16) i (contains-range' 0 16 i ∙ grind_qf only low) in
+        let both = passes_of_all (λ i. bit (ofNat 32 65535) i && bit (ofNat 32 196607) i) listed low_bits_allowed in
+        by_test (CpuModel-has cpu misalignedSse)
+          (λ has. rw has (simp (bit-and, bit-not, bit-zero) (grind_qf only both)))
+          λ no. rw no (simp (bit-and, bit-not, bit-zero) (grind_qf only both)))
+      λ high. by_equality i 17 (λ is_17. rw is_17 (by_test (CpuModel-has cpu misalignedSse)
+          (λ has. rw has (simp (bit-and, bit-not, bit-zero) (grind_qf only bit_17)))
+          λ no. let clear : m.allowsMisaligned ≡ false = by_test m.allowsMisaligned (λ yes. absurd (grind_qf only (no, only_if yes))) λ it. it in
+            simp (bit-and, flag_17, bit-zero, clear) grind_qf)) λ other. simp (bit-and, high_bits m i high other) (grind_qf (bit-zero 32 i))
+
+-- The first four bytes of its field are MXCSR.
+mxcsr_byte : (cpu : CpuModel) (regs : Regs) (index : ℕ) → index < 4
+    → lane ((XsaveField-mxcsr cpu).get regs) 8 index ≡ lane (X86.State.Mxcsr.toBits regs.mxcsr) 8 index
+unfolding XsaveField-mxcsr
+mxcsr_byte cpu regs index inside =
+    lane-zext 512 8 index _ omega
+    ∙ lane-append 8 4 (X86.State.Mxcsr.toBits regs.mxcsr) (CpuModel-mxcsrMask cpu) index refl
+    ∙ grind_qf only inside
+
+pub mxcsr_word : {cpu : CpuModel} {regs : Regs} {image : ℕ → ℕ} → Holds cpu regs image
+    → load_bytes image 4 24 ≡ toNat (X86.State.Mxcsr.toBits regs.mxcsr)
+unfolding XsaveField-mxcsr X86.Msr.XsaveOffsets.mxcsrStart
+mxcsr_word {cpu} {regs} {image} holds =
+    load_bytes_of_digits image 4 24 (toNat (X86.State.Mxcsr.toBits regs.mxcsr)) (toNat_lt (X86.State.Mxcsr.toBits regs.mxcsr))
+      λ index inside.
+        holds.out (XsaveField-mxcsr cpu) (mxcsr_listed cpu) index omega
+        ∙ ap toNat (mxcsr_byte cpu regs index inside)
+        ∙ rw (toNat-lane, two-pow-bytes) refl
+
+pub mxcsr_at : {cpu : CpuModel} {regs : Regs} {mem : ℕ → ℕ} {area : ℕ} → Holds cpu regs (λ place. mem (area + place))
+    → load_bytes mem 4 (area + 24) ≡ toNat (X86.State.Mxcsr.toBits regs.mxcsr)
+mxcsr_at {mem} {area} holds =
+    load_bytes_alike mem (λ place. mem (area + place)) 4 (area + 24) 24
+      (λ offset _. ap mem (let same : area + 24 + offset ≡ area + (24 + offset) = omega in same))
+    ∙ mxcsr_word holds
+
+pub ValidArea_of : {cpu : CpuModel} {regs : Regs} {mem : ℕ → ℕ} {area : ℕ}
+    → GoodHeader (λ place. mem (area + place)) → Holds cpu regs (λ place. mem (area + place))
+    → (regs.mxcsr.allowsMisaligned ≡ true → CpuModel-has cpu misalignedSse ≡ true)
+    → ValidArea cpu mem area
+ValidArea_of {cpu} {regs} {mem} {area} header holds reserved = record {
+  header = header;
+  mxcsr = rw (mxcsr_at holds, ofNat-toNat) (reserved_bits_clear cpu regs.mxcsr reserved);
+}
+
+-- ## The first state of a component
+
+-- A field in its component's place.
+abbrev pub in_place : CpuModel → XsaveComponent → XsaveField → XsaveField
+in_place cpu component field = record field { offset = XsaveComponent-start (view_of cpu) component + field.offset }
+
+-- Half of a vector register.
+abbrev pub half : (first low i : ℕ) → XsaveField
+half first low i = XsaveField-plain (first + i * 16) 16 (λ (r : Regs). slice (Table.get r.vec (ofNat 5 (0 + i))) low 128)
+    λ x r. record r { vec = Table.set r.vec (ofNat 5 (0 + i)) (splice (Table.get r.vec (ofNat 5 (0 + i))) low x) }
+
+pub fields_agree : (cpu : CpuModel) (component : XsaveComponent) (one other : Regs)
+    → XsaveComponent-agrees (view_of cpu) one other component ≡ true
+    → Every (XsaveComponent-fields (view_of cpu) component) λ field. field.get one ≡ field.get other
+unfolding XsaveComponent-agrees XsaveComponent-fields
+fields_agree cpu component one other agree = Every-map _ _ (XsaveComponent-contents (view_of cpu) component) λ field listed.
+    eq_of_beq (field.get one) (field.get other)
+      (passes_of_all (λ (it : XsaveField). it.get one == it.get other) (mem-append_left _ listed) agree)
+
+pub one_first_state : (cpu : CpuModel) (component : XsaveComponent) → component ∈ [ x87, sse, avx ] → (one other : Regs)
+    → Every (XsaveComponent-fields (view_of cpu) component)
+        λ field. field.get (Regs-xsaveInitial one) ≡ field.get (Regs-xsaveInitial other)
+unfolding XsaveComponent-fields XsaveComponent-contents XsaveField-x87Last XsaveField-x87Words XsaveField-ofX87 XsaveField-plain XsaveField-pointer
+    XsaveField-stack XsaveField-vectors Regs-xsaveInitial X86.Msr.XsaveOffsets.XsaveFormat-isCompacted
+one_first_state cpu _ head one other = Every-map (λ (field : XsaveField). field.get (Regs-xsaveInitial one) ≡ field.get (Regs-xsaveInitial other)) (in_place cpu x87) (XsaveComponent-contents (view_of cpu) x87)
+    (Every-cons refl (Every-cons refl (Every-cons refl (Every-cons refl (Every-map (λ (field : XsaveField). field.get (Regs-xsaveInitial one) ≡ field.get (Regs-xsaveInitial other)) XsaveField-stack (range 8) λ _ _. refl)))))
+one_first_state cpu _ (tail head) one other = Every-map _ _ (XsaveComponent-contents (view_of cpu) sse) (Every-map _ _ _ λ _ _. refl)
+one_first_state cpu _ (tail (tail head)) one other = Every-map _ _ (XsaveComponent-contents (view_of cpu) avx) (Every-map _ _ _ λ _ _. refl)
+one_first_state cpu _ (tail (tail (tail never))) one other = absurd (not-mem-nil never)
+
+pub component_number : (component : XsaveComponent) → component ∈ [ x87, sse, avx ] → XsaveComponent-number component < 3
+unfolding XsaveComponent-number
+component_number _ head = omega
+component_number _ (tail head) = omega
+component_number _ (tail (tail head)) = omega
+component_number _ (tail (tail (tail never))) = absurd (not-mem-nil never)

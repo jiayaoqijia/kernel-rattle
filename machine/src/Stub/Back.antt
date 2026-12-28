@@ -1,0 +1,201 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The way back, from the kernel's entry up to the point where the program's vector registers are saved.
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleLemmas.Memory use load_bytes
+from RattleLemmas.Processor use Core
+from RattleLemmas.Proofs.Memory use load_bytes_alike
+from Ring0.Stub.Gate use Gate
+use Ring0.Stub.Leave as V
+from Ring0.Stub.Memory use Readable, Writable, word
+from Ring0.Stub.Row use Row, more
+use Ring0.Stub.System as Y
+from Ring0.Stub.World use Layout, stub
+from X86.Base.Address use Contents
+from X86.Base.Bits use toNat
+from X86.Config.Config use CpuModel
+from X86.Config.Profile use Profile
+from X86.Init use false, true, ◌≡◌
+from X86.State.Mode use Regs-runsPlainly
+from X86.State.Regs use Regs
+from native.Bool use eqb
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌
+
+-- The program's frame has its registers, and why it stopped.
+pub record Filled (frame : ℕ) (gpr : ℕ → ℕ) (sp at saved why error where_ : ℕ) (memory : ℕ → ℕ) : Type 0 where
+  pub rax : word memory (frame + 0) ≡ gpr 0
+  pub rbx : word memory (frame + 8) ≡ gpr 3
+  pub rcx : word memory (frame + 16) ≡ gpr 1
+  pub rdx : word memory (frame + 24) ≡ gpr 2
+  pub rsi : word memory (frame + 32) ≡ gpr 6
+  pub rdi : word memory (frame + 40) ≡ gpr 7
+  pub rbp : word memory (frame + 48) ≡ gpr 5
+  pub r8 : word memory (frame + 64) ≡ gpr 8
+  pub r9 : word memory (frame + 72) ≡ gpr 9
+  pub r10 : word memory (frame + 80) ≡ gpr 10
+  pub r11 : word memory (frame + 88) ≡ gpr 11
+  pub r12 : word memory (frame + 96) ≡ gpr 12
+  pub r13 : word memory (frame + 104) ≡ gpr 13
+  pub r14 : word memory (frame + 112) ≡ gpr 14
+  pub r15 : word memory (frame + 120) ≡ gpr 15
+  pub rsp : word memory (frame + 56) ≡ sp
+  pub rip : word memory (frame + 128) ≡ at
+  pub flags : word memory (frame + 136) ≡ saved
+  pub cause : word memory (frame + 144) ≡ why
+  pub code : word memory (frame + 152) ≡ error
+  pub fault : word memory (frame + 160) ≡ where_
+
+-- The part of it that the two entries fill themselves.
+pub record Begun (frame : ℕ) (gpr : ℕ → ℕ) (sp at saved why error where_ : ℕ) (memory : ℕ → ℕ) : Type 0 where
+  pub rax : word memory (frame + 0) ≡ gpr 0
+  pub rdi : word memory (frame + 40) ≡ gpr 7
+  pub rsp : word memory (frame + 56) ≡ sp
+  pub rip : word memory (frame + 128) ≡ at
+  pub flags : word memory (frame + 136) ≡ saved
+  pub cause : word memory (frame + 144) ≡ why
+  pub code : word memory (frame + 152) ≡ error
+  pub fault : word memory (frame + 160) ≡ where_
+
+-- Where the kernel saves the program's vector registers next.
+pub record Asked (area : ℕ) (after : Core stub) : Type 0 where
+  pub low_half : after.gpr 0 ≡ 7
+  pub high_half : after.gpr 2 ≡ 0
+  pub at_area : after.gpr 1 ≡ area
+
+abbrev pub Outside : (frame address : ℕ) → Type 0
+Outside frame address = (address < frame) ⊎ (frame + 168 ≤ address)
+
+outside_all : {frame address : ℕ} → Outside frame address → V.Untouched frame address
+outside_all outside = grind only outside
+
+mod _ {layout : Layout} {profile : Profile} {cpu : CpuModel} {text : ℕ → ℕ} {Then : Regs → Contents → Type 0}
+    (gate : Gate layout text) where
+  -- From `leave` on, both ways are the same.
+  pub gathers : {rest : Regs} {core : Core stub} {count : ℕ} (frame area : ℕ) (gpr : ℕ → ℕ) (sp rip flags cause code fault : ℕ)
+      → Regs-runsPlainly rest ≡ true
+      → core.perm ≡ layout.permissions
+      → ((n : ℕ) → n < 16 → eqb n 0 ≡ false → eqb n 4 ≡ false → eqb n 7 ≡ false → core.gpr n < 2 ^ 64)
+      → V.Places layout frame
+      → core.gpr 7 ≡ frame
+      → ((n : ℕ) → eqb n 0 ≡ false → eqb n 4 ≡ false → eqb n 7 ≡ false → core.gpr n ≡ gpr n)
+      → Begun frame gpr sp rip flags cause code fault core.mem
+      → word core.mem 0x4020e480 ≡ area
+      → ((after : Core stub)
+          → (after.perm ≡ core.perm) × (after.vec ≡ core.vec) × (after.high ≡ core.high)
+          → Asked area after
+          → Filled frame gpr sp rip flags cause code fault after.mem
+          → ((address : ℕ) → Outside frame address → after.mem address ≡ core.mem address)
+          → Row layout profile cpu text Then count rest after 0x40100317)
+      → Row layout profile cpu text Then (more 16 count) rest core 0x401002d4
+  gathers {rest} {core} {count} frame area gpr sp rip flags cause code fault plain same_perm fits places at_frame same_gpr begun area_note goes_on =
+      V.stores_registers {Then = Then} gate {count = more 3 count} frame plain same_perm fits places at_frame λ one stored.
+        let note : word one.mem 0x4020e480 ≡ area =
+          load_bytes_alike _ _ 8 0x4020e480 0x4020e480 (λ offset inside. stored.elsewhere (0x4020e480 + offset) (beside places.apart inside)) ∙ area_note in
+        let still : (d : ℕ) → (d ≡ 0) ⊎ ((d ≡ 40) ⊎ ((d ≡ 56) ⊎ (128 ≤ d))) → word one.mem (frame + d) ≡ word core.mem (frame + d) = λ d which.
+          load_bytes_alike _ _ 8 (frame + d) (frame + d) λ offset inside. stored.elsewhere (frame + d + offset) (hole which inside) in
+        V.asks_save {Then = Then} gate {count = count} area plain (stored.same_perm ∙ same_perm) places.notes note λ two asking.
+          goes_on two (asking.same_perm ∙ stored.same_perm, asking.same_vec ∙ stored.same_vec, asking.same_high ∙ stored.same_high) (record { low_half = asking.low_half; high_half = asking.high_half; at_area = asking.at_area })
+            (rw asking.same_mem (record {
+              rax = still 0 (inl refl) ∙ begun.rax;
+              rdi = still 40 (inr (inl refl)) ∙ begun.rdi;
+              rsp = still 56 (inr (inr (inl refl))) ∙ begun.rsp;
+              rip = still 128 (inr (inr (inr omega))) ∙ begun.rip;
+              flags = still 136 (inr (inr (inr omega))) ∙ begun.flags;
+              cause = still 144 (inr (inr (inr omega))) ∙ begun.cause;
+              code = still 152 (inr (inr (inr omega))) ∙ begun.code;
+              fault = still 160 (inr (inr (inr omega))) ∙ begun.fault;
+              rbx = stored.kept.rbx ∙ same_gpr 3 refl refl refl;
+              rcx = stored.kept.rcx ∙ same_gpr 1 refl refl refl;
+              rdx = stored.kept.rdx ∙ same_gpr 2 refl refl refl;
+              rsi = stored.kept.rsi ∙ same_gpr 6 refl refl refl;
+              rbp = stored.kept.rbp ∙ same_gpr 5 refl refl refl;
+              r8 = stored.kept.r8 ∙ same_gpr 8 refl refl refl;
+              r9 = stored.kept.r9 ∙ same_gpr 9 refl refl refl;
+              r10 = stored.kept.r10 ∙ same_gpr 10 refl refl refl;
+              r11 = stored.kept.r11 ∙ same_gpr 11 refl refl refl;
+              r12 = stored.kept.r12 ∙ same_gpr 12 refl refl refl;
+              r13 = stored.kept.r13 ∙ same_gpr 13 refl refl refl;
+              r14 = stored.kept.r14 ∙ same_gpr 14 refl refl refl;
+              r15 = stored.kept.r15 ∙ same_gpr 15 refl refl refl;
+            }))
+            λ address outside. ap (λ mem. mem address) asking.same_mem ∙ stored.elsewhere address (outside_all outside)
+    where
+      beside : {offset : ℕ} → (frame + 176 ≤ 0x40205000) ⊎ (0x4020e489 ≤ frame) → offset < 8 → V.Untouched frame (0x4020e480 + offset)
+      beside apart inside = outside_all (grind only (apart, inside))
+      hole : {d offset : ℕ} → (d ≡ 0) ⊎ ((d ≡ 40) ⊎ ((d ≡ 56) ⊎ (128 ≤ d))) → offset < 8 → V.Untouched frame (frame + d + offset)
+      hole which inside = grind only (which, inside)
+
+  -- The way back after a system call.
+  pub after_call : {rest : Regs} {core : Core stub} {count : ℕ} (frame stack area : ℕ)
+      → Regs-runsPlainly rest ≡ true
+      → core.perm ≡ layout.permissions
+      → ((n : ℕ) → n < 16 → core.gpr n < 2 ^ 64)
+      → V.Places layout frame
+      → stack < 2 ^ 47
+      → load_bytes core.mem 1 0x4020e488 ≡ 1
+      → word core.mem 0x4020e478 ≡ frame
+      → word core.mem 0x4020e468 ≡ stack
+      → word core.mem 0x4020e480 ≡ area
+      → ((after : Core stub)
+          → (after.perm ≡ core.perm) × (after.vec ≡ core.vec) × (after.high ≡ core.high)
+          → Asked area after
+          → Filled frame core.gpr (core.gpr 4) (core.gpr 1) (core.gpr 11) 256 0 0 after.mem
+          → ((address : ℕ) → Outside frame address → (address < 0x4020e470) ⊎ (0x4020e478 ≤ address) → after.mem address ≡ core.mem address)
+          → Row layout profile cpu text Then count rest after 0x40100317)
+      → Row layout profile cpu text Then (more 32 count) rest core 0x4010021a
+  after_call {rest} {core} {count} frame stack area plain same_perm fits places stack_low flag frame_note stack_note area_note goes_on =
+      V.system_call {Then = Then} gate {count = more 16 count} frame stack plain same_perm fits places flag frame_note stack_note λ one taken.
+        let far = places.far in
+        let note : word one.mem 0x4020e480 ≡ area =
+          load_bytes_alike _ _ 8 0x4020e480 0x4020e480 (λ offset inside. taken.elsewhere (0x4020e480 + offset) (off_frame places.apart inside) (inr omega)) ∙ area_note in
+        gathers {count = count} frame area core.gpr (core.gpr 4) (core.gpr 1) (core.gpr 11) 256 0 0 plain (taken.same_perm ∙ same_perm) (λ n few a b c. rw (taken.same_gpr n a b c) (fits n few)) places taken.at_frame taken.same_gpr
+          (record {
+            rax = taken.called.rax; rdi = taken.called.rdi; rsp = taken.called.rsp; rip = taken.called.rip; flags = taken.called.flags;
+            cause = taken.called.cause; code = taken.called.code; fault = taken.called.address;
+          }) note
+          λ after perm asked filled elsewhere. goes_on after (perm.0 ∙ taken.same_perm, perm.1 ∙ taken.same_vec, perm.2 ∙ taken.same_high) asked filled
+            λ address outside notes. elsewhere address outside ∙ taken.elsewhere address outside notes
+    where
+      off_frame : {offset : ℕ} → (frame + 176 ≤ 0x40205000) ⊎ (0x4020e489 ≤ frame) → offset < 8 → Outside frame (0x4020e480 + offset)
+      off_frame apart inside = grind only (apart, inside)
+
+  -- The way back after an exception or an interrupt.
+  pub after_trap : {rest : Regs} {core : Core stub} {count : ℕ} (frame top area : ℕ)
+      → Y.SystemState rest
+      → Regs-runsPlainly rest ≡ true
+      → core.perm ≡ layout.permissions
+      → ((n : ℕ) → n < 16 → core.gpr n < 2 ^ 64)
+      → ((place : ℕ) → core.mem place < 256)
+      → V.Places layout frame
+      → V.Pushed layout frame top
+      → core.gpr 4 ≡ top
+      → eqb (bit_and (load_bytes core.mem 1 (top + 24)) 3) 0 ≡ false
+      → word core.mem 0x4020e478 ≡ frame
+      → word core.mem 0x4020e480 ≡ area
+      → ((after : Core stub)
+          → (after.perm ≡ core.perm) × (after.vec ≡ core.vec) × (after.high ≡ core.high)
+          → Asked area after
+          → Filled frame core.gpr (word core.mem (top + 40)) (word core.mem (top + 16)) (word core.mem (top + 32))
+              (word core.mem (top + 0)) (word core.mem (top + 8)) (toNat rest.cr2) after.mem
+          → ((address : ℕ) → Outside frame address → (address < top - 8) ⊎ (top ≤ address) → after.mem address ≡ core.mem address)
+          → Row layout profile cpu text Then count rest after 0x40100317)
+      → Row layout profile cpu text Then (more 36 count) rest core 0x40100288
+  after_trap {rest} {core} {count} frame top area system plain same_perm fits are_bytes places pushed at_top from_program frame_note area_note goes_on =
+      V.trap {Then = Then} gate {count = more 16 count} frame top system plain same_perm fits are_bytes places pushed at_top from_program frame_note λ one stopped.
+        let note : word one.mem 0x4020e480 ≡ area =
+          load_bytes_alike _ _ 8 0x4020e480 0x4020e480 (λ offset inside. stopped.elsewhere (0x4020e480 + offset) (off_frame places.apart inside) (off_stack pushed.from_notes inside)) ∙ area_note in
+        gathers {count = count} frame area core.gpr _ _ _ _ _ _ plain (stopped.same_perm ∙ same_perm) (λ n few a b c. rw (stopped.same_gpr n a b c) (fits n few)) places stopped.at_frame stopped.same_gpr
+          (record {
+            rax = stopped.trapped.rax; rdi = stopped.trapped.rdi; rsp = stopped.trapped.rsp; rip = stopped.trapped.rip; flags = stopped.trapped.flags;
+            cause = stopped.trapped.cause; code = stopped.trapped.code; fault = stopped.trapped.fault;
+          }) note
+          λ after perm asked filled elsewhere. goes_on after (perm.0 ∙ stopped.same_perm, perm.1 ∙ stopped.same_vec, perm.2 ∙ stopped.same_high) asked filled
+            λ address outside notes. elsewhere address outside ∙ stopped.elsewhere address outside notes
+    where
+      off_frame : {offset : ℕ} → (frame + 176 ≤ 0x40205000) ⊎ (0x4020e489 ≤ frame) → offset < 8 → Outside frame (0x4020e480 + offset)
+      off_frame apart inside = grind only (apart, inside)
+      off_stack : {offset : ℕ} → (top + 56 ≤ 0x40205000) ⊎ (0x4020e489 ≤ top - 8) → offset < 8 → (0x4020e480 + offset < top - 8) ⊎ (top ≤ 0x4020e480 + offset)
+      off_stack apart inside = grind only (apart, inside, pushed.high)

@@ -1,0 +1,104 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- One processor in the kernel, with memory that nothing else writes, and what it does in a row.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleLemmas.Memory use Permission, can_fetch, can_read, can_write
+from RattleLemmas.Processor use Architecture, Core
+from Ring0.Execution.Environment use Environment, IsRightTranslation, permits
+from Ring0.Execution.Representation use Represents, View
+from Ring0.Execution.Trees use Space, TreeWp
+from Ring0.Execution.User use IsKernelState, fixed_part
+from X86.Base.Address use Contents
+from X86.Base.Bits use Bits, toNat
+from X86.Config.Config use CpuModel
+from X86.Config.Profile use Profile
+from X86.Init use true, ◌≡◌
+from X86.Isa use x86Isa
+from X86.Machine.Processor use EntryPoint
+from X86.State.Control use Flag, Flags
+from X86.State.Mode use Regs-runsPlainly
+from X86.State.Regs use Regs
+from X86.State.Translation use AccessKind
+from std.Bool use Bool, cond
+from std.Option use Option, none, some
+from std.Path use refl
+
+-- ## Memory
+
+-- Which addresses the kernel's code may use, and how. An address is its own place in memory, in the kernel's tables and in
+-- each program's.
+pub record Layout : Type 0 where
+  pub permissions : ℕ → Permission
+  pub in_space : (address : ℕ) → can_read (permissions address) ≡ true → 64 ≤ address × address < 2 ^ 47 - 64
+
+-- What the proofs assume of the machine's answers. A permitted access finds its own place. Nothing is said of where any other
+-- access would go, only that the model covers it. A load gives what was last stored.
+unfoldable pub kernel_space : Layout → Profile → Space
+kernel_space layout profile = record {
+  profile = profile;
+  Translates = λ address access found.
+      IsRightTranslation (toNat address) (permits access.kind (layout.permissions (toNat address)) ≡ true) ⊥ found;
+  MayTranslate = λ _ _. Unit;
+  IsReadable = λ place. can_read (layout.permissions place) ≡ true;
+  IsWritable = λ place. can_write (layout.permissions place) ≡ true;
+  IsExecutable = λ place. can_fetch (layout.permissions place) ≡ true;
+  MayBeSaved = λ _. Unit;
+  IsHarmless = λ _. Unit;
+}
+
+-- ## A row of instructions
+
+-- The registers are such that the kernel's code runs as it should.
+pub record Kernel (regs : Regs) : Type 0 where
+  pub state : IsKernelState regs
+  pub plain : Regs-runsPlainly regs ≡ true
+
+mod _ (space : Space) (cpu : CpuModel) where
+  -- After `count` more instructions the registers and memory are as `Then` says. On the way nothing faults, nothing halts, and
+  -- the model covers all that happens.
+  abbrev pub Runs : (count : ℕ) → Regs → Contents → (Then : Regs → Contents → Type 0) → Type 0
+  Runs zero regs memory Then = Then regs memory
+  Runs (suc count) regs memory Then =
+      TreeWp space (λ _ _. ⊥) (x86Isa cpu regs EntryPoint.instruction) memory λ after last. Runs count after last Then
+
+-- ## A simpler view of the registers
+
+-- Of the flags, only those that the kernel's code tests.
+pub record Tests : Type 0 where
+  pub zf : Option Bool
+  pub cf : Option Bool
+
+abbrev pub Agrees : Bool → Option Bool → Type 0
+Agrees _ none = Unit
+Agrees value (some known) = value ≡ known
+
+pub record Known (flags : Flags) (tests : Tests) : Type 0 where
+  pub zf : Agrees flags.zf tests.zf
+  pub cf : Agrees flags.cf tests.cf
+
+-- A place in memory: a fixed address, or one relative to a register.
+pub data Place : Type 0 where
+  fixed : ℕ → Place
+  off : (register : ℕ) → (distance : ℕ) → Place
+
+abbrev pub stub : Architecture
+stub = record {
+  Flags = Tests;
+  Address = Place;
+  address = λ gpr. elim [ fixed at ↦ at | off register distance ↦ (gpr register + distance) % 2 ^ 64 ];
+  sp = 4;
+  pushed = 8;
+}
+
+abbrev pub view : View
+view = record {
+  isa = stub;
+  Known = Known;
+  forget = λ lost flags. record {
+    zf = cond (lost Flag.zf) none flags.zf;
+    cf = cond (lost Flag.cf) none flags.cf;
+  };
+  forget_none = λ _. refl;
+}

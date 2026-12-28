@@ -1,0 +1,1039 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What `iretq` does when the kernel uses it to enter a program.
+
+from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleLemmas.Memory use load_bytes
+from RattleLemmas.Processor use Core, load
+from RattleX86Words.Proofs.Addresses use canonical_of_low, flat_of_low
+from RattleX86Words.Proofs.Bits use bit-eq-test_bit, bitwise_rules, same_bits
+from RattleX86Words.Proofs.Equality use beq_of_eq, get-set_of_ne
+from RattleX86Words.Proofs.Words use
+    eq-ofNat, ofNat-mod, slice_lowest, toNat-add-ofNat_of_lt, toNat-ofNat_of_lt, toNat-zext_wider, zero-add,
+    zext-ofNat, zext-zext_wider, zext_self
+from Ring0.Execution.Accesses use CanAccess
+from Ring0.Execution.Environment use CanPage, Environment, HasBytes, Permits, Wp
+from Ring0.Execution.Proofs.Accesses use Yields-CanAccess
+from Ring0.Execution.Proofs.Addresses use Yields-programAccess, wrap-b64
+from Ring0.Execution.Proofs.Loads use Finds-load
+from Ring0.Execution.Proofs.Places use Permits_ends_low, Permits_part, load_bytes_fits
+from Ring0.Execution.Proofs.Representation use Represents_is_kernel
+from Ring0.Execution.Proofs.Rules use CanEnter-general, Wp-bind
+from Ring0.Execution.Proofs.Sharing use FromNowOn-read_only
+from Ring0.Execution.Proofs.Translation use Finds-locate
+from Ring0.Execution.Proofs.User use IsKernelState-in64BitMode
+from Ring0.Execution.Proofs.Yields use Yields-bind, Yields-lift, Yields-pure, Yields-regs
+from Ring0.Execution.Representation use Represents
+from Ring0.Execution.Sharing use read_only
+from Ring0.Execution.User use IsFlat, IsKernelState, Yields, fixed_part, with_gpr
+from Ring0.Instructions.Proofs.Addresses use Represents-load, Represents-load_fits
+from Ring0.Stub.Reads use
+    Gets, Gets-inTurnLocking, Gets-inTurnUnder, Gets-parLocking, Gets-parUnder, Quiet, Reads, Reads-Finds, Reads-Gets,
+    Reads-Yields, Reads-after, Reads-anyBool, Reads-ask, Reads-bind, Reads-cpu, Reads-faultsInOrder, Reads-fence,
+    Reads-idle, Reads-if, Reads-modifyRegs, Reads-onFault, Reads-persist, Reads-pure, Reads-quirk, Reads-raiseIf,
+    Reads-regs, Reads-run, Reads-scratch, Reads-shows, Reads-showsIf, Reads-skip, Reads-startRegs, Reads-void,
+    Reads-when, Wp-Reads
+from Ring0.Stub.Step use env_of, same_place
+use Ring0.Stub.Tables
+from Ring0.Stub.Tables use AlwaysFinds, by_itself, not_tagged
+from Ring0.Stub.World use Layout, kernel_space, stub, view
+from X86.Base.Address use Contents, Loc, Size32Up-wrap
+use X86.Base.Bits
+from X86.Base.Bits use Bits, bit, ofNat, slice, splice, toNat, zext
+from X86.Syntax.General use FarInstr
+from X86.Syntax.Instr use Instr
+from X86.Base.Size use Size, Size16Up, Size32Up, bits, bytes
+use X86.Base.Table
+from X86.Config.Choice use Choice
+from X86.Config.Config use CpuModel
+from X86.Config.Profile use Profile
+from X86.Init use Bool, Option, !◌, ◌&&◌, [], eqBits, false, if◌then◌else◌, none, some, true, ◌#◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌
+from X86.Insn.ExecUnit use Instr-unit
+from X86.Insn.General.SegmentInstr use FarAddress, selectorWidth, stackSelector
+from X86.Insn.Instr use dispatch, exec
+use X86.Insn.System.FarInstr
+from X86.Insn.System.FarTransfer use
+    dropIfPrivileged, enterCode, farOffset, farOnStack, farUnder, readingFrames, restoreStack, returnCode,
+    returnSegment, returnWithStack
+from X86.Insn.System.FlagInstr use keepGuardedFlags, restoreFlags
+from X86.Insn.System.KernelEntry use execIret, interruptedStack, iretFrame, iretProtected, unblockNmi
+from X86.Machine.Prog use Prog
+from X86.Machine.Request use Req
+use X86.Sem.Access
+from X86.Sem.Fault use gpIf, mayGpIf
+from X86.Sem.Order use inTurn, readingAhead
+from X86.Sem.Registers use setGpr, setMonitored, setRflags, setSystemFlags
+from X86.Sem.SegmentLoad use
+    SystemTable-locate, SystemTable-read, admitSegment, loadSegment, loadStack, noteFarTransfer, readDescriptor,
+    selectCode, setCode, setSegment, widenFrom
+use X86.Sem.Segmentation
+use X86.Sem.Sem
+from X86.Sem.Sem use Sem, anyBoolIf, modifyRegs, pure, ◌>>=◌, ◌>>◌
+from X86.Sem.ShadowFrame use FarReturn, returnShadow, shadowToResume
+from X86.Sem.Stack use checkTarget, jump, setStack, stackBits, stackOffset, stackWord
+from X86.State.Control use Flags-ofBits, SystemFlags, SystemFlags-ofBits
+use X86.State.Descriptor
+from X86.State.Descriptor use Descriptor, Selector-table
+from X86.State.Interrupt use ErrorCode, Exception
+from X86.State.Mode use
+    CodeSize-mode, Mode, Regs-addressWidth, Regs-cetControl, Regs-in64BitMode, Regs-in8086Mode, Regs-inRealMode,
+    Regs-inUserMode, Regs-inV86Mode, Regs-ioPrivileged, Regs-mode, Regs-shadowActive, Regs-shadowEnabled,
+    Regs-sspTooHigh, Regs-systemWidth, Regs-tracking, Regs-trapPending, Segment-runnable, is64Bit
+use X86.State.Regs
+from X86.State.Regs use Gpr, Regs, Seg, SystemRegs, eqGpr
+use X86.State.Segment
+from X86.State.Segment use
+    CodeSize, Segment, Selector, Selector-isNull, Selector-null, Selector-ofBits, SystemTable,
+    TableRegister, TableRegister-table, ring0, ring3
+from X86.State.Translation use Access-isShadow, AccessKind, TlbOp, Translation
+use X86.Std.BitVec
+from X86.Std.BitVec use add, toNat_lt
+from native.Bits use
+    bit_and-le_right, bit_or-lt-two-pow, test_bit, test_bit-bit_and, test_bit-bit_or, test_bit_def, test_bit_of_lt-two-pow
+from native.Nat use add-zero
+from std.Bool use and-false
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌
+
+-- The machine never faults on a permitted access.
+pub record Calm (env : Environment) : Type 0 where
+  pub quiet : Quiet env
+  pub no_pages : env.MayPage → ⊥
+  pub always : AlwaysFinds env AccessKind.read
+  pub harmless : (change : Regs → Regs) → env.space.IsHarmless change
+
+-- ## The stack
+
+stack_width : {regs : Regs} → IsKernelState regs → stackBits regs ≡ 64
+unfolding stackBits
+stack_width is_kernel = rw (IsKernelState-in64BitMode is_kernel)
+
+abbrev pub top_of : Regs → ℕ
+top_of regs = toNat (Table.get regs.gpr Gpr.rsp)
+
+-- The bytes at an offset from the stack's top.
+pub record Holds (env : Environment) (mem : ℕ → ℕ) (top : ℕ) (offset size value : ℕ) : Type 0 where
+  pub permitted : Permits env AccessKind.read (top + offset) size
+  pub is_value : load_bytes mem size (top + offset) ≡ value
+
+mod _ {env : Environment} (calm : Calm env) {memory : Contents} {mem : ℕ → ℕ} (has_bytes : HasBytes env mem memory)
+    {regs : Regs} (is_kernel : IsKernelState regs) where
+  Yields-stackOffset : {context : Sem.Env} (offset address : ℕ)
+      → top_of regs + offset ≡ address
+      → address < 2 ^ 64
+      → Yields context regs (stackOffset (ofNat 64 offset)) (ofNat 64 address)
+  unfolding stackOffset
+  Yields-stackOffset offset address is_at fits =
+      Yields-bind Yields-regs (Yields-pure (
+        rw (stack_width is_kernel, slice_lowest, zext_self, zext_self)
+          (eq-ofNat _ address (toNat-add-ofNat_of_lt _ offset omega ∙ is_at))))
+
+  Reads-stackWord : (size : Size) (offset : ℕ) {value : ℕ} {Then : Bits 64 → Regs → Type 0}
+      → 0 < bytes size × bytes size ≤ 8
+      → Holds env mem (top_of regs) offset (bytes size) value
+      → Then (zext 64 (ofNat (bits size) value)) regs
+      → Reads env (stackWord size offset) regs memory Then
+  unfolding stackWord Access.locate Access.load Access.loadAs
+  Reads-stackWord size offset {value} {Then} bounds holds rest =
+      let address = top_of regs + offset in
+      let low : address < 2 ^ 47 = omega (Permits_ends_low holds.permitted bounds.0) in
+      let is_at : toNat (ofNat 64 address) ≡ address = toNat-ofNat_of_lt 64 address omega in
+      let access : CanAccess env regs Seg.ss (ofNat 64 address) AccessKind.read address (bytes size) = record {
+        is_kernel = is_kernel;
+        is_flat = IsFlat.ss;
+        is_at = is_at;
+        not_empty = bounds.0;
+        fits_page = omega;
+        permitted = holds.permitted;
+      } in
+      let can_page : CanPage env memory = record { out = λ may. absurd (calm.no_pages may) } in
+      let finds = Finds-locate (FromNowOn-read_only (CanPage env) can_page) (ofNat 64 address) is_at
+          holds.permitted bounds.0 omega in
+      Reads-bind (Reads-Yields (Yields-stackOffset offset address refl omega)
+        (Reads-bind (Reads-bind (Reads-Yields (Yields-CanAccess access)
+          (Reads-bind (Reads-Yields (Yields-programAccess is_kernel AccessKind.read)
+            (Reads-Finds finds
+              (Reads-bind (Reads-bind (Reads-cpu (
+                Reads-Finds (Finds-load has_bytes holds.permitted env.cpu _ (bits size))
+                  (Reads-pure _ (rw holds.is_value rest)))))))))))))
+
+  Reads-word : (offset : ℕ) {value : ℕ} {Then : Bits 64 → Regs → Type 0}
+      → Holds env mem (top_of regs) offset 8 value
+      → Then (ofNat 64 value) regs
+      → Reads env (stackWord Size.b64 offset) regs memory Then
+  unfolding bytes
+  Reads-word offset {Then} holds rest =
+      Reads-stackWord Size.b64 offset (omega, omega) holds (rw zext_self rest)
+
+  -- The lowest two bytes are a word of their own.
+  low_half : {offset value : ℕ}
+      → Holds env mem (top_of regs) offset 8 value
+      → Holds env mem (top_of regs) offset 2 (value % 2 ^ 16)
+  unfolding load_bytes
+  low_half {offset} holds =
+      let first = top_of regs + offset in
+      let is_byte : (at : ℕ) → first ≤ at → at + 1 ≤ first + 8 → load_bytes mem 1 at < 256 ^ 1 = λ at above below.
+        load_bytes_fits {address = at} {size = 1}
+        (Permits_part holds.permitted at 1 above below) has_bytes in
+      record {
+        permitted = Permits_part holds.permitted first 2 omega omega;
+        is_value = omega (holds.is_value, is_byte first omega omega, is_byte (first + 1) omega omega);
+      }
+
+  Reads-stackSelector : (offset : ℕ) {value : ℕ} {Then : Selector → Regs → Type 0}
+      → Holds env mem (top_of regs) offset 8 value
+      → Then (Selector-ofBits (ofNat 16 value)) regs
+      → Reads env (stackSelector Size.b64 offset) regs memory Then
+  unfolding stackSelector selectorWidth bytes
+  Reads-stackSelector offset {value} {Then} holds rest =
+      let whole : Reads env (stackWord Size.b64 offset) regs memory
+          (λ word after. Reads env (Sem.pure (Selector-ofBits (zext 16 word))) after memory Then) =
+        Reads-word offset holds (Reads-pure _ (rw (zext-ofNat 16 64 value omega) rest)) in
+      let half : Reads env (stackWord Size.b16 offset) regs memory
+          (λ word after. Reads env (Sem.pure (Selector-ofBits (zext 16 word))) after memory Then) =
+        Reads-stackWord Size.b16 offset (omega, omega) (low_half holds)
+          (Reads-pure _ (rw (zext-zext_wider 16 64 (ofNat 16 (value % 2 ^ 16)) omega, zext_self, ofNat-mod 16 value) rest)) in
+      Reads-bind (Reads-bind (Reads-quirk _ (elim [
+        | true ↦ Reads-bind (Reads-regs (Reads-bind (Reads-regs (Reads-bind (Reads-shows (elim [
+            | true ↦ Reads-pure _ (Reads-bind whole)
+            | false ↦ Reads-pure _ (Reads-bind half)
+          ]) _)))))
+        | false ↦ Reads-pure _ (Reads-bind whole)
+      ])))
+
+  Gets-farUnder : (order faults : Choice) (offset : ℕ) {target selector : ℕ}
+      → Holds env mem (top_of regs) offset 8 target
+      → Holds env mem (top_of regs) (offset + 8) 8 selector
+      → Gets env (farUnder order faults Size.b64 offset) regs memory
+          (record { selector = Selector-ofBits (ofNat 16 selector); offset = ofNat 64 target })
+  unfolding farUnder bytes
+  Gets-farUnder order faults offset is_target is_selector = Reads-after
+      (Gets-inTurnUnder (Reads-stackSelector (offset + 8) is_selector (refl, refl))
+        (Reads-word offset is_target (refl, refl)) calm.quiet order faults)
+      (Reads-pure _ (refl, refl))
+
+-- ## The descriptor table
+
+-- 64-bit code at either level, without the extensions that change how it is entered.
+record Plain (regs : Regs) : Type 0 where
+  protected : regs.cr0.pe ≡ true
+  wide : Segment.codeSize regs.cs ≡ CodeSize.code64
+  long : regs.efer.lma ≡ true
+  no_fred : regs.cr4.fred ≡ false
+  no_cet : regs.cr4.cet ≡ false
+  no_separation : regs.cr4.lass ≡ false
+  no_lock : regs.busLockDue ≡ false
+
+plain_mode : {regs : Regs} → Plain regs → Regs-mode regs ≡ Mode.long64
+unfolding Regs-mode CodeSize-mode
+plain_mode plain = simp (plain.protected, plain.long, plain.wide, and-false)
+
+plain_64 : {regs : Regs} → Plain regs → Regs-in64BitMode regs ≡ true
+unfolding Regs-in64BitMode is64Bit
+plain_64 plain = simp (plain_mode plain)
+
+plain_width : {regs : Regs} → Plain regs → Regs-addressWidth regs ≡ Size32Up.b64
+unfolding Regs-addressWidth
+plain_width plain = simp (plain_64 plain)
+
+-- A segment's selector names a filled entry of the global table.
+pub record Entry (env : Environment) (mem : ℕ → ℕ) (gdtr : TableRegister) (s : Selector) (value : ℕ) : Type 0 where
+  pub not_null : Selector-isNull s ≡ false
+  pub is_global : s.isLocal ≡ false
+  pub inside : 8 * toNat s.index + 7 ≤ toNat gdtr.limit
+  pub permitted : Permits env AccessKind.read (toNat gdtr.base + 8 * toNat s.index) 8
+  pub is_value : load_bytes mem 8 (toNat gdtr.base + 8 * toNat s.index) ≡ value
+
+mod _ {env : Environment} (calm : Calm env) {memory : Contents} {mem : ℕ → ℕ} (has_bytes : HasBytes env mem memory)
+    {regs : Regs} (plain : Plain regs) where
+  -- Reading 8 bytes of a system table.
+  Gets-table : (table : SystemTable) (offset : ℕ) (outside : Exception) {value : ℕ}
+      → offset + 7 ≤ toNat table.limit
+      → Permits env AccessKind.read (toNat table.base + offset) 8
+      → load_bytes mem 8 (toNat table.base + offset) ≡ value
+      → Gets env (SystemTable-read table 64 offset outside) regs memory (ofNat 64 value)
+  unfolding SystemTable-read SystemTable-locate Access.locateLinear Access.load Access.loadAs Regs-systemWidth
+      Segmentation.canonicalBase Segmentation.canonicalRange Segmentation.lassViolation
+  Gets-table table offset outside {value} inside permitted is_value =
+      let address = toNat table.base + offset in
+      let low : address + 7 < 2 ^ 47 = omega (Permits_ends_low permitted omega) in
+      let start = ofNat 64 address in
+      let is_at : toNat start ≡ address = toNat-ofNat_of_lt 64 address omega in
+      let is_start : add table.base (ofNat 64 offset) ≡ start =
+        eq-ofNat _ address (toNat-add-ofNat_of_lt table.base offset omega) in
+      let last_low : toNat (Segmentation.lastByte start 8) < 2 ^ 47 = omega (toNat-add-ofNat_of_lt start 7 omega) in
+      let same_width : Regs-systemWidth regs ≡ Size32Up.b64 = unfold Regs-systemWidth in rw plain.long refl in
+      let finds = Tables.Finds-locate {rely = read_only} {now = memory} calm.always start is_at permitted omega omega in
+      let good_base : (! Segmentation.canonicalBase regs table.base) ≡ false =
+        simp (plain.long, canonical_of_low table.base omega regs) in
+      let good_range :
+          (! Segmentation.canonicalRange regs start 8 || Segmentation.lassViolation regs (by_itself AccessKind.read) start 8) ≡ false =
+        simp (canonical_of_low start omega regs, canonical_of_low (Segmentation.lastByte start 8) last_low regs, plain.no_separation) in
+      Reads-bind (Reads-bind (Reads-regs (
+        Reads-bind (Reads-raiseIf (grind_qf only inside) (
+          Reads-bind (Reads-skip good_base (rw (same_width, is_start, wrap-b64) (
+            rw (not_tagged start omega regs) (Reads-bind (Reads-pure start (
+              Reads-bind (Reads-skip (not_tagged _ last_low regs) (
+                Reads-bind (Reads-skip good_range (
+                  Reads-Finds finds
+                    (Reads-bind (Reads-cpu (
+                      Reads-Finds (Finds-load has_bytes permitted env.cpu _ 64) (rw is_value refl, refl)))))))))))))))))))
+
+  Gets-readDescriptor : (s : Selector) {value : ℕ}
+      → Entry env mem regs.gdtr s value
+      → Gets env (readDescriptor s 0 false) regs memory (record { bits = ofNat 64 value })
+  unfolding readDescriptor Selector-table TableRegister-table
+  Gets-readDescriptor s entry =
+      let index = toNat s.index in
+      let same_place : 8 * index ≡ 8 * (index + 0) = omega in
+      let in_table : 8 * (index + 0) + 7 ≤ toNat (zext 32 regs.gdtr.limit) =
+        rw (toNat-zext_wider 32 regs.gdtr.limit omega) (omega entry.inside) in
+      Reads-bind (Reads-regs (
+        Reads-bind (Reads-raiseIf entry.not_null (
+          Reads-bind (Reads-skip (rw entry.is_global refl) (
+            Reads-bind (Reads-showsIf _ (grind (toNat_lt s.index)) (
+              rw entry.is_global (
+                Reads-after (Gets-table (TableRegister-table regs.gdtr) (8 * (index + 0)) _ in_table
+                    (rw (← same_place) entry.permitted) (rw (← same_place) entry.is_value))
+                  (Reads-pure _ (refl, refl)))))))))))
+
+  -- A present segment that is marked accessed already is only read.
+  Gets-loadSegment : (s : Selector) (valid : Segment → Bool) (absent : ErrorCode → Exception) {value : ℕ} {result : Segment}
+      → let d : Descriptor = record { bits = ofNat 64 value } in
+        Entry env mem regs.gdtr s value
+      → (Descriptor.isSystem d ≡ false) × (Descriptor.present d ≡ true) × (Descriptor.accessed d ≡ true)
+      → Descriptor.segment d s ≡ result
+      → valid result ≡ true
+      → Gets env (loadSegment s false valid absent) regs memory result
+  unfolding loadSegment admitSegment
+  Gets-loadSegment s valid absent {value} entry (no_system, is_present, is_accessed) is_result is_valid =
+      let d : Descriptor = record { bits = ofNat 64 value } in
+      Reads-after (Gets-readDescriptor s entry) (
+        rw is_accessed (
+          Reads-bind (Reads-bind (Reads-raiseIf (rw (no_system, is_result, is_valid) refl) (
+            Reads-bind (Reads-raiseIf (rw is_present refl) (Reads-pure _ (
+              Reads-bind (Reads-showsIf _ refl (
+                Reads-bind (Reads-pure _ (
+                  Reads-bind (Reads-showsIf _ (rw (beq_of_eq d.bits d.bits refl) refl) (Reads-pure _ (is_result, refl)))))))))))))))
+
+abbrev pub user_code : Selector
+user_code = record { index = 4 # 13; isLocal = false; rpl = 3 # 2 }
+
+abbrev pub user_stack : Selector
+user_stack = record { index = 3 # 13; isLocal = false; rpl = 3 # 2 }
+
+-- What the processor checks of a descriptor.
+abbrev IsFilled : ℕ → Type 0
+IsFilled value =
+    let d : Descriptor = record { bits = ofNat 64 value } in
+    (Descriptor.isSystem d ≡ false) × (Descriptor.present d ≡ true) × (Descriptor.accessed d ≡ true)
+
+code_is_filled : IsFilled 0x00affb000000ffff
+unfolding Descriptor.isSystem Descriptor.present Descriptor.accessed bit BitVec.ofNat
+    BitVec.setWidth BitVec.getLsbD BitVec.toNat BitVec.◌>>>◌
+code_is_filled = (refl, refl, refl)
+
+stack_is_filled : IsFilled 0x00cff3000000ffff
+unfolding Descriptor.isSystem Descriptor.present Descriptor.accessed bit BitVec.ofNat
+    BitVec.setWidth BitVec.getLsbD BitVec.toNat BitVec.◌>>>◌
+stack_is_filled = (refl, refl, refl)
+
+code_is_flat : Descriptor.segment (record { bits = ofNat 64 0x00affb000000ffff }) user_code ≡ Segment.flatCode64 user_code (3 # 2)
+unfolding Descriptor.segment Segment.flatCode64 Segment.flat Descriptor.limit Descriptor.kind Descriptor.dpl
+    Descriptor.spareBits Descriptor.codeSize Segment.accessedBit Segment.availableBit Segment.granularBit Segment.longBit bit
+    slice zext X86.Base.Bits.allOnes BitVec.ofNat BitVec.setWidth BitVec.allOnes BitVec.getLsbD BitVec.◌&&&◌ BitVec.toNat BitVec.append
+    BitVec.◌>>>◌ BitVec.◌|||◌
+code_is_flat = refl
+
+stack_is_flat : Descriptor.segment (record { bits = ofNat 64 0x00cff3000000ffff }) user_stack ≡ Segment.flatData user_stack (3 # 2)
+unfolding Descriptor.segment Segment.flatData Segment.flat Descriptor.limit Descriptor.kind Descriptor.dpl
+    Descriptor.spareBits Descriptor.codeSize Segment.accessedBit Segment.availableBit Segment.granularBit Segment.longBit bit
+    slice zext X86.Base.Bits.allOnes BitVec.ofNat BitVec.setWidth BitVec.allOnes BitVec.getLsbD BitVec.◌&&&◌ BitVec.toNat BitVec.append
+    BitVec.◌>>>◌ BitVec.◌|||◌
+stack_is_flat = refl
+
+-- ## Entering a code segment
+
+abbrev with_code : Regs → Segment → Bits 2 → Loc → Regs
+with_code regs cs cpl watched = record regs { cs = record cs { selector.rpl = cpl }; cpl = cpl; monitored = watched }
+
+mod _ {env : Environment} {memory : Contents} {regs : Regs} where
+  Reads-noteFarTransfer : {Then : Unit → Regs → Type 0}
+      → ((watched : Loc) → Then tt (record regs { monitored = watched }))
+      → Reads env noteFarTransfer regs memory Then
+  unfolding noteFarTransfer setMonitored Sem.when
+  Reads-noteFarTransfer rest = Reads-bind (Reads-quirk _ (elim [
+      | true ↦ Reads-modifyRegs _ (rest [])
+      | false ↦ Reads-pure tt (rest regs.monitored)
+    ]))
+
+  -- The line that MONITOR watches may be forgotten.
+  Reads-setCode : (cs : Segment) (cpl : Bits 2) {Then : Unit → Regs → Type 0}
+      → Regs-in64BitMode regs ≡ true
+      → ((watched : Loc) → Then tt (with_code regs cs cpl watched))
+      → Reads env (setCode cs cpl) regs memory Then
+  unfolding setCode selectCode widenFrom
+  Reads-setCode cs cpl {Then} is_64 rest =
+      Reads-bind (Reads-regs (Reads-bind (Reads-bind (Reads-regs (
+        Reads-bind (Reads-noteFarTransfer λ watched.
+          Reads-bind (Reads-modifyRegs _ (
+            Reads-bind (Reads-regs (Reads-skip (rw is_64 refl) (
+              Reads-bind (Reads-regs (Reads-skip (rw is_64 refl) (rest watched))))))))))))))
+
+  Reads-checkTarget : (target : Bits 64) {Then : Unit → Regs → Type 0}
+      → Plain regs
+      → toNat target < 2 ^ 47
+      → Then tt regs
+      → Reads env (checkTarget target) regs memory Then
+  unfolding checkTarget Access.linearAddress Segmentation.linear Segmentation.start Segmentation.longModeBase
+  Reads-checkTarget target plain is_low rest =
+      let at_target : Segmentation.start regs Seg.cs target ≡ target =
+        rw (plain_width plain, wrap-b64, plain_64 plain) (zero-add target) in
+      let finds : Segmentation.linear regs Seg.cs target 1 AccessKind.execute ≡ Prog.ret target =
+        rw (plain_mode plain) (flat_of_low regs target 1 omega Seg.cs AccessKind.execute at_target) in
+      Reads-void (Reads-bind (Reads-regs (Reads-bind (Reads-Yields (Yields-lift finds) (
+        Reads-bind (Reads-skip refl (Reads-bind (Reads-skip refl (Reads-bind (Reads-skip refl (
+          Reads-bind (Reads-skip refl (Reads-pure _ rest)))))))))))))
+
+  Reads-jump : (target : Bits 64) {Then : Unit → Regs → Type 0}
+      → Plain regs
+      → toNat target < 2 ^ 47
+      → Then tt (record regs { rip = target })
+      → Reads env (jump target) regs memory Then
+  unfolding jump
+  Reads-jump target plain is_low rest =
+      Reads-bind (Reads-checkTarget target plain is_low (Reads-bind (Reads-fence _ (Reads-modifyRegs _ rest))))
+
+  Reads-farOffset : (rip : Bits 64) {Then : Bits 64 → Regs → Type 0}
+      → Plain regs
+      → toNat rip < 2 ^ 47
+      → Then rip regs
+      → Reads env (farOffset rip) regs memory Then
+  unfolding farOffset gpIf
+  Reads-farOffset rip {Then} plain is_low rest =
+      let whole : Size32Up-wrap (Regs-addressWidth regs) rip ≡ rip = rw (plain_width plain) (wrap-b64 rip) in
+      let either : (cut : Bool) → Then (if cut then Size32Up-wrap (Regs-addressWidth regs) rip else rip) regs =
+        elim [ true ↦ rw whole rest | false ↦ rest ] in
+      Reads-bind (Reads-regs (Reads-bind (Reads-startRegs (
+        Reads-bind (Reads-showsIf _ (rw (canonical_of_low rip is_low regs) refl) (Reads-bind (Reads-raiseIf refl (
+          Reads-bind (Reads-showsIf _ (rw (whole, beq_of_eq rip rip refl) refl) (Reads-bind (Reads-raiseIf refl (
+            Reads-bind (Reads-quirk _ λ cut. Reads-pure _ (either cut))))))))))))))
+
+-- What matters are the system registers and CS.
+plain_same : {old : Regs} (new : Regs)
+    → new.system ≡ old.system → new.cs ≡ old.cs → new.busLockDue ≡ old.busLockDue → Plain old → Plain new
+plain_same _ system cs lock plain = record {
+  protected = ap (λ (it : SystemRegs). it.cr0.pe) system ∙ plain.protected;
+  wide = ap Segment.codeSize cs ∙ plain.wide;
+  long = ap (λ (it : SystemRegs). it.efer.lma) system ∙ plain.long;
+  no_fred = ap (λ (it : SystemRegs). it.cr4.fred) system ∙ plain.no_fred;
+  no_cet = ap (λ (it : SystemRegs). it.cr4.cet) system ∙ plain.no_cet;
+  no_separation = ap (λ (it : SystemRegs). it.cr4.lass) system ∙ plain.no_separation;
+  no_lock = lock ∙ plain.no_lock;
+}
+
+plain_with_code : {regs : Regs} → Plain regs → (cs : Segment) (cpl : Bits 2) (watched : Loc)
+    → Segment.codeSize cs ≡ CodeSize.code64
+    → Plain (with_code regs cs cpl watched)
+unfolding Segment.codeSize
+plain_with_code plain _ _ _ is_64 = record {
+  protected = plain.protected;
+  wide = is_64;
+  long = plain.long;
+  no_fred = plain.no_fred;
+  no_cet = plain.no_cet;
+  no_separation = plain.no_separation;
+  no_lock = plain.no_lock;
+}
+
+not_8086 : {regs : Regs} → Plain regs → Regs-in8086Mode regs ≡ false
+unfolding Regs-in8086Mode Regs-inRealMode Regs-inV86Mode
+not_8086 plain = simp (plain.protected, plain_mode plain)
+
+kernel_unblocked : {regs : Regs} → IsKernelState regs → IsKernelState (record regs { nmiBlocked = false })
+unfolding Regs-mode Regs-inUserMode Regs-in8086Mode Regs-inRealMode Regs-inV86Mode Regs-trapPending Regs-cetControl
+    Regs-shadowEnabled Regs-shadowActive Regs-tracking
+kernel_unblocked is_kernel = record {
+  is_long_mode = is_kernel.is_long_mode;
+  in_kernel_mode = is_kernel.in_kernel_mode;
+  no_single_step = is_kernel.no_single_step;
+  no_breakpoints = is_kernel.no_breakpoints;
+  no_pending_trap = is_kernel.no_pending_trap;
+  no_interrupt_shadow = is_kernel.no_interrupt_shadow;
+  no_pointer_masking = is_kernel.no_pointer_masking;
+  no_virtual_interrupts = is_kernel.no_virtual_interrupts;
+  no_shadow_stack = is_kernel.no_shadow_stack;
+  no_branch_tracking = is_kernel.no_branch_tracking;
+  no_separation = is_kernel.no_separation;
+  has_sse = is_kernel.has_sse;
+  no_emulation = is_kernel.no_emulation;
+  no_task_switch = is_kernel.no_task_switch;
+}
+
+no_shadow : (r : Regs) → r.cr4.cet ≡ false → Regs-shadowActive r ≡ false
+unfolding Regs-shadowActive Regs-shadowEnabled
+no_shadow r off = simp off
+
+-- Every bit is replaced.
+splice_all : (old new : Bits 64) → splice old 0 new ≡ new
+splice_all old new = same_bits _ _ λ i inside. simp bitwise_rules grind_qf
+
+splice_whole : (old new : Bits 64) → splice old 0 (slice new 0 64) ≡ new
+splice_whole old new = rw (slice_lowest new 64, zext_self new) (splice_all old new)
+
+mod _ {env : Environment} {memory : Contents} {regs : Regs} (plain : Plain regs) where
+  Reads-enterCode : (cs : Segment) (rip : Bits 64) (cpl : Bits 2) {Then : Unit → Regs → Type 0}
+      → Segment.codeSize cs ≡ CodeSize.code64
+      → toNat rip < 2 ^ 47
+      → ((watched : Loc) → Then tt (record (with_code regs cs cpl watched) { rip = rip }))
+      → Reads env (enterCode cs rip cpl) regs memory Then
+  unfolding enterCode
+  Reads-enterCode cs rip cpl is_64 is_low rest = Reads-bind (Reads-setCode cs cpl (plain_64 plain) λ watched.
+      let inside = plain_with_code plain cs cpl watched is_64 in
+      Reads-bind (Reads-farOffset rip inside is_low (Reads-jump rip inside is_low (rest watched))))
+
+  -- In 64-bit mode the stack pointer is replaced whole.
+  Reads-restoreStack : (saved : Bits 64) {Then : Unit → Regs → Type 0}
+      → Then tt (with_gpr regs Gpr.rsp saved)
+      → Reads env (restoreStack saved) regs memory Then
+  unfolding restoreStack stackBits setStack Sem.usuallyIf setGpr
+  Reads-restoreStack saved rest =
+      let is_64 = plain_64 plain in
+      Reads-bind (Reads-regs (
+        Reads-bind (Reads-showsIf _ (rw is_64 refl) (Reads-bind (Reads-skip (rw is_64 refl) (
+          Reads-bind (Reads-skip (rw is_64 refl) (
+            Reads-bind (Reads-regs (rw is_64 (Reads-bind (Reads-pure _ (
+              rw splice_whole (Reads-modifyRegs _ rest))))))))))))))
+
+  Reads-returnShadow : (old : Regs) {Then : Unit → Regs → Type 0}
+      → Regs-shadowActive old ≡ false
+      → Then tt regs
+      → Reads env (returnShadow old FarReturn.iret none) regs memory Then
+  unfolding returnShadow mayGpIf Regs-sspTooHigh
+  Reads-returnShadow old was_off rest =
+      let off = no_shadow regs plain.no_cet in
+      let off_outside = no_shadow (record regs { cpl = ring3 }) plain.no_cet in
+      Reads-bind (Reads-regs (
+        Reads-bind (Reads-quirk _ λ _. Reads-bind (Reads-skip (simp (off, off_outside)) (
+          Reads-skip (rw (was_off, off) refl) rest)))))
+
+-- The segment registers that the program may not use lose their selectors, and keep their bases.
+abbrev nameless : Segment → Segment
+nameless s = record s { selector = Selector-null ring0 }
+
+abbrev pub without_selectors : Regs → Regs
+without_selectors regs = record regs {
+  es = nameless regs.es;
+  ds = nameless regs.ds;
+  fs = nameless regs.fs;
+  gs = nameless regs.gs;
+}
+
+pub record Unreadable (regs : Regs) : Type 0 where
+  pub es : Segment.readable regs.es ≡ false
+  pub ds : Segment.readable regs.ds ≡ false
+  pub fs : Segment.readable regs.fs ≡ false
+  pub gs : Segment.readable regs.gs ≡ false
+
+mod _ {env : Environment} {memory : Contents} where
+  Reads-dropIfPrivileged : {regs : Regs} (seg : Seg) {Then : Unit → Regs → Type 0}
+      → Segment.readable (Regs.segment regs seg) ≡ false
+      → Then tt (Regs.setSegment regs seg (nameless (Regs.segment regs seg)))
+      → Reads env (dropIfPrivileged seg) regs memory Then
+  unfolding dropIfPrivileged setSegment
+  Reads-dropIfPrivileged seg fails rest = Reads-bind (Reads-regs (rw fails (Reads-modifyRegs _ rest)))
+
+  Reads-dropAll : {regs : Regs} {Then : Unit → Regs → Type 0}
+      → Unreadable regs
+      → Then tt (without_selectors regs)
+      → Reads env (Sem.forM dropIfPrivileged [ Seg.es, Seg.ds, Seg.fs, Seg.gs ]) regs memory Then
+  unfolding Sem.forM Regs.segment Regs.setSegment
+  Reads-dropAll hidden rest =
+      Reads-bind (Reads-dropIfPrivileged Seg.es hidden.es (
+        Reads-bind (Reads-dropIfPrivileged Seg.ds hidden.ds (
+          Reads-bind (Reads-dropIfPrivileged Seg.fs hidden.fs (
+            Reads-bind (Reads-dropIfPrivileged Seg.gs hidden.gs (Reads-pure _ rest))))))))
+
+abbrev pub code_entry : ℕ
+code_entry = 0x00affb000000ffff
+
+abbrev pub stack_entry : ℕ
+stack_entry = 0x00cff3000000ffff
+
+abbrev pub program_code : Segment
+program_code = Segment.flatCode64 user_code ring3
+
+abbrev pub program_stack : Segment
+program_stack = Segment.flatData user_stack ring3
+
+mod _ {env : Environment} (calm : Calm env) {memory : Contents} {mem : ℕ → ℕ} (has_bytes : HasBytes env mem memory)
+    {regs : Regs} (plain : Plain regs) where
+  Gets-returnSegment : regs.cpl ≡ ring0
+      → Entry env mem regs.gdtr user_code code_entry
+      → Gets env (returnSegment user_code) regs memory program_code
+  unfolding returnSegment returnCode Bits.ult BitVec.toNat BitVec.ofNat Segment-runnable Segment.runsAt Segment.isCode
+      Segment.codeSize Segment.conforming Segment.flatCode64 Segment.flat
+  Gets-returnSegment is_kernel entry =
+      Reads-bind (Reads-regs (Reads-bind (Reads-skip (rw (is_kernel, plain.no_fred) refl) (Reads-bind (Reads-regs (
+        Gets-loadSegment calm has_bytes plain user_code _ _ entry code_is_filled code_is_flat (rw (plain.long, plain.no_fred) refl)))))))
+
+  Gets-loadStack : regs.cpl ≡ ring3
+      → Entry env mem regs.gdtr user_stack stack_entry
+      → Gets env (loadStack user_stack) regs memory program_stack
+  unfolding loadStack Selector-isNull BitVec.toNat BitVec.ofNat Segment.writable Segment.flatData Segment.flat
+  Gets-loadStack is_user entry =
+      Reads-bind (Reads-regs (Reads-bind (Reads-quirk _ λ _.
+        Gets-loadSegment calm has_bytes plain user_stack _ _ entry stack_is_filled stack_is_flat (rw is_user refl))))
+
+-- ## The switch to the program
+
+abbrev pub after_switch : Regs → (rip saved : Bits 64) → Loc → Regs
+after_switch regs rip saved watched = without_selectors (record regs {
+  rip = rip;
+  gpr = Table.set regs.gpr Gpr.rsp saved;
+  cs = program_code;
+  ss = program_stack;
+  cpl = ring3;
+  monitored = watched;
+})
+
+-- The part of `returnWithStack` that may run ahead, and leaves no trace.
+abbrev arriving : Regs → (rip : Bits 64) → Sem (Option (Bits 64 × Bits 64))
+arriving old rip =
+    let shadow : Sem (Option (Bits 64 × Bits 64)) = (do
+      if (← anyBoolIf (Regs-shadowActive old))
+          then do pure (some (← shadowToResume old))
+          else pure none) in
+    Sem.scratch do
+      Sem.beforeFault (enterCode program_code rip ring3)
+          do modifyRegs λ x. record x { rip = rip }; Sem.void shadow
+      shadow
+
+code_is_64 : Segment.codeSize program_code ≡ CodeSize.code64
+unfolding Segment.codeSize Segment.flatCode64 Segment.flat
+code_is_64 = refl
+
+mod _ {env : Environment} (calm : Calm env) {memory : Contents} {mem : ℕ → ℕ} (has_bytes : HasBytes env mem memory) where
+  Gets-arriving : {regs : Regs} (old : Regs) (rip : Bits 64)
+      → Plain regs
+      → Regs-shadowActive old ≡ false
+      → toNat rip < 2 ^ 47
+      → Gets env (arriving old rip) regs memory none
+  Gets-arriving old rip plain off is_low =
+      Reads-scratch (Reads-bind (Reads-onFault calm.quiet (Reads-enterCode plain program_code rip ring3 code_is_64 is_low λ _.
+        rw off (Reads-bind (Reads-pure _ (Reads-pure none (refl, refl)))))))
+
+  Reads-returnWithStack : {regs : Regs} (rip saved : Bits 64) {Then : Unit → Regs → Type 0}
+      → Plain regs
+      → regs.cpl ≡ ring0
+      → Unreadable regs
+      → Entry env mem regs.gdtr user_stack stack_entry
+      → toNat rip < 2 ^ 47
+      → ((watched : Loc) → Then tt (after_switch regs rip saved watched))
+      → Reads env (returnWithStack FarReturn.iret program_code rip (record { selector = user_stack; offset = saved })) regs memory Then
+  unfolding returnWithStack setSegment Sem.whenQuirk Segment.flatCode64 Segment.flat Regs.setSegment
+      BitVec.toNat BitVec.ofNat
+  Reads-returnWithStack {regs} rip saved {Then} plain is_kernel hidden entry is_low rest =
+      let off = no_shadow regs plain.no_cet in
+      Reads-bind (Reads-regs (Reads-bind (Reads-setCode program_code ring3 (plain_64 plain) λ watched.
+        let entered = plain_with_code plain program_code ring3 watched code_is_64 in
+        let ahead = Gets-arriving regs rip entered off is_low in
+        let standing : Regs = with_gpr (record (with_code regs program_code ring3 watched) { ss = program_stack }) Gpr.rsp saved in
+        let stands : Plain standing = plain_same standing refl refl refl entered in
+        Reads-bind (Reads-bind (Reads-quirk _ λ _. Reads-idle (Reads-void (Reads-Gets ahead (refl, refl))) (
+          Reads-after (Gets-inTurnLocking (Gets-loadStack calm has_bytes entered refl entry) ahead entered.no_lock calm.quiet _) (
+            Reads-bind (Reads-modifyRegs _ (
+              Reads-bind (Reads-restoreStack (plain_same _ refl refl refl entered) saved (
+                Reads-bind (Reads-enterCode stands program_code rip ring3 code_is_64 is_low λ last.
+                  let lands : Plain (record (with_code standing program_code ring3 last) { rip = rip }) =
+                    plain_same _ refl refl refl (plain_with_code stands program_code ring3 last code_is_64) in
+                  Reads-bind (Reads-returnShadow lands regs off (
+                    Reads-run (rw is_kernel refl) (Reads-dropAll
+                      (record { es = hidden.es; ds = hidden.ds; fs = hidden.fs; gs = hidden.gs }) (rest last))))))))))))))))
+
+-- ## The frame
+
+-- Five words: where to go on, with which flags, and on which stack.
+pub record Frame (env : Environment) (mem : ℕ → ℕ) (top : ℕ) (rip flags saved : ℕ) : Type 0 where
+  pub to_code : Holds env mem top 0 8 rip
+  pub with_code_segment : Holds env mem top 8 8 0x23
+  pub with_flags : Holds env mem top 16 8 flags
+  pub to_stack : Holds env mem top 24 8 saved
+  pub with_stack_segment : Holds env mem top 32 8 0x1b
+
+-- Interrupts are on, single steps and all the other system flags are off.
+pub record ProgramFlags (flags : ℕ) : Type 0 where
+  pub small : flags < 2 ^ 12
+  pub no_single_step : flags / 2 ^ 8 % 2 ≡ 0
+  pub interrupts : flags / 2 ^ 9 % 2 ≡ 1
+
+is_code : (Selector-isNull user_code ≡ false) × (user_code.isLocal ≡ false) × (toNat user_code.index ≡ 4)
+unfolding Selector-isNull BitVec.toNat BitVec.ofNat
+is_code = (refl, refl, refl)
+
+is_stack : (Selector-isNull user_stack ≡ false) × (user_stack.isLocal ≡ false) × (toNat user_stack.index ≡ 3)
+unfolding Selector-isNull BitVec.toNat BitVec.ofNat
+is_stack = (refl, refl, refl)
+
+-- As the gate makes them: only what arithmetic sets and the direction, and IF.
+pub flags_of_gate : (saved : ℕ) → ProgramFlags (bit_or (bit_and saved 0xcd5) 0x202)
+unfolding test_bit
+flags_of_gate saved =
+    let flags = bit_or (bit_and saved 0xcd5) 0x202 in
+    let bit_of : (i : ℕ) → test_bit flags i ≡ (test_bit saved i && test_bit 0xcd5 i || test_bit 0x202 i) = λ i.
+      rw (test_bit-bit_or, test_bit-bit_and) refl in
+    record {
+      small = bit_or-lt-two-pow 12 _ _ (omega (bit_and-le_right saved 0xcd5)) omega;
+      no_single_step = grind only (rw test_bit_def at (bit_of 8), and-false (test_bit saved 8));
+      interrupts = grind only (rw test_bit_def at (bit_of 9));
+    }
+
+names_code : Selector-ofBits (ofNat 16 0x23) ≡ user_code
+unfolding Selector-ofBits slice zext bit BitVec.ofNat BitVec.toNat BitVec.setWidth BitVec.getLsbD BitVec.◌>>>◌
+names_code = refl
+
+names_stack : Selector-ofBits (ofNat 16 0x1b) ≡ user_stack
+unfolding Selector-ofBits slice zext bit BitVec.ofNat BitVec.toNat BitVec.setWidth BitVec.getLsbD BitVec.◌>>>◌
+names_stack = refl
+
+abbrev pub with_popped : Regs → (flags : ℕ) → Regs
+with_popped regs flags = record regs {
+  user.flags = Flags-ofBits (ofNat 64 flags);
+  systemFlags = SystemFlags-ofBits (ofNat 64 flags);
+}
+
+mod _ {env : Environment} (calm : Calm env) {memory : Contents} {mem : ℕ → ℕ} (has_bytes : HasBytes env mem memory)
+    {regs : Regs} (is_kernel : IsKernelState regs) (plain : Plain regs) (at_zero : regs.cpl ≡ ring0) where
+  mod _ {rip flags saved : ℕ} (frame : Frame env mem (top_of regs) rip flags saved)
+      (code_there : Entry env mem regs.gdtr user_code code_entry) where
+    abbrev the_stack : FarAddress
+    the_stack = record { selector = user_stack; offset = ofNat 64 saved }
+
+    Gets-code : {s : Selector} → s ≡ user_code → Gets env (returnSegment s) regs memory program_code
+    Gets-code is_code = rw is_code (Gets-returnSegment calm has_bytes plain at_zero code_there)
+
+    Gets-frame_word : (offset : ℕ) {value : ℕ}
+        → Holds env mem (top_of regs) offset 8 value → Gets env (stackWord Size.b64 offset) regs memory (ofNat 64 value)
+    Gets-frame_word offset holds = Reads-word calm has_bytes is_kernel offset holds (refl, refl)
+
+    Gets-stack : (order faults : Choice) → Gets env (farUnder order faults Size.b64 24) regs memory the_stack
+    Gets-stack order faults =
+        rw names_stack at (Gets-farUnder calm has_bytes is_kernel order faults 24 frame.to_stack frame.with_stack_segment)
+
+    Gets-iretFrame : Gets env (iretFrame Size.b64) regs memory (program_code, some the_stack)
+    unfolding iretFrame bytes farOnStack
+    Gets-iretFrame = Reads-bind (Reads-regs (rw (plain_64 plain) (
+        Gets-parLocking
+          (Reads-bind (Reads-stackSelector calm has_bytes is_kernel 8 frame.with_code_segment (Gets-code names_code)))
+          (Reads-after (Gets-stack _ _) (Reads-pure _ (refl, refl)))
+          plain.no_lock)))
+
+    Gets-interruptedStack : (s : Selector) → Gets env (interruptedStack Size.b64 s) regs memory (some the_stack)
+    unfolding interruptedStack bytes farOnStack
+    Gets-interruptedStack _ = Reads-bind (Reads-regs (rw (plain_64 plain) (
+        Reads-after (Gets-stack _ _) (Reads-pure _ (refl, refl)))))
+
+  -- The kernel may set all of these.
+  keeps_popped : (popped : SystemFlags) → regs.systemFlags.vm ≡ popped.vm → keepGuardedFlags regs popped ≡ popped
+  unfolding keepGuardedFlags Regs-ioPrivileged Bits.ule BitVec.toNat BitVec.ofNat
+  keeps_popped popped same =
+      let allowed : Bits.ule ring0 regs.systemFlags.iopl ≡ true = grind in rw (at_zero, same, allowed) refl
+
+  no_v86_popped : {flags : ℕ} → flags < 2 ^ 12 → (SystemFlags-ofBits (ofNat 64 flags)).vm ≡ false
+  unfolding SystemFlags-ofBits
+  no_v86_popped {flags} small =
+      rw (bit-eq-test_bit, toNat-ofNat_of_lt 64 flags omega) (test_bit_of_lt-two-pow 12 flags 17 small omega)
+
+  Reads-restoreFlags : {flags : ℕ} {Then : Unit → Regs → Type 0}
+      → ProgramFlags flags
+      → regs.systemFlags.vm ≡ false
+      → Then tt (with_popped regs flags)
+      → Reads env (restoreFlags Size.b64 (ofNat 64 flags)) regs memory Then
+  unfolding restoreFlags setRflags setSystemFlags keepGuardedFlags Regs-ioPrivileged
+  Reads-restoreFlags {flags} {Then} known no_v86 rest =
+      Reads-bind (Reads-regs (Reads-bind (Reads-modifyRegs _ (Reads-modifyRegs _ (
+        rw (zext_self, splice_all, keeps_popped (SystemFlags-ofBits (ofNat 64 flags)) (no_v86 ∙ sym (no_v86_popped known.small))) rest)))))
+
+  Reads-iretProtected : {rip flags saved : ℕ} {Then : Unit → Regs → Type 0}
+      → Frame env mem (top_of regs) rip flags saved
+      → Entry env mem regs.gdtr user_code code_entry
+      → Entry env mem regs.gdtr user_stack stack_entry
+      → ProgramFlags flags
+      → rip < 2 ^ 47
+      → Unreadable regs
+      → regs.systemFlags.vm ≡ false
+      → ((watched : Loc) → Then tt (after_switch (with_popped regs flags) (ofNat 64 rip) (ofNat 64 saved) watched))
+      → Reads env (iretProtected Size.b64) regs memory Then
+  unfolding iretProtected bytes inTurn Sem.par
+  Reads-iretProtected {rip} {flags} {saved} {Then} frame code_there stack_there known is_low hidden no_v86 rest =
+      let no_lock = plain.no_lock in
+      let word_flags = Gets-frame_word frame code_there 16 frame.with_flags in
+      let parts : (Bits 64 × Bits 64) × (Segment × Option FarAddress) =
+        ((ofNat 64 flags, ofNat 64 rip), (program_code, some (record { selector = user_stack; offset = ofNat 64 saved }))) in
+      let loose = Gets-parLocking (Gets-parUnder word_flags (Gets-frame_word frame code_there 0 frame.to_code) _)
+        (Gets-iretFrame frame code_there) no_lock in
+      let target = Gets-farUnder calm has_bytes is_kernel _ _ 0 frame.to_code frame.with_code_segment in
+      let code = Gets-code frame code_there names_code in
+      let stack = Gets-interruptedStack frame code_there _ in
+      let popped = plain_same (with_popped regs flags) refl refl refl plain in
+      let ordered = Reads-after (Gets-inTurnUnder word_flags target calm.quiet _ _) (
+        Reads-bind (Reads-quirk _ (elim [
+          | true ↦ Reads-bind (Reads-after (Gets-inTurnLocking stack code no_lock calm.quiet _) (Reads-pure _ (Reads-pure _ (refl, refl))))
+          | false ↦ Reads-bind (Reads-Gets (Gets-inTurnLocking code stack no_lock calm.quiet _) (Reads-pure _ (refl, refl)))
+        ]))) in
+      let goes_on : Reads env (do
+            restoreFlags Size.b64 (ofNat 64 flags)
+            returnWithStack FarReturn.iret program_code (ofNat 64 rip) (record { selector = user_stack; offset = ofNat 64 saved }))
+          regs memory Then =
+        Reads-bind (Reads-restoreFlags known no_v86 (
+          Reads-returnWithStack calm has_bytes (ofNat 64 rip) (ofNat 64 saved) popped at_zero
+            (record { es = hidden.es; ds = hidden.ds; fs = hidden.fs; gs = hidden.gs }) stack_there
+            (omega (toNat-ofNat_of_lt 64 rip omega)) rest)) in
+      Reads-bind (Reads-shows (elim [
+          | true ↦ Reads-after loose goes_on
+          | false ↦ Reads-after (Reads-faultsInOrder calm.quiet loose ordered) goes_on
+        ]) _)
+
+mod _ {env : Environment} {memory : Contents} {regs : Regs} where
+  Reads-unblockNmi : {Then : Unit → Regs → Type 0}
+      → Calm env
+      → Then tt (record regs { nmiBlocked = false })
+      → Reads env unblockNmi regs memory Then
+  unfolding unblockNmi
+  Reads-unblockNmi {Then} calm rest =
+      let finishes : (early : Bool) → Reads env
+          (if early then Sem.persist (λ r. record r { nmiBlocked = false }) else modifyRegs λ r. record r { nmiBlocked = false })
+          regs memory Then =
+        elim [ true ↦ Reads-persist _ (calm.harmless _) rest | false ↦ Reads-modifyRegs _ rest ] in
+      Reads-bind (Reads-regs (Reads-bind (Reads-quirk _ λ _.
+        Reads-bind (Reads-if _ (λ _. Reads-anyBool finishes) λ _. Reads-pure _ (finishes true)))))
+
+  Reads-readingFrames : {action : Sem Unit} {Then : Unit → Regs → Type 0}
+      → Regs-shadowActive regs ≡ false
+      → Regs-inUserMode regs ≡ false
+      → Reads env action regs memory Then
+      → Reads env (readingFrames Size.b64 [] action) regs memory Then
+  unfolding readingFrames readingAhead
+  Reads-readingFrames off is_kernel runs =
+      Reads-bind (Reads-regs (rw (off, is_kernel) (Reads-bind (Reads-regs (Reads-bind (Reads-showsIf _ refl runs))))))
+
+  Reads-serialize : {Then : Unit → Regs → Type 0} → Then tt regs → Reads env Access.serialize regs memory Then
+  unfolding Access.serialize Access.discardPrefetch
+  Reads-serialize rest =
+      Reads-bind (Reads-fence _ (Reads-bind (Reads-bind (Reads-fence _ (Reads-ask (Req.changeTlb TlbOp.dropFailedWalks) tt refl λ _.
+        Reads-bind (Reads-startRegs (Reads-when _ (λ _. Reads-ask (Req.writeApic λ a. record a { priorityMoved = false }) tt refl λ _. rest) λ _. rest)))))))
+
+mod _ {env : Environment} (calm : Calm env) {memory : Contents} {mem : ℕ → ℕ} (has_bytes : HasBytes env mem memory)
+    {regs : Regs} (is_kernel : IsKernelState regs) (plain : Plain regs) (at_zero : regs.cpl ≡ ring0) where
+  Reads-execIret : {rip flags saved : ℕ} {Then : Unit → Regs → Type 0}
+      → Frame env mem (top_of regs) rip flags saved
+      → Entry env mem regs.gdtr user_code code_entry
+      → Entry env mem regs.gdtr user_stack stack_entry
+      → ProgramFlags flags
+      → rip < 2 ^ 47
+      → Unreadable regs
+      → regs.systemFlags.vm ≡ false
+      → regs.systemFlags.nt ≡ false
+      → ((watched : Loc) → Then tt (after_switch (record (with_popped regs flags) { nmiBlocked = false })
+          (ofNat 64 rip) (ofNat 64 saved) watched))
+      → Reads env (execIret Size.b64) regs memory Then
+  unfolding execIret
+  Reads-execIret {rip} {flags} {saved} {Then} frame code_there stack_there known is_low hidden no_v86 no_nesting rest =
+      let unblocked = record regs { nmiBlocked = false } in
+      let plain_there : Plain unblocked = plain_same unblocked refl refl refl plain in
+      Reads-bind (Reads-unblockNmi calm (Reads-bind (Reads-regs (
+        simp (plain_64 plain_there, not_8086 plain_there, no_nesting, plain.long, and-false) (
+          Reads-bind (Reads-readingFrames (no_shadow unblocked plain.no_cet) (kernel_unblocked is_kernel).in_kernel_mode
+            (Reads-iretProtected calm has_bytes (kernel_unblocked is_kernel) plain_there at_zero frame code_there stack_there known is_low (record { es = hidden.es; ds = hidden.ds; fs = hidden.fs; gs = hidden.gs }) no_v86
+              λ watched. Reads-serialize (rest watched))))))))
+
+-- ## The theorem
+
+-- What has to hold of the registers that stay, beside `IsKernelState`.
+pub record Ready (regs : Regs) : Type 0 where
+  -- CR0 has PE, EFER has LMA, CS is 64-bit code at level 0, and FRED and CET are off.
+  pub protected : regs.cr0.pe ≡ true
+  pub long : regs.efer.lma ≡ true
+  pub wide : Segment.codeSize regs.cs ≡ CodeSize.code64
+  pub at_zero : regs.cpl ≡ ring0
+  pub no_fred : regs.cr4.fred ≡ false
+  pub no_cet : regs.cr4.cet ≡ false
+  -- NT and VM are clear.
+  pub no_nesting : regs.systemFlags.nt ≡ false
+  pub no_v86 : regs.systemFlags.vm ≡ false
+  -- DS, ES, FS and GS are null.
+  pub hidden : Unreadable regs
+  -- The global table has entries 3 and 4.
+  pub has_entries : 0x27 ≤ toNat regs.gdtr.limit
+
+pub Ready_of_fixed : {old : Regs} (new : Regs) → fixed_part new ≡ fixed_part old → Ready old → Ready new
+unfolding fixed_part
+Ready_of_fixed {old} _ same ready =
+    let fixed : Ready (fixed_part old) = moved _ ready refl refl refl refl refl refl refl refl refl in
+    moved _ (subst⁻¹ Ready same fixed) refl refl refl refl refl refl refl refl refl
+  where
+    moved : {a : Regs} (b : Regs) → Ready a → b.system ≡ a.system → b.cs ≡ a.cs
+        → b.systemFlags.nt ≡ a.systemFlags.nt → b.systemFlags.vm ≡ a.systemFlags.vm
+        → b.es ≡ a.es → b.ds ≡ a.ds → b.fs ≡ a.fs → b.gs ≡ a.gs → b.gdtr ≡ a.gdtr → Ready b
+    moved _ it system cs nt vm es ds fs gs gdtr = record {
+      protected = ap (λ (s : SystemRegs). s.cr0.pe) system ∙ it.protected;
+      long = ap (λ (s : SystemRegs). s.efer.lma) system ∙ it.long;
+      wide = ap Segment.codeSize cs ∙ it.wide;
+      at_zero = ap (λ (s : SystemRegs). s.cpl) system ∙ it.at_zero;
+      no_fred = ap (λ (s : SystemRegs). s.cr4.fred) system ∙ it.no_fred;
+      no_cet = ap (λ (s : SystemRegs). s.cr4.cet) system ∙ it.no_cet;
+      no_nesting = nt ∙ it.no_nesting;
+      no_v86 = vm ∙ it.no_v86;
+      hidden = record {
+        es = ap Segment.readable es ∙ it.hidden.es;
+        ds = ap Segment.readable ds ∙ it.hidden.ds;
+        fs = ap Segment.readable fs ∙ it.hidden.fs;
+        gs = ap Segment.readable gs ∙ it.hidden.gs;
+      };
+      has_entries = subst (λ (t : TableRegister). 0x27 ≤ toNat t.limit) (sym gdtr) it.has_entries;
+    }
+
+ready_plain : {regs : Regs} → IsKernelState regs → Ready regs → Plain regs
+unfolding Regs-trapPending
+ready_plain {regs} is_kernel ready = record {
+  protected = ready.protected;
+  wide = ready.wide;
+  long = ready.long;
+  no_fred = ready.no_fred;
+  no_cet = ready.no_cet;
+  no_separation = is_kernel.no_separation;
+  no_lock = grind_qf only is_kernel.no_pending_trap;
+}
+
+-- The processor is in the program, as the frame said, and all else is as `old` had it.
+pub record InProgram (old : Regs) (rip flags saved : ℕ) (now : Regs) : Type 0 where
+  pub level : now.cpl ≡ ring3
+  pub mode : Regs-mode now ≡ Mode.long64
+  pub at_target : toNat now.rip ≡ rip
+  pub on_stack : toNat (Table.get now.gpr Gpr.rsp) ≡ saved
+  pub same_gpr : (register : Gpr) → register ≢ Gpr.rsp → Table.get now.gpr register ≡ Table.get old.gpr register
+  pub flags_are : now.flags ≡ Flags-ofBits (ofNat 64 flags)
+  pub system_flags_are : now.systemFlags ≡ SystemFlags-ofBits (ofNat 64 flags)
+  pub interrupts_on : now.systemFlags.ie ≡ true
+  pub no_single_step : now.systemFlags.tf ≡ false
+  pub code : now.cs ≡ program_code
+  pub stack : now.ss ≡ program_stack
+  pub fs_base : now.fs.base ≡ old.fs.base
+  pub gs_base : now.gs.base ≡ old.gs.base
+  -- CR3 and all other system registers stay.
+  pub same_system : now.system ≡ record old.system { cpl = ring3 }
+  pub same_vec : now.vec ≡ old.vec
+  pub same_mask : now.mask ≡ old.mask
+  pub same_x87 : now.x87 ≡ old.x87
+  pub same_mxcsr : now.mxcsr ≡ old.mxcsr
+  -- The whole state, of which the lines above are parts. `watched` is the line that MONITOR had set, or nothing.
+  pub exactly : (watched : Loc)
+      × (now ≡ after_switch (record (with_popped old flags) { nmiBlocked = false }) (ofNat 64 rip) (ofNat 64 saved) watched)
+
+in_program : (old : Regs) {rip flags saved : ℕ} (watched : Loc)
+    → Ready old
+    → rip < 2 ^ 64
+    → saved < 2 ^ 64
+    → ProgramFlags flags
+    → InProgram old rip flags saved
+        (after_switch (record (with_popped old flags) { nmiBlocked = false }) (ofNat 64 rip) (ofNat 64 saved) watched)
+unfolding SystemFlags-ofBits Regs-mode CodeSize-mode Segment.codeSize Segment.flatCode64 Segment.flat
+in_program old {rip} {flags} {saved} watched ready rip_fits saved_fits known =
+    let small = known.small in record {
+  level = refl;
+  mode = simp (ready.protected, ready.long, and-false);
+  at_target = toNat-ofNat_of_lt 64 rip rip_fits;
+  on_stack = rw Table.get_set (toNat-ofNat_of_lt 64 saved saved_fits);
+  same_gpr = λ register other. get-set_of_ne old.gpr Gpr.rsp register (ofNat 64 saved) other;
+  flags_are = refl;
+  system_flags_are = refl;
+  interrupts_on = rw (bit-eq-test_bit, toNat-ofNat_of_lt 64 flags omega, test_bit_def) (grind known.interrupts);
+  no_single_step = rw (bit-eq-test_bit, toNat-ofNat_of_lt 64 flags omega, test_bit_def) (grind known.no_single_step);
+  code = refl;
+  stack = refl;
+  fs_base = refl;
+  gs_base = refl;
+  same_system = refl;
+  same_vec = refl;
+  same_mask = refl;
+  same_x87 = refl;
+  same_mxcsr = refl;
+  exactly = (watched, refl);
+}
+
+mod _ (layout : Layout) (profile : Profile) (cpu : CpuModel) where
+  calm_env : {start : Regs} (starts : IsKernelState start) → Calm (env_of layout profile cpu start starts)
+  unfolding env_of kernel_space
+  calm_env starts = record {
+    quiet = record { out = λ _ never. never };
+    no_pages = λ never. never;
+    always = record { plain = unfold Access-isShadow in refl; out = λ address. elim [
+      | Translation.ok found ↦ λ is_right permitted. rw (is_right permitted, same_place (toNat address)) refl
+      | Translation.pageFault _ ↦ λ is_right permitted. absurd (is_right permitted)
+      | Translation.unmodelled ↦ λ never. absurd never
+    ] };
+    harmless = λ _. tt;
+  }
+
+  -- `iretq` with a good frame enters the program, whatever the machine answers. It never faults and stores nothing.
+  pub iret_enters : {start : Regs} (starts : IsKernelState start) {core : Core stub} {next rip flags saved : ℕ}
+      {regs : Regs} {memory : Contents}
+      → Represents view (env_of layout profile cpu start starts) core next regs memory
+      → Ready start
+      → rip < 2 ^ 47
+      → ProgramFlags flags
+      → load core 8 (core.gpr 4) ≡ some rip
+      → load core 8 (core.gpr 4 + 8) ≡ some 0x23
+      → load core 8 (core.gpr 4 + 16) ≡ some flags
+      → load core 8 (core.gpr 4 + 24) ≡ some saved
+      → load core 8 (core.gpr 4 + 32) ≡ some 0x1b
+      → load core 8 (toNat start.gdtr.base + 0x18) ≡ some stack_entry
+      → load core 8 (toNat start.gdtr.base + 0x20) ≡ some code_entry
+      → Wp (env_of layout profile cpu start starts) (dispatch (Instr.far (FarInstr.iret Size16Up.b64))) regs memory
+          λ _ now last. InProgram regs rip flags saved now × (last ≡ memory)
+  unfolding dispatch exec Instr-unit FarInstr.run
+  iret_enters {start} starts {core} {rip} {flags} {saved} {regs} {memory} represents ready_start low known
+        to_code to_cs to_flags to_stack to_ss stack_there code_there =
+      let env = env_of layout profile cpu start starts in
+      let calm = calm_env starts in
+      let same : fixed_part regs ≡ fixed_part start = unfold env_of in represents.same_fixed in
+      let same_table : regs.gdtr ≡ start.gdtr = unfold fixed_part in ap (λ (it : Regs). it.gdtr) same in
+      let ready = Ready_of_fixed regs same ready_start in
+      let is_kernel = Represents_is_kernel represents in
+      Wp-bind (CanEnter-general _ (Wp-Reads (
+        Reads-execIret calm represents.mem is_kernel (ready_plain is_kernel ready) ready.at_zero
+          (record {
+            to_code = held 0 (rw add-zero to_code);
+            with_code_segment = held 8 to_cs;
+            with_flags = held 16 to_flags;
+            to_stack = held 24 to_stack;
+            with_stack_segment = held 32 to_ss;
+          })
+          (entry user_code 4 is_code ready.has_entries same_table code_there) (entry user_stack 3 is_stack (omega ready.has_entries) same_table stack_there) known low ready.hidden ready.no_v86 ready.no_nesting
+          λ watched. (in_program regs watched ready omega (Represents-load_fits represents 8 _ to_stack) known, refl))))
+    where
+      held : (offset : ℕ) {value : ℕ}
+          → load core 8 (core.gpr 4 + offset) ≡ some value
+          → Holds (env_of layout profile cpu start starts) core.mem (top_of regs) offset 8 value
+      held offset loads =
+          let (permitted, is_value) = Represents-load represents 8 (core.gpr 4 + offset) loads in
+          let top : top_of regs ≡ core.gpr 4 =
+            unfold Regs.Gpr-ofNumber Regs.Gpr-ofBits BitVec.toNat BitVec.ofNat in represents.gpr 4 omega in
+          rw top (record { permitted = permitted; is_value = is_value })
+
+      -- The table is where it was at the start.
+      entry : (s : Selector) (index : ℕ) {value : ℕ}
+          → (Selector-isNull s ≡ false) × (s.isLocal ≡ false) × (toNat s.index ≡ index)
+          → 8 * index + 7 ≤ toNat regs.gdtr.limit
+          → regs.gdtr ≡ start.gdtr
+          → load core 8 (toNat start.gdtr.base + 8 * index) ≡ some value
+          → Entry (env_of layout profile cpu start starts) core.mem regs.gdtr s value
+      entry s index (not_null, is_global, is_index) inside same_table loads =
+          let (permitted, is_value) = Represents-load represents 8 (toNat start.gdtr.base + 8 * index) loads in
+          record {
+            not_null = not_null;
+            is_global = is_global;
+            inside = rw is_index inside;
+            permitted = rw (same_table, is_index) permitted;
+            is_value = rw (same_table, is_index) is_value;
+          }

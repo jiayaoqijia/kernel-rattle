@@ -1,0 +1,890 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the kernel's system instructions do: they set the base of FS, change the page tables, read the address of the last
+-- page fault and load the null selector.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleLemmas.Processor use Core, set_flags, set_gpr
+from RattleX86Words.Proofs.Bits use bit-eq-test_bit, bitwise_rules, same_bits
+from RattleX86Words.Proofs.Equality use beq_of_eq
+from RattleX86Words.Proofs.Words use
+    eq-ofNat, ofNat_congr, toNat-append, toNat-ofNat_of_lt, toNat-shr, toNat-zero, toNat-zext,
+    zext_self
+from Ring0.Execution.Environment use Environment, Post, Wp, context_of
+from Ring0.Execution.Proofs.Representation use Represents-with_flags, Represents_is_kernel
+from Ring0.Execution.Proofs.Rules use
+    CanEnter-general, Wp-Yields, Wp-ask, Wp-bind, Wp-cpu, Wp-fence, Wp-gpr, Wp-if, Wp-modifyRegs,
+    Wp-persist, Wp-pure, Wp-quirk, Wp-raiseIf, Wp-regs, Wp-setFlags, Wp-setGpr, Wp-shows,
+    Wp-startRegs, Wp-undefine, Wp-unlessShown, Wp-void, Wp-when_either, Wp-when_false
+from Ring0.Execution.Proofs.User use IsKernelState-addressWidth
+from Ring0.Execution.Proofs.Yields use Yields-pure, Yields-showsIf
+from Ring0.Execution.Representation use Represents
+from Ring0.Execution.User use IsKernelState, Yields, fixed_part, with_flags
+from Ring0.Instructions.Operands use IsRegister
+from Ring0.Instructions.Proofs.Registers use
+    IsRegister-rax, IsRegister-rcx, IsRegister-rdx, Represents-IsRegister, Represents-with_gpr,
+    Wp-readGpr
+from Ring0.Stub.Listing use
+    instr_108, instr_112, instr_113, instr_114, instr_115, instr_38, instr_39, instr_90
+from Ring0.Stub.Step use Effect, Gives, changes, env_of
+from Ring0.Stub.World use Layout, Tests, kernel_space, stub, view
+from X86.Base.Address use Contents, Size32Up-wrap
+use X86.Base.Bits
+from X86.Base.Bits use Bits, bit, ofNat, slice, toNat, zext
+from X86.Base.Size use Size, Size32Up
+use X86.Base.Table
+from X86.Config.Choice use Choice
+from X86.Config.Config use CpuModel, CpuModel-canonical, CpuModel-linearBits, CpuModel-physBits
+from X86.Config.Profile use Profile
+from X86.Init use
+    Bool, [], eqBits, false, true, !◌, if◌then◌else◌, ◌!=◌, ◌#◌, ◌&&&◌, ◌&&◌, ◌==◌, ◌>>>◌, ◌|||◌,
+    ◌∷◌, ◌≡◌
+from X86.Insn.ExecUnit use Instr-unit
+use X86.Insn.General.FlagChange
+use X86.Insn.General.SegmentInstr
+from X86.Insn.General.SegmentInstr use LoadableSeg-load, LoadableSeg-loadAlone, LoadableSeg-moveFrom
+from X86.Insn.Instr use dispatch, exec
+from X86.Insn.ReadWrite use LoadableSeg-seg, RegMem-read, readEdxEax, readGprPair, readReg
+use X86.Insn.System.ControlReg
+use X86.Insn.System.Privileged
+from X86.Machine.Request use Req
+use X86.Msr.ApicMsr
+use X86.Msr.CetMsr
+use X86.Msr.DebugMsr
+use X86.Msr.FredMsr
+use X86.Msr.MiscMsr
+use X86.Msr.Msr
+from X86.Msr.Msr use Msr
+use X86.Msr.PagingMsr
+use X86.Msr.SyscallMsr
+from X86.Msr.SyscallMsr use SyscallMsr
+use X86.Msr.TscMsr
+use X86.Msr.UintrMsr
+use X86.Msr.XsaveMsr
+from X86.Proofs.Encode.Address use ofNumber_number
+use X86.Sem.Access
+use X86.Sem.Fault
+use X86.Sem.PageRoot
+use X86.Sem.SegmentLoad
+use X86.Sem.Sem
+from X86.Sem.Sem use Sem
+from X86.State.Control use Cr3, Cr3-ofBits, Flags-set
+from X86.State.Mode use
+    Regs-addressWidth, Regs-cetControl, Regs-in8086Mode, Regs-inRealMode, Regs-inUserMode,
+    Regs-inV86Mode, Regs-mode, Regs-mutesBreakpoints, Regs-runsPlainly, Regs-shadowActive,
+    Regs-shadowEnabled, Regs-tracking, Regs-trapPending
+use X86.State.Paging
+from X86.State.Paging use Paging
+use X86.State.Regs
+from X86.State.Regs use Gpr, Gpr-number, Regs, Seg, eqSeg
+use X86.State.Segment
+from X86.State.Segment use
+    Segment, Selector-isNull, Selector-null, Selector-ofBits, Selector-toBits, ring0
+from X86.State.Translation use TlbOp
+use X86.Std.BitVec
+from X86.Std.BitVec use ext, toNat_ofNat
+use X86.Syntax.General as G
+use X86.Syntax.Instr as I
+use X86.Syntax.Operand as O
+from X86.Syntax.Operand use ControlReg, LoadableSeg
+use X86.Syntax.System as S
+from native.Bits use test_bit_of_lt-two-pow, two-pow-le-two-pow
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none
+from std.Path use ap, refl, subst⁻¹, sym, ◌∙◌
+
+-- What these instructions need of the registers that stay. It is so in our kernel.
+pub record SystemState (regs : Regs) : Type 0 where
+  pub is_ring0 : regs.cpl ≡ ring0
+  pub is_long : regs.efer.lma ≡ true
+  pub has_pae : regs.cr4.pae ≡ true
+  pub no_pcide : regs.cr4.pcide ≡ false
+  pub is_protected : regs.cr0.pe ≡ true
+
+pub SystemState_of_fixed :
+    {old : Regs} (new : Regs) → fixed_part new ≡ fixed_part old → SystemState old → SystemState new
+unfolding fixed_part
+SystemState_of_fixed {old} _ same system =
+    let fixed : SystemState (fixed_part old) = assumption in
+    assumption (subst⁻¹ SystemState same fixed)
+
+and_false : (b : Bool) → (b && false) ≡ false
+and_false true = refl
+and_false false = refl
+
+-- ## The model's common steps
+
+mod _ {env : Environment} {regs : Regs} {memory : Contents} {Then : Post Unit} where
+  Wp-serialize : Then tt regs memory → Wp env Access.serialize regs memory Then
+  unfolding Access.serialize Access.discardPrefetch
+  Wp-serialize rest = Wp-bind (
+      Wp-fence _ (
+        Wp-bind (Wp-bind (
+          Wp-fence _ (
+            Wp-ask (Req.changeTlb TlbOp.dropFailedWalks) tt λ _ _. Wp-bind (Wp-startRegs
+                (Wp-when_either (Wp-ask (Req.writeApic _) tt λ _ _. rest) rest _)))))))
+
+  Wp-privileged : (i : S.Privileged)
+      → SystemState regs
+      → Yields (context_of env) regs (Privileged.raisesUd i) false
+      → Wp env (Privileged.execWith Privileged.SystemAccess-direct i) regs memory Then
+      → Wp env (dispatch (I.privileged i)) regs memory Then
+  unfolding dispatch exec Instr-unit Privileged.run Privileged.runWith Privileged.require
+      Fault.requireCpl0 Fault.gpIf BitVec.toNat BitVec.ofNat
+  Wp-privileged i system no_ud rest = Wp-bind (
+      CanEnter-general _ (
+        Wp-bind (Wp-bind (
+          Wp-Yields no_ud (
+            Wp-bind (
+              Wp-raiseIf _ refl
+                (Wp-bind (Wp-regs (Wp-raiseIf _ (rw system.is_ring0 refl) rest)))))))))
+
+same_xcr0 : {one other : Regs} → fixed_part one ≡ fixed_part other → one.xcr0 ≡ other.xcr0
+unfolding fixed_part
+same_xcr0 same = ap (λ (it : Regs). it.xcr0) same
+
+same_cr2 : {one other : Regs} → fixed_part one ≡ fixed_part other → one.cr2 ≡ other.cr2
+unfolding fixed_part
+same_cr2 same = ap (λ (it : Regs). it.cr2) same
+
+IsRegister-rsi : IsRegister 6 Gpr.rsi
+unfolding Gpr-number
+IsRegister-rsi = record { exists = omega; same = sym (ofNumber_number Gpr.rsi) }
+
+-- The registers changed outside what `core` has.
+mod _ {layout : Layout} {profile : Profile} {cpu : CpuModel} where
+  carry :
+      {start rest after : Regs} (starts : IsKernelState start) (is_after : IsKernelState after)
+      {core : Core stub} {pc : ℕ} {regs now : Regs} {memory : Contents}
+      → fixed_part regs ≡ fixed_part rest
+      → Represents view (env_of layout profile cpu start starts) core pc regs memory
+      → fixed_part now ≡ fixed_part after
+      → after.xcr0 ≡ rest.xcr0
+      → now.rip ≡ regs.rip
+      → now.flags ≡ regs.flags
+      → now.gpr ≡ regs.gpr
+      → now.vec ≡ regs.vec
+      → now.mask ≡ regs.mask
+      → Represents view (env_of layout profile cpu after is_after) core pc now memory
+  unfolding env_of
+  carry starts is_after same represents same_fixed xcr0 rip flags gpr vec mask = record {
+    same_fixed = same_fixed;
+    rip = rw rip represents.rip;
+    flags = rw flags represents.flags;
+    gpr = rw gpr represents.gpr;
+    vec = rw (xcr0 ∙ same_xcr0 (sym same ∙ represents.same_fixed), vec) represents.vec;
+    vec_fits = represents.vec_fits;
+    mask = rw mask represents.mask;
+    mem = record { out = represents.mem.out };
+    perm = represents.perm;
+  }
+
+-- Nothing is known of the flags.
+abbrev pub lost : Tests
+lost = record { zf = none; cf = none }
+
+-- A move to or from a control register may leave any flags.
+Wp-clobberFlags :
+    {env other : Environment} (moved : Gpr) {core : Core stub} {pc : ℕ} {regs : Regs}
+    {memory : Contents}
+    → Represents view other core pc regs memory
+    → Wp env
+        (ControlReg.clobberFlags moved)
+        regs memory
+        λ _. Represents view other (set_flags core lost) pc
+unfolding ControlReg.clobberFlags Sem.whenQuirk FlagChange.write FlagChange.undefinedFlags Flags-set
+Wp-clobberFlags {other} moved {core} {pc} {regs} {memory} represents = Wp-bind (Wp-startRegs (
+    Wp-bind (Wp-regs (Wp-bind (
+      Wp-gpr moved (
+        Wp-bind (
+          Wp-quirk _
+            let same : Represents view other (set_flags core lost) pc (with_flags regs regs.flags)
+                  memory =
+                Represents-with_flags represents refl (record { zf = tt; cf = tt }) in
+              Wp-when_either
+                (Wp-bind (
+                  Wp-setFlags _ (
+                    Wp-undefine _ _ _ λ _ _ _ _ _ _.
+                      Represents-with_flags represents refl (record { zf = tt; cf = tt }))))
+                same)))))))
+
+-- ## Numbers
+
+mod _ (value : Bits 64) (k : ℕ) (fits : toNat value < 2 ^ k) where
+  no_high_bits : (mask : Bits 64) → ((value &&& mask) >>> k != 0 # 64) ≡ false
+  no_high_bits mask =
+      rw
+        (beq_of_eq _ _ (
+          same_bits _ _ λ i _.
+            simp (bitwise_rules, bit-eq-test_bit value (k + i),
+                test_bit_of_lt-two-pow k _ (k + i) fits omega)
+              refl))
+        refl
+
+is_canonical : (cpu : CpuModel) (address : Bits 64)
+    → toNat address < 2 ^ 47
+    → CpuModel-canonical cpu address ≡ true
+unfolding CpuModel-canonical CpuModel-linearBits
+is_canonical cpu address is_low =
+    let count = CpuModel-linearBits cpu - 1 in
+    let is_high : 47 ≤ count = grind_qf in
+    let nothing_left : address >>> count ≡ ofNat 64 0 = same_bits _ _ λ i _.
+      simp (bitwise_rules, bit-eq-test_bit address (count + i),
+          test_bit_of_lt-two-pow 47 _ (count + i) is_low omega)
+        refl in
+    rw (beq_of_eq _ _ nothing_left) refl
+
+pair : (high low : ℕ)
+    → BitVec.append (ofNat 32 high) (ofNat 32 low)
+      ≡ ofNat 64 (high % 2 ^ 32 * 2 ^ 32 + low % 2 ^ 32)
+pair high low =
+    ext _ _ (toNat-append _ _ ∙ rw (toNat_ofNat 32 high, toNat_ofNat 32 low, toNat_ofNat) omega)
+
+whole : (value : Bits 64) → Size32Up-wrap Size32Up.b64 value ≡ value
+unfolding Size32Up-wrap
+whole value = rw (zext_self, zext_self) refl
+
+-- ## Setting the base of FS
+
+abbrev pub with_fs_base : Regs → Bits 64 → Regs
+with_fs_base regs base = record regs { user.fs.base = base }
+
+mod _ {regs : Regs} (base : Bits 64) where
+  pub fs_base_kernel : IsKernelState regs → IsKernelState (with_fs_base regs base)
+  unfolding Regs-mode Regs-inUserMode Regs-in8086Mode Regs-inRealMode Regs-inV86Mode
+      Regs-trapPending Regs-cetControl Regs-shadowEnabled Regs-shadowActive Regs-tracking
+  fs_base_kernel is_kernel = assumption
+
+  pub fs_base_system : SystemState regs → SystemState (with_fs_base regs base)
+  fs_base_system system = assumption
+
+  pub fs_base_plain : Regs-runsPlainly (with_fs_base regs base) ≡ Regs-runsPlainly regs
+  unfolding Regs-runsPlainly Regs-mutesBreakpoints
+  fs_base_plain = refl
+
+names_fs_base : Msr.ofIndex (0xC0000100 # 32) ≡ Msr.syscall SyscallMsr.fsBase
+unfolding Msr.ofIndex SyscallMsr.ofIndex ApicMsr.ofIndex CetMsr.ofIndex TscMsr.ofIndex
+    DebugMsr.ofIndex MiscMsr.ofIndex FredMsr.ofIndex PagingMsr.ofIndex UintrMsr.ofIndex
+    XsaveMsr.ofIndex BitVec.toNat BitVec.◌&&&◌ BitVec.ofNat BitVec.~~~◌ TscMsr.index
+    DebugMsr.debugCtlIndex
+names_fs_base = refl
+
+mod _ {layout : Layout} {profile : Profile} {cpu : CpuModel} {rest : Regs} {core : Core stub}
+    {next : ℕ} where
+  pub set_fs_base : (base : ℕ)
+      → SystemState rest
+      → core.gpr 1 % 2 ^ 32 ≡ 0xC0000100
+      → core.gpr 2 % 2 ^ 32 * 2 ^ 32 + core.gpr 0 % 2 ^ 32 ≡ base
+      → base < 2 ^ 47
+      → Gives layout profile cpu instr_38 rest core next
+          (with_fs_base rest (ofNat 64 base))
+          core next
+  unfolding Privileged.raisesUd Privileged.execWith Privileged.SystemAccess-direct readEdxEax
+      readGprPair Msr.write Msr.checkPresent Msr.spec SyscallMsr.spec SyscallMsr.implemented
+      SyscallMsr.write SyscallMsr.accept SyscallMsr.assign SyscallMsr.afterWrite Fault.gpIf
+      Fault.mayGpIf Fault.requireCanonical fixed_part
+  set_fs_base base system is_index is_base is_low is_kernel =
+      changes layout profile cpu instr_38 (fs_base_kernel (ofNat 64 base) is_kernel)
+        (λ start starts regs memory same represents.
+          let index : ofNat 32 (core.gpr 1) ≡ 0xC0000100 # 32 = ofNat_congr 32 _ _ is_index in
+          let value : BitVec.append (ofNat 32 (core.gpr 2)) (ofNat 32 (core.gpr 0))
+              ≡ ofNat 64 base =
+            pair _ _ ∙ ap (ofNat 64) is_base in
+          Wp-privileged S.wrmsr (SystemState_of_fixed regs same system) (Yields-pure refl) (
+            Wp-bind (
+              Wp-readGpr Size.b32 represents IsRegister-rcx refl (
+                rw (index, names_fs_base)
+                  (Wp-bind (Wp-bind (
+                      Wp-readGpr Size.b32 represents IsRegister-rdx refl (
+                        Wp-bind (
+                          Wp-readGpr Size.b32 represents IsRegister-rax refl (
+                            Wp-pure _ (
+                              rw value (
+                                Wp-bind (Wp-bind (Wp-bind (Wp-cpu (Wp-bind (
+                                  Wp-raiseIf _ refl (
+                                    Wp-bind (Wp-cpu (Wp-bind (
+                                      Wp-when_false _ refl (
+                                        Wp-when_false _ refl (
+                                          Wp-bind (Wp-bind (Wp-cpu (Wp-bind (
+                                            Wp-raiseIf _
+                                              (ap (λ it. ! it)
+                                                (is_canonical _ (ofNat 64 base)
+                                                  (rw (toNat-ofNat_of_lt 64 base omega) is_low)))
+                                              (Wp-pure _ (
+                                                Wp-modifyRegs _
+                                                  let done =
+                                                      carry {rest = rest} starts
+                                                        (fs_base_kernel (ofNat 64 base) is_kernel)
+                                                        same represents
+                                                        (ap (λ it. with_fs_base it (ofNat 64 base))
+                                                          same)
+                                                        refl refl refl refl refl refl in
+                                                    Wp-unlessShown (Wp-serialize done) done
+                                                      _)))))))))))))))))))))))))))))
+        is_kernel
+
+-- ## Changing the page tables
+
+-- The root at this address, with the usual caching and no tags in addresses.
+abbrev pub root_at : ℕ → Cr3
+root_at address = record {
+  low = 0 # 12;
+  frame = ofNat 40 (address / 4096);
+  lamU57 = false;
+  lamU48 = false;
+}
+
+abbrev pub with_root : Regs → ℕ → Regs
+with_root regs address = record regs { system.cr3 = root_at address }
+
+mod _ {regs : Regs} (address : ℕ) where
+  pub root_kernel : IsKernelState regs → IsKernelState (with_root regs address)
+  unfolding Regs-mode Regs-inUserMode Regs-in8086Mode Regs-inRealMode Regs-inV86Mode
+      Regs-trapPending Regs-cetControl Regs-shadowEnabled Regs-shadowActive Regs-tracking
+  root_kernel is_kernel = assumption
+
+  pub root_system : SystemState regs → SystemState (with_root regs address)
+  root_system system = assumption
+
+  pub root_plain : Regs-runsPlainly (with_root regs address) ≡ Regs-runsPlainly regs
+  unfolding Regs-runsPlainly Regs-mutesBreakpoints
+  root_plain = refl
+
+pub root_frame : (address : ℕ) → (root_at address).frame ≡ slice (ofNat 64 address) 12 40
+unfolding slice
+root_frame address = ext _ _ (rw (toNat_ofNat, toNat-zext, toNat-shr, toNat_ofNat) omega)
+
+-- An address below 4 GB is one on every processor.
+pub is_physical :
+    (cpu : CpuModel) (address : ℕ) → address < 2 ^ 32 → address < 2 ^ CpuModel-physBits cpu
+unfolding CpuModel-physBits
+is_physical cpu address is_low = omega (two-pow-le-two-pow 32 (CpuModel-physBits cpu) grind)
+
+mod _ (address : ℕ) (aligned : address % 4096 ≡ 0) (fits : address < 2 ^ 52) where
+  no_bit : (i : ℕ) → 52 ≤ i → bit (ofNat 64 address) i ≡ false
+  no_bit i is_high =
+      bit-eq-test_bit _ i
+      ∙ test_bit_of_lt-two-pow 52 _ i (rw (toNat-ofNat_of_lt 64 address omega) fits) is_high
+
+  no_low : slice (ofNat 64 address) 0 12 ≡ 0 # 12
+  unfolding slice
+  no_low = ext _ _ (rw (toNat-zext, toNat-shr, toNat_ofNat 64 address, toNat-zero) omega)
+
+  is_root : Cr3-ofBits (ofNat 64 address) ≡ root_at address
+  unfolding Cr3-ofBits
+  is_root = rw (no_low, ← root_frame address, no_bit 61 omega, no_bit 62 omega) refl
+
+no_masked : (mask : Bits 12) → (0 # 12 != (0 # 12 &&& mask)) ≡ false
+no_masked mask =
+    let same : 0 # 12 ≡ (0 # 12 &&& mask) = same_bits _ _ λ i _. simp bitwise_rules refl in
+    ap (λ it. ! it) (beq_of_eq _ _ same)
+
+no_pae_table : (paging : Paging) → paging.efer.lma ≡ true → Paging.usesPae paging ≡ false
+unfolding Paging.usesPae
+no_pae_table paging is_long = rw is_long (and_false _)
+
+not_short :
+    (enabled pae high loose : Bool) → pae ≡ true → (enabled && ! pae && high && loose) ≡ false
+not_short enabled pae high loose has_pae = grind_qf
+
+mod _ {env : Environment} {regs : Regs} {memory : Contents} where
+  Wp-if_false : {A : Type 0} {Then : Post A} {test : Bool} {yes no : Sem A}
+      → test ≡ false
+      → Wp env no regs memory Then
+      → Wp env (if test then yes else no) regs memory Then
+  Wp-if_false fails runs = rw fails runs
+
+  Wp-checkPdptes : (paging : Paging) {Then : Post Unit}
+      → paging.efer.lma ≡ true
+      → paging.cr4.pae ≡ true
+      → Then tt regs memory
+      → Wp env (ControlReg.checkPdptes paging) regs memory Then
+  unfolding ControlReg.checkPdptes ControlReg.loadPdptes PageRoot.checkShortRoot PageRoot.pdptes
+      PageRoot.badPdptes PageRoot.keepPdptes Fault.gpIf
+  Wp-checkPdptes paging is_long has_pae rest = rw (no_pae_table paging is_long) (
+      Wp-bind (
+        Wp-when_false _ refl (
+          Wp-void (Wp-bind (Wp-bind (
+            Wp-quirk _ λ loose. Wp-when_false _ (not_short _ _ _ loose has_pae) (
+              Wp-bind (
+                Wp-pure _ (
+                  Wp-bind (Wp-bind (Wp-cpu (
+                    Wp-pure _ (
+                      Wp-bind (
+                        Wp-quirk _ λ _. Wp-bind (
+                          Wp-raiseIf _ refl (
+                            Wp-bind (
+                              Wp-Yields (Yields-showsIf refl _) (
+                                Wp-bind (
+                                  Wp-raiseIf _ refl (
+                                    Wp-bind (Wp-bind (Wp-regs (
+                                      Wp-when_false _ (and_false _)
+                                        (Wp-pure _ rest))))))))))))))))))))))))
+
+  Wp-keptLow : (root : Cr3) {Then : Post (Bits 12)}
+      → root.low ≡ 0 # 12
+      → Then (0 # 12) regs memory
+      → Wp env (ControlReg.keptLow root) regs memory Then
+  unfolding ControlReg.keptLow
+  Wp-keptLow root is_zero rest =
+      rw is_zero
+        (Wp-bind (Wp-regs (Wp-bind (Wp-Yields (Yields-showsIf (no_masked _) _) (Wp-pure _ rest)))))
+
+  Wp-reloadAfter : (change : Regs → Regs) (operation : TlbOp) {Then : Post Unit}
+      → ((any : Regs → Regs) → env.space.IsHarmless any)
+      → Then tt (change (change regs)) memory
+      → Wp env (ControlReg.reloadAfter change operation) regs memory Then
+  unfolding ControlReg.reloadAfter PageRoot.dropPdptes PageRoot.changeTlbAfter
+  Wp-reloadAfter change operation harmless rest =
+      let again = Wp-bind (
+        Wp-fence _ (
+          Wp-bind (
+            Wp-persist change (harmless _)
+              (Wp-bind (Wp-ask (Req.changeTlb _) tt λ _ _. Wp-serialize rest))))) in
+      Wp-bind (
+        Wp-fence _ (
+          Wp-bind (
+            Wp-ask (Req.changeTlb _) tt λ _ _. Wp-bind (
+              Wp-persist change (harmless _) (
+                Wp-bind (Wp-bind (Wp-regs
+                  (Wp-when_either (Wp-ask (Req.changeTlb _) tt λ _ _. again) again _))))))))
+
+  Wp-writeCr3 : (address : ℕ) {Then : Post Unit}
+      → SystemState regs
+      → ((any : Regs → Regs) → env.space.IsHarmless any)
+      → address % 4096 ≡ 0
+      → address < 2 ^ 52
+      → address < 2 ^ CpuModel-physBits env.cpu
+      → Then tt (with_root regs address) memory
+      → Wp env (ControlReg.writeCr3 (ofNat 64 address)) regs memory Then
+  unfolding ControlReg.writeCr3 Fault.gpIf Fault.mayGpIf
+  Wp-writeCr3 address system harmless aligned fits on_chip rest =
+      let below : (k : ℕ) → address < 2 ^ k → toNat (ofNat 64 address) < 2 ^ k =
+        λ k less. rw (toNat-ofNat_of_lt 64 address omega) less in
+      let in_range = λ (mask : Bits 64). no_high_bits (ofNat 64 address) 52 (below 52 fits) mask in
+      let exists = λ (mask : Bits 64). no_high_bits (ofNat 64 address) _ (below _ on_chip) mask in
+      rw (is_root address aligned fits) (
+        Wp-bind (Wp-cpu (Wp-bind (Wp-regs (Wp-bind (
+          Wp-raiseIf _ (rw (in_range _, exists _) refl) (
+            Wp-bind (
+              Wp-when_false _ (exists _) (
+                Wp-bind (
+                  Wp-if_false system.no_pcide (
+                    Wp-keptLow _ refl (
+                      Wp-bind (
+                        Wp-Yields (Yields-showsIf (no_pae_table _ system.is_long) _) (
+                          Wp-bind (
+                            Wp-checkPdptes _ system.is_long system.has_pae
+                              (Wp-reloadAfter _ _ harmless rest))))))))))))))))
+
+moved_same : (value : Bits 64) → (value ||| (value &&& Bits.ofFlags 64 [ (63, false) ])) ≡ value
+unfolding Bits.ofFlags
+moved_same value = same_bits _ _ λ i _. simp bitwise_rules grind_qf
+
+native_width : {regs : Regs}
+    → IsKernelState regs
+    → (value : Bits 64) → Size32Up-wrap (Regs-addressWidth regs) value ≡ value
+native_width is_kernel value = rw (IsKernelState-addressWidth is_kernel) (whole value)
+
+mod _ {env : Environment} {regs : Regs} {memory : Contents} (is_kernel : IsKernelState regs) where
+  Wp-movedToCr3 : (source : Gpr) {Then : Post (Bits 64)}
+      → regs.cr4.pcide ≡ false
+      → Then (Table.get regs.gpr source) regs memory
+      → Wp env (Privileged.movedToCr source ControlReg.cr3) regs memory Then
+  unfolding Privileged.movedToCr Privileged.readNative
+  Wp-movedToCr3 source no_pcide rest =
+      let value = Table.get regs.gpr source in
+      let same : (keeps : Bool)
+          → (Size32Up-wrap (Regs-addressWidth regs) value
+              ||| (value &&& Bits.ofFlags 64 [ (63, regs.cr4.pcide && keeps) ]))
+            ≡ value =
+        λ keeps. rw (native_width is_kernel value, no_pcide) (moved_same value) in
+      Wp-bind (Wp-regs (Wp-bind (
+        Wp-quirk _ λ keeps. Wp-bind (Wp-bind (Wp-regs (Wp-bind
+            (Wp-gpr _ (Wp-pure _ (Wp-bind (Wp-gpr _ (Wp-pure _ (rw (same keeps) rest))))))))))))
+
+mod _ {layout : Layout} {profile : Profile} {cpu : CpuModel} {rest : Regs} {core : Core stub}
+    {next : ℕ} where
+  Wp-writeRoot :
+      {start regs : Regs} (starts : IsKernelState start) {memory : Contents} (address : ℕ)
+      {Then : Post Unit}
+      → SystemState regs
+      → address % 4096 ≡ 0
+      → address < 2 ^ 52
+      → address < 2 ^ CpuModel-physBits cpu
+      → Then tt (with_root regs address) memory
+      → Wp
+          (env_of layout profile cpu start starts)
+          (ControlReg.writeCr3 (ofNat 64 address))
+          regs memory Then
+  unfolding env_of kernel_space
+  Wp-writeRoot starts address system aligned fits on_chip rest =
+      Wp-writeCr3 address system (λ _. tt) aligned fits on_chip rest
+
+  -- The new root is `address`. The general registers stay, and the flags are lost.
+  pub load_root : {n : ℕ} {source : Gpr} (address : ℕ)
+      → SystemState rest
+      → IsRegister n source
+      → core.gpr n ≡ address
+      → address % 4096 ≡ 0
+      → address < 2 ^ 52
+      → address < 2 ^ CpuModel-physBits cpu
+      → Gives layout profile cpu
+          (I.privileged (S.movToCr ControlReg.cr3 source))
+          rest core next
+          (with_root rest address)
+          (set_flags core lost)
+          next
+  unfolding Privileged.raisesUd Privileged.execWith Privileged.SystemAccess-direct ControlReg.write
+      fixed_part
+  load_root {source} address system is_register has_address aligned fits on_chip is_kernel =
+      changes layout profile cpu _ (root_kernel address is_kernel)
+        (λ start starts regs memory same represents.
+          let here = SystemState_of_fixed regs same system in
+          let value : Table.get regs.gpr source ≡ ofNat 64 address =
+            eq-ofNat _ address (Represents-IsRegister represents is_register ∙ has_address) in
+          Wp-privileged _ here (Yields-pure refl) (
+            Wp-bind (
+              Wp-movedToCr3 (Represents_is_kernel represents) source here.no_pcide (
+                rw value (
+                  Wp-bind (
+                    Wp-writeRoot starts address here aligned fits on_chip (
+                      Wp-clobberFlags source (
+                        carry {rest = rest} starts (root_kernel address is_kernel) same represents
+                          (ap (λ it. with_root it address) same) refl refl refl refl refl
+                          refl))))))))
+        is_kernel
+
+  -- `mov cr3, rsi`
+  pub load_root_from_rsi : (address : ℕ)
+      → SystemState rest
+      → core.gpr 6 ≡ address
+      → address % 4096 ≡ 0
+      → address < 2 ^ 52
+      → address < 2 ^ CpuModel-physBits cpu
+      → Gives layout profile cpu instr_39 rest core next
+          (with_root rest address)
+          (set_flags core lost)
+          next
+  load_root_from_rsi address system = load_root address system IsRegister-rsi
+
+  -- `mov cr3, rax`
+  pub load_root_from_rax : (address : ℕ)
+      → SystemState rest
+      → core.gpr 0 ≡ address
+      → address % 4096 ≡ 0
+      → address < 2 ^ 52
+      → address < 2 ^ CpuModel-physBits cpu
+      → Gives layout profile cpu instr_108 rest core next
+          (with_root rest address)
+          (set_flags core lost)
+          next
+  load_root_from_rax address system = load_root address system IsRegister-rax
+
+  -- ## Reading the address of the last page fault
+
+  -- `mov rax, cr2`
+  pub read_fault_address :
+      SystemState rest
+      → Gives layout profile cpu instr_90 rest core next rest
+          (set_flags (set_gpr core 0 (toNat rest.cr2)) lost)
+          next
+  unfolding Privileged.raisesUd Privileged.execWith Privileged.SystemAccess-direct ControlReg.shown
+      ControlReg.read Privileged.writeNative
+  read_fault_address system is_kernel =
+      changes layout profile cpu _ is_kernel
+        (λ start starts regs memory same represents.
+          let here =
+            carry {rest = rest} starts is_kernel same represents same refl refl refl refl refl
+              refl in
+          let value : toNat (Size32Up-wrap (Regs-addressWidth regs) regs.cr2) ≡ toNat rest.cr2 =
+            ap toNat (native_width (Represents_is_kernel represents) _)
+            ∙ ap toNat (same_cr2 same) in
+          Wp-privileged _ (SystemState_of_fixed regs same system) (Yields-pure refl) (
+            Wp-bind (Wp-bind (Wp-regs (
+              Wp-pure _ (
+                Wp-bind (Wp-bind (Wp-regs (
+                  Wp-setGpr _ _ (
+                    Wp-clobberFlags Gpr.rax
+                      (Represents-with_gpr here IsRegister-rax _ value)))))))))))
+        is_kernel
+
+-- ## Loading the null selector
+
+-- The segments that such a move may load here. SS is not among them.
+pub data IsDataSegment : LoadableSeg → Type 0 where
+  ds : IsDataSegment LoadableSeg.ds
+  es : IsDataSegment LoadableSeg.es
+  fs : IsDataSegment LoadableSeg.fs
+  gs : IsDataSegment LoadableSeg.gs
+
+abbrev pub base_of : Regs → LoadableSeg → Bits 64
+base_of regs LoadableSeg.ds = regs.ds.base
+base_of regs LoadableSeg.es = regs.es.base
+base_of regs LoadableSeg.fs = regs.fs.base
+base_of regs LoadableSeg.gs = regs.gs.base
+base_of regs LoadableSeg.ss = regs.ss.base
+
+abbrev pub with_segment : Regs → LoadableSeg → Segment → Regs
+with_segment regs LoadableSeg.ds segment = record regs { user.ds = segment }
+with_segment regs LoadableSeg.es segment = record regs { user.es = segment }
+with_segment regs LoadableSeg.fs segment = record regs { user.fs = segment }
+with_segment regs LoadableSeg.gs segment = record regs { user.gs = segment }
+with_segment regs LoadableSeg.ss segment = record regs { user.ss = segment }
+
+-- What a null selector loads. Only the base may differ between processors.
+abbrev pub null_segment : (base : Bits 64) → Segment
+null_segment base = record (Segment.null ring0) { base = base }
+
+pub null_selector : (base : Bits 64) → Selector-toBits (null_segment base).selector ≡ 0 # 16
+unfolding Segment.null Selector-null Selector-toBits BitVec.toNat BitVec.ofNat BitVec.append
+    Bits.ofBool
+null_selector base = refl
+
+pub null_unreadable : (base : Bits 64) → Segment.readable (null_segment base) ≡ false
+unfolding Segment.null Segment.readable
+null_unreadable base = refl
+
+pub segment_kernel : {regs : Regs} (which : LoadableSeg) (segment : Segment)
+    → IsKernelState regs
+    → IsKernelState (with_segment regs which segment)
+unfolding Regs-mode Regs-inUserMode Regs-in8086Mode Regs-inRealMode Regs-inV86Mode Regs-trapPending
+    Regs-cetControl Regs-shadowEnabled Regs-shadowActive Regs-tracking
+segment_kernel LoadableSeg.ds _ is_kernel = assumption
+segment_kernel LoadableSeg.es _ is_kernel = assumption
+segment_kernel LoadableSeg.fs _ is_kernel = assumption
+segment_kernel LoadableSeg.gs _ is_kernel = assumption
+segment_kernel LoadableSeg.ss _ is_kernel = assumption
+
+pub segment_system : {regs : Regs} (which : LoadableSeg) (segment : Segment)
+    → SystemState regs
+    → SystemState (with_segment regs which segment)
+segment_system LoadableSeg.ds _ system = assumption
+segment_system LoadableSeg.es _ system = assumption
+segment_system LoadableSeg.fs _ system = assumption
+segment_system LoadableSeg.gs _ system = assumption
+segment_system LoadableSeg.ss _ system = assumption
+
+pub segment_plain : {regs : Regs} (which : LoadableSeg) (segment : Segment)
+    → Regs-runsPlainly (with_segment regs which segment) ≡ Regs-runsPlainly regs
+unfolding Regs-runsPlainly Regs-mutesBreakpoints
+segment_plain LoadableSeg.ds _ = refl
+segment_plain LoadableSeg.es _ = refl
+segment_plain LoadableSeg.fs _ = refl
+segment_plain LoadableSeg.gs _ = refl
+segment_plain LoadableSeg.ss _ = refl
+
+-- The segment is null now, with base 0 or the old one. All else is as before.
+pub record Nulled (which : LoadableSeg) (rest : Regs) (core : Core stub) (next : ℕ) (new : Regs)
+    (after : Core stub) (at : ℕ) : Type 0 where
+  pub base : Bits 64
+  pub zero_or_old : (base ≡ 0 # 64) ⊎ (base ≡ base_of rest which)
+  pub is_new : new ≡ with_segment rest which (null_segment base)
+  pub same_core : after ≡ core
+  pub same_next : at ≡ next
+
+mod _ {env : Environment} {regs : Regs} {memory : Contents} where
+  Wp-nullBase : (choice : Choice) (old : Bits 64) {Then : Post (Bits 64)}
+      → ((base : Bits 64) → (base ≡ 0 # 64) ⊎ (base ≡ old) → Then base regs memory)
+      → Wp env (SegmentLoad.nullBase choice old (0 # 64)) regs memory Then
+  unfolding SegmentLoad.nullBase
+  Wp-nullBase choice old rest = Wp-bind (
+      Wp-quirk _ λ _. Wp-bind (Wp-cpu (
+          Wp-if _
+            (λ _. Wp-bind (
+              Wp-shows _ (elim [
+                | true ↦ Wp-pure _ (rest old (inr refl))
+                | false ↦ Wp-pure _ (rest (0 # 64) (inl refl))
+              ])))
+            λ _. Wp-pure _ (rest (0 # 64) (inl refl)))))
+
+  -- The old base is that of the segment before the load.
+  Wp-loadData : (segment : Seg) {Then : Post Segment}
+      → ((base : Bits 64)
+          → (base ≡ 0 # 64) ⊎ (base ≡ (Regs.segment regs segment).base)
+          → Then (null_segment base) regs memory)
+      → Wp env (SegmentLoad.loadData segment (Selector-null ring0)) regs memory Then
+  unfolding SegmentLoad.loadData Selector-null Selector-isNull BitVec.toNat BitVec.ofNat
+  Wp-loadData segment rest = Wp-bind (Wp-regs (Wp-bind (Wp-regs (Wp-bind
+        (Wp-nullBase _ _ λ base from_where. Wp-pure _ (rest base from_where))))))
+
+null_of_zero :
+    (value : ℕ) → value % 2 ^ 16 ≡ 0 → Selector-ofBits (ofNat 16 value) ≡ Selector-null ring0
+null_of_zero value is_zero = rw (ofNat_congr 16 value 0 is_zero) zero_selector
+  where
+    zero_selector : Selector-ofBits (0 # 16) ≡ Selector-null ring0
+    zero_selector =
+        unfold Selector-ofBits Selector-null Bits.slice Bits.zext Bits.bit BitVec.getLsbD
+          BitVec.setWidth BitVec.◌>>>◌ BitVec.toNat BitVec.ofNat in
+        refl
+
+not_8086 : {regs : Regs} → IsKernelState regs → SystemState regs → Regs-in8086Mode regs ≡ false
+unfolding Regs-in8086Mode Regs-inRealMode Regs-inV86Mode
+not_8086 is_kernel system = rw (is_kernel.is_long_mode, system.is_protected) refl
+
+not_ss : {which : LoadableSeg} → IsDataSegment which → (LoadableSeg-seg which == Seg.ss) ≡ false
+unfolding LoadableSeg-seg
+not_ss IsDataSegment.ds = refl
+not_ss IsDataSegment.es = refl
+not_ss IsDataSegment.fs = refl
+not_ss IsDataSegment.gs = refl
+
+base_same : {which : LoadableSeg} (regs : Regs)
+    → IsDataSegment which
+    → (Regs.segment regs (LoadableSeg-seg which)).base ≡ base_of regs which
+unfolding LoadableSeg-seg Regs.segment
+base_same _ IsDataSegment.ds = refl
+base_same _ IsDataSegment.es = refl
+base_same _ IsDataSegment.fs = refl
+base_same _ IsDataSegment.gs = refl
+
+base_kept : {which : LoadableSeg} {one other : Regs}
+    → IsDataSegment which
+    → fixed_part one ≡ fixed_part other
+    → base_of one which ≡ base_of other which
+unfolding fixed_part
+base_kept IsDataSegment.ds same = ap (λ (it : Regs). it.ds.base) same
+base_kept IsDataSegment.es same = ap (λ (it : Regs). it.es.base) same
+base_kept IsDataSegment.fs same = ap (λ (it : Regs). it.fs.base) same
+base_kept IsDataSegment.gs same = ap (λ (it : Regs). it.gs.base) same
+
+set_same : {which : LoadableSeg} (regs : Regs) (segment : Segment)
+    → IsDataSegment which
+    → Regs.setSegment regs (LoadableSeg-seg which) segment ≡ with_segment regs which segment
+unfolding LoadableSeg-seg Regs.setSegment
+set_same _ _ IsDataSegment.ds = refl
+set_same _ _ IsDataSegment.es = refl
+set_same _ _ IsDataSegment.fs = refl
+set_same _ _ IsDataSegment.gs = refl
+
+mod _ {layout : Layout} {profile : Profile} {cpu : CpuModel} {rest : Regs} {core : Core stub}
+    {next : ℕ} where
+  carry_segment : {which : LoadableSeg}
+      → IsDataSegment which
+      → {start : Regs} (starts : IsKernelState start) (is_kernel : IsKernelState rest)
+        (segment : Segment) {regs : Regs} {memory : Contents}
+      → fixed_part regs ≡ fixed_part rest
+      → Represents view (env_of layout profile cpu start starts) core next regs memory
+      → Represents view
+          (env_of layout profile cpu
+            (with_segment rest which segment)
+            (segment_kernel which segment is_kernel))
+          core next
+          (with_segment regs which segment)
+          memory
+  unfolding fixed_part
+  carry_segment IsDataSegment.ds starts is_kernel segment same represents =
+      carry {rest = rest} starts (segment_kernel _ _ is_kernel) same represents
+        (ap (λ it. with_segment it LoadableSeg.ds segment) same) refl refl refl refl refl refl
+  carry_segment IsDataSegment.es starts is_kernel segment same represents =
+      carry {rest = rest} starts (segment_kernel _ _ is_kernel) same represents
+        (ap (λ it. with_segment it LoadableSeg.es segment) same) refl refl refl refl refl refl
+  carry_segment IsDataSegment.fs starts is_kernel segment same represents =
+      carry {rest = rest} starts (segment_kernel _ _ is_kernel) same represents
+        (ap (λ it. with_segment it LoadableSeg.fs segment) same) refl refl refl refl refl refl
+  carry_segment IsDataSegment.gs starts is_kernel segment same represents =
+      carry {rest = rest} starts (segment_kernel _ _ is_kernel) same represents
+        (ap (λ it. with_segment it LoadableSeg.gs segment) same) refl refl refl refl refl refl
+
+  as_rest : (is_kernel : IsKernelState rest) {regs : Regs} {memory : Contents}
+      → Represents view (env_of layout profile cpu rest is_kernel) core next regs memory
+      → fixed_part regs ≡ fixed_part rest
+  unfolding env_of
+  as_rest _ represents = represents.same_fixed
+
+  from_start :
+      (is_kernel : IsKernelState rest) {start : Regs} (starts : IsKernelState start) {regs : Regs}
+      {memory : Contents}
+      → fixed_part start ≡ fixed_part rest
+      → Represents view (env_of layout profile cpu rest is_kernel) core next regs memory
+      → Represents view (env_of layout profile cpu start starts) core next regs memory
+  from_start is_kernel starts same represents =
+      let like_rest = as_rest is_kernel represents in
+      carry {rest = rest} is_kernel starts like_rest represents (like_rest ∙ sym same)
+        (same_xcr0 same) refl refl refl refl refl
+
+  -- `mov ds, eax` and the like, when the low 16 bits of EAX are zero.
+  pub load_null : {which : LoadableSeg}
+      → IsDataSegment which
+      → SystemState rest
+      → core.gpr 0 % 2 ^ 16 ≡ 0
+      → Effect layout profile cpu
+          (I.segment (G.movToSeg which (O.RegMem.reg (O.Reg.low Gpr.rax))))
+          rest core next
+          (Nulled which rest core next)
+  unfolding dispatch exec Instr-unit SegmentInstr.run LoadableSeg-moveFrom LoadableSeg-loadAlone
+      LoadableSeg-load SegmentLoad.setSegment RegMem-read readReg
+  load_null {which} is_data system is_null is_kernel start starts regs memory same represents =
+      let here = from_start is_kernel starts same represents in
+      let like_rest = as_rest is_kernel represents in
+      let selector : Selector-ofBits (ofNat 16 (core.gpr 0)) ≡ Selector-null ring0 =
+        null_of_zero _ is_null in
+      let current = Represents_is_kernel here in
+      Wp-bind (
+        CanEnter-general _ (
+          Wp-bind (Wp-startRegs (Wp-bind (
+            Wp-quirk _ λ loose. rw (not_ss is_data) (
+              Wp-bind (
+                Wp-pure false (
+                  Wp-bind (Wp-regs (Wp-bind (
+                    Wp-when_false _ refl (
+                      Wp-bind (Wp-bind (
+                        Wp-readGpr Size.b16 here IsRegister-rax refl (
+                          Wp-pure _ (
+                            rw selector (
+                              Wp-bind (Wp-bind (Wp-regs (Wp-bind (
+                                Wp-if_false
+                                  (not_8086 current (SystemState_of_fixed regs like_rest system))
+                                  (Wp-loadData _ λ base from_where. Wp-bind (
+                                    Wp-modifyRegs _ (
+                                      Wp-bind (Wp-regs (
+                                        Wp-when_false _ refl (
+                                          Wp-when_false _ refl
+                                            (with_segment rest which (null_segment base), core,
+                                              next, segment_kernel which _ is_kernel,
+                                              record {
+                                                base = base;
+                                                zero_or_old = elim from_where [
+                                                  | inl zero ↦ inl zero
+                                                  | inr old ↦ inr (
+                                                      old
+                                                      ∙ base_same regs is_data
+                                                      ∙ base_kept is_data like_rest)
+                                                ];
+                                                is_new = refl;
+                                                same_core = refl;
+                                                same_next = refl;
+                                              },
+                                              rw (set_same regs (null_segment base) is_data) (
+                                                carry_segment is_data starts is_kernel
+                                                  (null_segment base) like_rest
+                                                  here)))))))))))))))))))))))))))))
+
+  -- `mov ds, eax`
+  pub load_null_ds :
+      SystemState rest
+      → core.gpr 0 % 2 ^ 16 ≡ 0
+      → Effect layout profile cpu instr_112 rest core next (Nulled LoadableSeg.ds rest core next)
+  load_null_ds = load_null IsDataSegment.ds
+
+  -- `mov es, eax`
+  pub load_null_es :
+      SystemState rest
+      → core.gpr 0 % 2 ^ 16 ≡ 0
+      → Effect layout profile cpu instr_113 rest core next (Nulled LoadableSeg.es rest core next)
+  load_null_es = load_null IsDataSegment.es
+
+  -- `mov fs, eax`
+  pub load_null_fs :
+      SystemState rest
+      → core.gpr 0 % 2 ^ 16 ≡ 0
+      → Effect layout profile cpu instr_114 rest core next (Nulled LoadableSeg.fs rest core next)
+  load_null_fs = load_null IsDataSegment.fs
+
+  -- `mov gs, eax`
+  pub load_null_gs :
+      SystemState rest
+      → core.gpr 0 % 2 ^ 16 ≡ 0
+      → Effect layout profile cpu instr_115 rest core next (Nulled LoadableSeg.gs rest core next)
+  load_null_gs = load_null IsDataSegment.gs

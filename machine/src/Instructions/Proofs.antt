@@ -1,0 +1,13 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+-- Changed by the kernel-rattle Authors: these are the rules for code at privilege level 0, and Rattle has them for user code.
+
+-- The rules, from single operands up to a whole cycle.
+
+pub mod Registers
+pub mod Addresses
+pub mod Operands
+pub mod Jumps
+pub mod Checks
+pub mod Fetching
+pub mod Cycle

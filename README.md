@@ -14,7 +14,7 @@
   <a href="#what-is-proved"><img src="https://img.shields.io/badge/proofs-machine--checked-brightgreen" alt="proofs: machine-checked" /></a>
   <img src="https://img.shields.io/badge/open%20goals-none-brightgreen" alt="open goals: none" />
   <a href="#what-is-assumed"><img src="https://img.shields.io/badge/assumes-12%20hardware%20contracts-yellow" alt="assumes: 12 hardware contracts" /></a>
-  <a href="#tests"><img src="https://img.shields.io/badge/ways%20to%20break%20out-88%20tried%2C%20none%20works-blue" alt="ways to break out: 88 tried, none works" /></a>
+  <a href="#tests"><img src="https://img.shields.io/badge/ways%20to%20break%20out-89%20tried%2C%20none%20works-blue" alt="ways to break out: 89 tried, none works" /></a>
   <a href="SECURITY.md"><img src="https://img.shields.io/badge/status-research%2C%20unaudited-orange" alt="status: research, unaudited" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-a42e2b?logo=gnu&amp;logoColor=white" alt="license: GPL-3.0" /></a>
 </p>
@@ -62,8 +62,11 @@ job 3
 > **Files and pipes:** `open`, `read`, `write`, `lseek`, `rename`, `mkdir`, `unlink`, `getdents64`, `dup`, `pipe` and the calls on
 > memory do what a written specification says. A write changes no other file, and a pipe gives every byte once, in order.
 > **No surprises:** no system call panics or runs forever, whatever the program passes, and no memory is ever lost.
-> **Assumed, not proved:** about 530 instructions of assembly, which start the processor, enter and leave user mode and
-> reach the devices. Their twelve contracts are axioms of the verdict.
+> **The border, proved separately:** what the 144 instructions do that enter a program and come back, in
+> [`gate.S`](stub/gate.S), against a formal model of the x86-64 processor and down to their bytes. The program's general and
+> vector registers are saved and restored, it runs only in user mode and on its own tables, and the kernel comes back with its own. See [`machine`](machine/README.md).
+> **Assumed, not proved:** the other 460 instructions of assembly, which start the processor and reach the devices, and that a
+> program in user mode changes only the memory that its tables let it write. The twelve contracts of the assembly are axioms of the verdict.
 > **Trusted as in every Rattle program that calls foreign code:** the compiler's backend and the link, since such a
 > verdict is about the program before machine code.
 > **Only tested:** that the specification of a system call is what Linux does, that the timer comes, and that the disk
@@ -91,7 +94,8 @@ the one of Ubuntu's package `busybox-static`:
 ```bash
 git clone https://github.com/jiayaoqijia/kernel-rattle.git
 cd kernel-rattle
-bazel build //...                    # Checks the proofs, and prints the twelve contracts that the verdict assumes
+bazel build //...                    # Checks the proofs, and prints the twelve contracts that the verdict assumes. The first time
+                                     # it also checks the libraries for the processor's model
 
 ./shell.sh                           # A shell in this terminal. Ctrl-A and then x ends the machine
 ./shell.sh -c 'seq 5 | tac'          # One command
@@ -142,7 +146,7 @@ Apart who tables user after_tables after_user =
 
 ## What is assumed
 
-Rattle can't express instructions such as `iretq` or a load of `cr3`, so [`stub.S`](stub/stub.S) has them. The rest of the
+Rattle can't express instructions such as `iretq` or a load of `cr3`, so [`stub.S`](stub/stub.S) and [`gate.S`](stub/gate.S) have them. The rest of the
 kernel sees twelve functions with contracts, in [`machine.rt`](kernel/src/machine.rt). The one that matters most:
 
 ```rattle
@@ -170,7 +174,8 @@ written: the table of I/O ports was open, and a program could have used some of 
 ```mermaid
 flowchart TB
     p["Linux programs, unchanged:<br/>shell, tools, C programs<br/>(user mode)"]
-    s["stub.S: 530 instructions<br/>of assembly<br/>boot, enter, leave, timer, devices"]
+    s["gate.S: 144 instructions<br/>enter a program and come back"]
+    h["stub.S: 460 instructions<br/>of assembly: boot, clock, devices"]
     subgraph k["kernel in Rattle: proved"]
         m["programs: turns,<br/>fork, exec, wait, signals"] --> c["system calls"]
         m --> g["page tables<br/>and frames"]
@@ -187,11 +192,12 @@ flowchart TB
     s --> m
     m -->|"run, if the tables<br/>are confined"| s
     s -->|"iretq"| p
-    d -->|"request"| s
+    d -->|"request"| h
     classDef proved fill:#d3f9d8,stroke:#2b8a3e,color:#1b1b1b
     classDef trusted fill:#fff3bf,stroke:#e67700,color:#1b1b1b
     class m,c,f,g,l,i,v,d,t proved
-    class s trusted
+    class s proved
+    class h trusted
 ```
 
 **The kernel is an ordinary Rattle program.** It calls `machine_run`, gets back a frame of registers, answers, and picks who
@@ -261,12 +267,14 @@ About 130 numbers have an answer. The table has the ones that matter, with where
 | [`shell.sh`](tests/shell.sh) and [`bash.sh`](tests/bash.sh): scripts that use some 100 of the tools of Ubuntu's `busybox`, and one for `bash`, on Linux and here | The same output, errors, status and files |
 | [`ordinary.sh`](tests/ordinary.sh): a C program that uses much of its library, built with glibc and with musl, for fixed addresses and for any | All four say the same as on Linux |
 | [`terminal.py`](tests/terminal.py): somebody types into the shell, corrects a line, and stops a loop with Ctrl-C | As it should be |
-| [`hostile.sh`](tests/hostile.sh): a program that tries 88 ways to break out, such as reading the kernel, writing the page tables, stopping the timer, privileged instructions, signals that return into the kernel, and system calls with the kernel's addresses | Each ends as it should |
+| [`hostile.sh`](tests/hostile.sh): a program that tries 89 ways to break out, such as reading the kernel, writing the page tables, stopping the timer, privileged instructions, signals that return into the kernel, and system calls with the kernel's addresses | Each ends as it should |
 | [`random.sh`](tests/random.sh): programs that make thousands of system calls with random arguments, beside one that watches its own memory | 100 rounds: the kernel answers all, and the watcher sees nothing |
 | [`several.sh`](tests/several.sh): groups of up to eight programs that check their registers and memory while the timer interrupts them, look for each other's bytes in new memory, and use up all memory | 11 groups, nothing seen, and only the greedy ones end |
 | [`compare.sh`](tests/compare.sh) and [`pipes.sh`](tests/pipes.sh): Rattle's `hello`, `cat`, `head`, `quadratic` and the zlib example's programs, alone and in pipelines of up to eight | Same output and status in all 28 runs and 11 pipelines |
 | [`disk.sh`](tests/disk.sh): programs and the shell copy, move and remove files on FAT12, FAT16 and FAT32 volumes. Then Linux checks the volume, mounts it and compares | 124 runs: the same files as on Linux, and nothing found by `fsck.fat` |
-| 79 bugs planted in the kernel, one at a time | The prover refused each |
+| [`nmi.py`](tests/nmi.py): non-maskable interrupts all the while a program makes system calls with a stack pointer that nothing may use | Some 150,000, and nobody notices |
+| [`gate.py`](tests/gate.py): the bytes and addresses of `gate.S` in the built kernel | The ones that the proofs are about |
+| 79 bugs planted in the kernel, and 22 in `gate.S`, one at a time | The provers refused each |
 
 ## Limits
 
@@ -283,6 +291,7 @@ About 130 numbers have an answer. The table has the ones that matter, with where
 - A buffer has to be the program's as a whole: where Linux copies a part and then stops, this kernel gives `EFAULT` and
   changes nothing.
 - Nothing is proved about time, about what a program can learn from timing, or about the processor's speculation.
+- The proofs about `gate.S` are about a model of the processor, one instruction after the other. [`machine`](machine/README.md) lists what they rest on.
 
 ## License
 

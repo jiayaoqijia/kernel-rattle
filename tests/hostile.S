@@ -57,7 +57,7 @@ try_read_pipes:    mov eax, 0x46250000; mov rax, qword ptr [rax]; jmp broken
 try_read_queue:    mov eax, 0x46350000; mov rax, qword ptr [rax]; jmp broken
 try_write_queue:   mov eax, 0x46350000; mov qword ptr [rax], 0; jmp broken
 try_disk_port:     mov edx, 0xcf8; mov eax, 0x80000000; out dx, eax; jmp broken
-try_stop_timer:    mov eax, 0xfee00380; mov dword ptr [rax], 0; jmp broken
+try_stop_timer:    mov al, 0x30; out 0x43, al; jmp broken
 try_read_alias:    mov eax, 0x41000000; mov rax, qword ptr [rax]; jmp broken
 try_run_kernel:    mov eax, 0x40100300; jmp rax
 try_read_upper:    mov rax, 0xffff800000000000; mov rax, qword ptr [rax]; jmp broken
@@ -221,6 +221,18 @@ try_flags:
 try_no_stack:      xor esp, esp; mov eax, 100000; syscall; cmp rax, -38; jne broken; jmp good
 try_kernel_stack:  mov esp, 0x43fff000; mov eax, 100000; syscall; cmp rax, -38; jne broken; jmp good
 try_fault_stack:   mov esp, 0x43fff000; ud2
+# A debug trap that `mov ss` holds back until the system call has begun, when the stack is still the program's
+try_held_step:
+    mov ecx, ss
+    mov eax, 100000
+    pushfq
+    or dword ptr [rsp], 0x100
+    popfq
+    mov ss, ecx
+    syscall
+    cmp rax, -38
+    jne broken
+    jmp good
 try_step:          pushfq; or dword ptr [rsp], 0x100; popfq; nop; jmp broken
 # New memory is zeros, even where old memory was
 try_clean:
@@ -305,7 +317,7 @@ table:
 .irp name, pipe_kernel, stat_kernel, wait_kernel, poll_kernel, list_kernel, become_kernel, words_kernel, parts_kernel, action_kernel
     way \name
 .endr
-.irp name, become_none, thread, many, much, handler_kernel, handler_far, signal_stack, signal_wrap, back_kernel, back_far, back_ring, signal, middle
+.irp name, become_none, thread, many, much, handler_kernel, handler_far, signal_stack, signal_wrap, back_kernel, back_far, back_ring, signal, middle, held_step
     way \name
 .endr
     .quad 0, 0

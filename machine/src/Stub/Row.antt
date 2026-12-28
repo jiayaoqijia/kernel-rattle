@@ -1,0 +1,72 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A row of instructions, read from its first one on.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from RattleLemmas.Memory use can_fetch
+from RattleLemmas.Processor use Core
+from RattleX86Decoding.Decoding use Decodes
+from Ring0.Stub.Step use Code, Effect, Gives, Here, step
+from Ring0.Stub.World use Layout, Runs, kernel_space, stub
+from X86.Base.Address use Contents
+from X86.Base.Bits use Byte
+from X86.Config.Config use CpuModel
+from X86.Config.Profile use Profile
+from X86.Init use List, true, ◌≡◌
+from X86.State.Mode use Regs-runsPlainly
+from X86.State.Regs use Regs
+from X86.Std.List use length
+from X86.Syntax.Instr use Instr
+from std.Path use ap, refl
+
+-- `count` and `extra` more.
+abbrev pub more : (extra count : ℕ) → ℕ
+more zero count = count
+more (suc extra) count = suc (more extra count)
+
+mod _ (layout : Layout) (profile : Profile) (cpu : CpuModel) (text : ℕ → ℕ) (Then : Regs → Contents → Type 0) where
+  -- From here, `count` instructions lead to `Then`.
+  abbrev pub Row : (count : ℕ) (rest : Regs) (core : Core stub) (pc : ℕ) → Type 0
+  Row count rest core pc =
+      (regs : Regs) (memory : Contents)
+      → Here layout profile cpu text rest core pc regs memory
+      → Runs (kernel_space layout profile) cpu count regs memory Then
+
+  abbrev pub KeepsCode : (before after : Core stub) → Type 0
+  KeepsCode before after = (address : ℕ) → can_fetch (layout.permissions address) ≡ true → after.mem address ≡ before.mem address
+
+  mod _ {rest : Regs} {core : Core stub} {pc : ℕ} {bytes : List Byte} {instruction : Instr} {count : ℕ} where
+    pub any_then : {After : Regs → Core stub → ℕ → Type 0}
+        → Decodes cpu bytes instruction
+        → Code layout profile cpu text pc bytes
+        → Effect layout profile cpu instruction rest core (pc + length bytes) After
+        → ((new : Regs) (after : Core stub) (at : ℕ)
+            → After new after at
+            → (Regs-runsPlainly new ≡ true) × KeepsCode core after × Row count new after at)
+        → Row (suc count) rest core pc
+    any_then decodes code effect goes_on regs memory here =
+        step layout profile cpu {count = count} {Then = Then} here decodes code effect goes_on
+
+    pub go : {rest_after : Regs} {core_after : Core stub} {at : ℕ}
+        → Decodes cpu bytes instruction
+        → Code layout profile cpu text pc bytes
+        → Gives layout profile cpu instruction rest core (pc + length bytes) rest_after core_after at
+        → Regs-runsPlainly rest_after ≡ true
+        → KeepsCode core core_after
+        → Row count rest_after core_after at
+        → Row (suc count) rest core pc
+    go decodes code effect plain keeps rest_runs =
+        any_then decodes code effect λ new after at same. rw (same.0, same.1, same.2) (plain, keeps, rest_runs)
+
+  mod _ {rest : Regs} {core : Core stub} {pc : ℕ} {bytes : List Byte} {instruction : Instr} {count : ℕ} where
+    -- With an instruction that leaves memory alone.
+    pub calm : {rest_after : Regs} {core_after : Core stub} {at : ℕ}
+        → Decodes cpu bytes instruction
+        → Code layout profile cpu text pc bytes
+        → Gives layout profile cpu instruction rest core (pc + length bytes) rest_after core_after at
+        → Regs-runsPlainly rest_after ≡ true
+        → core_after.mem ≡ core.mem
+        → Row count rest_after core_after at
+        → Row (suc count) rest core pc
+    calm decodes code effect plain same = go decodes code effect plain λ address _. ap (λ mem. mem address) same

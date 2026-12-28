@@ -27,5 +27,6 @@ check $none give_kernel give_tables show_kernel show_wrap show_over give_code op
 check 132 undefined fault_stack
 check 136 divide
 check 139 step
+check 139 held_step # QEMU traps before the system call. A processor that holds the trap back would end this with 0
 echo "$n ways, $bad of them wrong"
 [ $bad = 0 ]

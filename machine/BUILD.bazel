@@ -1,0 +1,16 @@
+load("@rattle//bazel:antt.bzl", "antt_library")
+
+# What `../stub/gate.S` does, proved against the formal model of the processor that Rattle uses.
+antt_library(
+    name = "machine",
+    jobs = 8,
+    deps = [
+        "@rattle//compiler/backend/refinement/model/arithmetic",
+        "@rattle//compiler/backend/refinement/model/decoding",
+        "@rattle//compiler/backend/refinement/model/source:x86",
+        "@rattle//compiler/backend/refinement/model/words",
+        "@rattle//compiler/base/lists",
+        "@rattle//compiler/lemmas",
+        "@rattle//logic/semantics/language",
+    ],
+)

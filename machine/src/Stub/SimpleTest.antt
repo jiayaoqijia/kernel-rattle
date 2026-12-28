@@ -1,0 +1,200 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The rules of `Simple`, used for one instruction of `gate.S` of each form, as `Listing` writes them.
+
+from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from RattleLemmas.Processor use Core, load, set_flags, set_gpr, store
+from Ring0.Execution.User use IsFlat
+from Ring0.Stub.Listing use
+    instr_0, instr_1, instr_10, instr_11, instr_116, instr_12, instr_123, instr_125, instr_126,
+    instr_13, instr_17, instr_18, instr_19, instr_20, instr_21, instr_27, instr_31, instr_33,
+    instr_36, instr_40, instr_41, instr_43, instr_44, instr_5, instr_62, instr_64, instr_69,
+    instr_76, instr_79, instr_80, instr_84
+from Ring0.Stub.Simple use
+    add_imm32, add_reg64, and_imm32, cld, cmp_imm64, cmp_mem8, forwards, imul_imm32, is_fixed,
+    is_off, is_rax, is_rbx, is_rcx, is_rdi, is_rdx, is_rsi, is_rsp, jae_not_taken, jae_taken,
+    je_not_taken, je_taken, jmp, jne_not_taken, jne_taken, lost, mov_imm32, mov_load32, mov_load64,
+    mov_reg64, mov_store64, mov_store_imm64, mov_store_imm8, nop, or_imm32, out_imm8, pop_reg,
+    push_imm, push_mem, push_reg, ret, shl_imm32, test_mem8, xor_self32
+from Ring0.Stub.Step use Gives
+from Ring0.Stub.World use Layout, stub
+from X86.Base.Bits use
+from X86.Config.Config use CpuModel
+from X86.Config.Profile use Profile
+from X86.Init use false, some, true, ◌#◌, ◌≡◌
+from X86.State.Regs use Regs
+from X86.Syntax.Instr use Instr
+from native.Bool use eqb, ltb
+from std.Path use refl
+
+mod _ (layout : Layout) (profile : Profile) (cpu : CpuModel) {rest : Regs} {core : Core stub} where
+  abbrev Does : Instr → (next : ℕ) (rest_after : Regs) (after : Core stub) (at : ℕ) → Type 0
+  Does instruction next rest_after after at =
+      Gives layout profile cpu instruction rest core next rest_after after at
+
+  -- cmp rsi, imm
+  test_0 : (next : ℕ)
+      → Does instr_0 next rest
+          (set_flags core (record {
+            zf = some (eqb (core.gpr 6) 0x44000000);
+            cf = some (ltb (core.gpr 6) 0x44000000);
+          }))
+          next
+  test_0 _ = cmp_imm64 layout profile cpu 0x44000000 is_rsi
+
+  test_1 : core.flags.zf ≡ some false → Does instr_1 0x4010010d rest core 0x40100660
+  test_1 differs = jne_taken layout profile cpu 1363 differs refl omega
+
+  test_1_not : core.flags.zf ≡ some true → Does instr_1 0x4010010d rest core 0x4010010d
+  test_1_not same = jne_not_taken layout profile cpu 1363 same
+
+  test_5 : (next : ℕ) → core.flags.cf ≡ some true → Does instr_5 next rest core next
+  test_5 _ below = jae_not_taken layout profile cpu 1340 below
+
+  test_5_taken : core.flags.cf ≡ some false → Does instr_5 0x40100124 rest core 0x40100660
+  test_5_taken above = jae_taken layout profile cpu 1340 above refl omega
+
+  test_10 : (next old : ℕ)
+      → load core 1 ((core.gpr 4 + 8) % 2 ^ 64) ≡ some old
+      → Does instr_10 next rest
+          (set_flags core (record { zf = some (eqb old 0); cf = some (ltb old 0) }))
+          next
+  test_10 _ _ loads = cmp_mem8 layout profile cpu 0 (is_off IsFlat.ss 8 is_rsp) loads
+
+  test_11 : core.flags.zf ≡ some true → Does instr_11 0x40100145 rest core 0x4010015a
+  test_11 same = je_taken layout profile cpu 21 same refl omega
+
+  test_11_not : (next : ℕ) → core.flags.zf ≡ some false → Does instr_11 next rest core next
+  test_11_not _ differs = je_not_taken layout profile cpu 21 differs
+
+  test_12 : (next : ℕ) → Does instr_12 next rest (set_gpr core 0 48) next
+  test_12 _ = mov_imm32 layout profile cpu 48 is_rax
+
+  test_13 : (next : ℕ) → rest.cpl ≡ 0 # 2 → Does instr_13 next rest core next
+  test_13 _ at_zero = out_imm8 layout profile cpu 67 at_zero
+
+  test_17 : (next : ℕ)
+      → Does instr_17 next rest
+          (set_flags (set_gpr core 0 (core.gpr 1 * 0x203000 % 2 ^ 32)) lost)
+          next
+  test_17 _ = imul_imm32 layout profile cpu 0x203000 is_rax is_rcx
+
+  test_18 : (next : ℕ)
+      → Does instr_18 next rest
+          (set_flags (set_gpr core 6 ((core.gpr 6 + core.gpr 0) % 2 ^ 64)) lost)
+          next
+  test_18 _ = add_reg64 layout profile cpu is_rsi is_rax
+
+  test_19 : (next : ℕ)
+      → Does instr_19 next rest (set_flags (set_gpr core 1 (core.gpr 1 * 1024 % 2 ^ 32)) lost) next
+  test_19 _ = shl_imm32 layout profile cpu 10 is_rcx
+
+  test_20 : (next : ℕ)
+      → Does instr_20 next rest
+          (set_flags (set_gpr core 1 ((core.gpr 1 + 0x40206000) % 2 ^ 32)) lost)
+          next
+  test_20 _ = add_imm32 layout profile cpu 0x40206000 is_rcx
+
+  test_21 : (next top : ℕ) (after : Core stub)
+      → (core.gpr 4 + (2 ^ 64 - 8)) % 2 ^ 64 ≡ top
+      → store (set_gpr core 4 top) 8 top (core.gpr 3) ≡ some after
+      → Does instr_21 next rest after next
+  test_21 _ _ _ is_top stores = push_reg layout profile cpu is_rbx is_top stores
+
+  test_27 : (next : ℕ) (after : Core stub)
+      → store core 8 0x4020e468 (core.gpr 4) ≡ some after
+      → Does instr_27 next rest after next
+  test_27 _ _ stores =
+      mov_store64 layout profile cpu (is_fixed IsFlat.ds 0x4020e468 omega) is_rsp stores
+
+  test_31 : (next : ℕ) (after : Core stub)
+      → store core 1 0x4020e488 1 ≡ some after
+      → Does instr_31 next rest after next
+  test_31 _ _ stores =
+      mov_store_imm8 layout profile cpu 1 (is_fixed IsFlat.ds 0x4020e488 omega) stores
+
+  test_33 : (next : ℕ) → Does instr_33 next rest (set_flags (set_gpr core 2 0) lost) next
+  test_33 _ = xor_self32 layout profile cpu is_rdx
+
+  test_36 : (next value : ℕ)
+      → load core 4 ((core.gpr 7 + 168) % 2 ^ 64) ≡ some value
+      → Does instr_36 next rest (set_gpr core 0 value) next
+  test_36 _ _ loads = mov_load32 layout profile cpu is_rax (is_off IsFlat.ds 168 is_rdi) loads
+
+  test_40 : (next top : ℕ) (after : Core stub)
+      → (core.gpr 4 + (2 ^ 64 - 8)) % 2 ^ 64 ≡ top
+      → store (set_gpr core 4 top) 8 top 27 ≡ some after
+      → Does instr_40 next rest after next
+  test_40 _ _ _ is_top stores = push_imm layout profile cpu 27 is_top stores
+
+  test_41 : (next value top : ℕ) (after : Core stub)
+      → load core 8 ((core.gpr 7 + 56) % 2 ^ 64) ≡ some value
+      → (core.gpr 4 + (2 ^ 64 - 8)) % 2 ^ 64 ≡ top
+      → store (set_gpr core 4 top) 8 top value ≡ some after
+      → Does instr_41 next rest after next
+  test_41 _ _ _ _ loads is_top stores =
+      push_mem layout profile cpu (is_off IsFlat.ds 56 is_rdi) loads is_top stores
+
+  test_43 : (next : ℕ)
+      → Does instr_43 next rest
+          (set_flags (set_gpr core 0 (bit_and (core.gpr 0 % 2 ^ 32) 0xcd5)) lost)
+          next
+  test_43 _ = and_imm32 layout profile cpu 0xcd5 is_rax
+
+  test_44 : (next : ℕ)
+      → Does instr_44 next rest
+          (set_flags (set_gpr core 0 (bit_or (core.gpr 0 % 2 ^ 32) 0x202)) lost)
+          next
+  test_44 _ = or_imm32 layout profile cpu 0x202 is_rax
+
+  test_62 : (next value : ℕ)
+      → load core 8 ((core.gpr 7 + 40) % 2 ^ 64) ≡ some value
+      → Does instr_62 next rest (set_gpr core 7 value) next
+  test_62 _ _ loads = mov_load64 layout profile cpu is_rdi (is_off IsFlat.ds 40 is_rdi) loads
+
+  test_64 : (next old : ℕ)
+      → load core 1 0x4020e488 ≡ some old
+      → Does instr_64 next rest
+          (set_flags core (record { zf = some (eqb old 0); cf = some (ltb old 0) }))
+          next
+  test_64 _ _ loads = cmp_mem8 layout profile cpu 0 (is_fixed IsFlat.ds 0x4020e488 omega) loads
+
+  test_69 : (next : ℕ) → Does instr_69 next rest (set_gpr core 7 (core.gpr 4)) next
+  test_69 _ = mov_reg64 layout profile cpu is_rdi is_rsp
+
+  test_76 : (next : ℕ) (after : Core stub)
+      → store core 8 ((core.gpr 7 + 144) % 2 ^ 64) 256 ≡ some after
+      → Does instr_76 next rest after next
+  test_76 _ _ stores = mov_store_imm64 layout profile cpu 256 (is_off IsFlat.ds 144 is_rdi) stores
+
+  test_79 : Does instr_79 0x40100288 rest core 0x401002d4
+  test_79 = jmp layout profile cpu 76 refl omega
+
+  test_80 : (next old : ℕ)
+      → load core 1 ((core.gpr 4 + 24) % 2 ^ 64) ≡ some old
+      → Does instr_80 next rest
+          (set_flags core (record { zf = some (eqb (bit_and old 3) 0); cf = some false }))
+          next
+  test_80 _ _ loads = test_mem8 layout profile cpu 3 (is_off IsFlat.ss 24 is_rsp) loads
+
+  test_84 : (next value : ℕ)
+      → load core 8 (core.gpr 4) ≡ some value
+      → Does instr_84 next rest (set_gpr (set_gpr core 4 ((core.gpr 4 + 8) % 2 ^ 64)) 0 value) next
+  test_84 _ _ loads = pop_reg layout profile cpu is_rax loads
+
+  test_116 : (next : ℕ) → Does instr_116 next (forwards rest) core next
+  test_116 _ = cld layout profile cpu
+
+  test_123 : (next back : ℕ)
+      → load core 8 (core.gpr 4) ≡ some back
+      → back < 2 ^ 47
+      → Does instr_123 next rest (set_gpr core 4 ((core.gpr 4 + 8) % 2 ^ 64)) back
+  test_123 _ _ loads is_low = ret layout profile cpu loads is_low
+
+  -- A jump back: the distance is a number modulo 2^64.
+  test_125 : Does instr_125 0x40100369 rest core 0x40100288
+  test_125 = jmp layout profile cpu 18446744073709551391 omega omega
+
+  test_126 : (next : ℕ) → Does instr_126 next rest core next
+  test_126 _ = nop layout profile cpu

@@ -1,0 +1,530 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What `xsave [rcx]` and `xrstor [rcx]` do in our kernel, where they save and load all of x87, SSE and AVX state.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleLemmas.Memory use can_read, can_write
+from RattleLemmas.Proofs.Memory use load_bytes_alike
+from RattleLemmas.Processor use Core, set_mem
+from Ring0.Execution.Environment use permits
+from Ring0.Execution.Proofs.Representation use Represents_is_kernel
+from Ring0.Execution.Representation use Represents
+from Ring0.Stub.Step use Effect, env_of
+from Ring0.Stub.World use Layout, stub, view
+from X86.Config.Config use CpuModel, CpuModel-has
+from X86.Config.Feature use misalignedSse
+from X86.Config.Profile use Profile
+from X86.State.Control use Xcr0-toBits
+from X86.State.Regs use Gpr, Gpr-ofBits, Gpr-ofNumber
+from Ring0.Execution.Environment use Environment, HasBytes, IsMapped, Permits, Post, Wp
+from Ring0.Execution.Proofs.Rules use Wp-bind, Wp-modifyRegs, Wp-pure, Wp-when_false, Wp-regs
+from Ring0.Execution.User use IsKernelState
+from Ring0.Stub.Areas use Found-probeArea, HasArea, at_rcx, to_read
+from Ring0.Stub.Image use Good, GoodHeader, Holds, fields_fit, UsualPlaces, ValidArea, ValidArea_of, saved_fields
+from Ring0.Stub.Landing use byte_in
+from Ring0.Stub.Listing use instr_106, instr_34
+from Ring0.Stub.Parts use Found-quirk, Found-shows, Found-showsIf, Found-usually, Found-usuallyIf, Found-when,
+    Part-void, Part-weaken, Wp-Found, Wp-Part
+from Ring0.Stub.Settings use
+    AsksForAll, all_seven, moves, Found-areaAddress, Found-areaView, Found-enabledComponents, Found-enter, Found-inUse, Found-nothing,
+    Found-requestedComponents, Found-savedRegs, InUse, KeepsState, Shown, without_pointers, all_live, are_three, extent_is, fields_written, header_says, loose_is, no_interrupts, none_unknown, seven, starts_at_zero
+from Ring0.Stub.Moves use Exists, StatePart, Same, control_same, vectors_same, x87_same
+from X86.Insn.Xsave.Area use XsaveField-load
+from X86.Insn.Xsave.Fields use XsaveField-mxcsr
+from X86.Insn.Xsave.StateInstr use XsaveComponent-source
+from X86.Sem.Order use orLoad
+from X86.Std.List use headD
+from X86.Proofs.Basics use eq_of_beq
+use Ring0.Stub.Xrstor as Loads
+use Ring0.Stub.Xsave as Writes
+from RattleLists.Cases use by_test
+from Ring0.Execution.Proofs.Places use Permits-IsMapped
+from native.Bool use leb, ltb
+from std.Bool use cond
+from RattleX86Words.Proofs.Lists use Every-cons, Every-nil, mem-append_left, mem-append_right
+from RattleX86Words.Proofs.Words use toNat-add-ofNat_of_lt, zext_self
+from X86.Std.BitVec use add, ext, toNat_lt
+from X86.Base.Bits use zext
+from X86.Base.Address use Contents
+from X86.Base.Bits use Bits, bit, ofNat, toNat
+from X86.Init use Bool, List, [], eqNat, false, refl, true, if◌then◌else◌, ◌&&◌, ◌⊎◌, ◌∷◌, ◌≡◌, ◌==◌, ◌++◌
+use X86.Insn.Instr
+from X86.Insn.Instr use dispatch
+use X86.Insn.Xsave.StateInstr
+from X86.Insn.Xsave.StateInstr use execXsave, execXrstor, noteRestore
+from Ring0.Execution.User use fixed_part
+from Ring0.Instructions.Operands use offset_of
+from X86.State.Mode use
+    Regs-cetControl, Regs-in8086Mode, Regs-inRealMode, Regs-inUserMode, Regs-inV86Mode, Regs-mode, Regs-shadowActive,
+    Regs-shadowEnabled, Regs-tracking, Regs-trapPending
+from X86.Insn.ReadWrite use AddrOrigin-value
+from X86.Insn.Xsave.Area use AreaWrite
+from X86.Insn.Xsave.Fields use XsaveComponent, XsaveComponent-number, XsaveField, XsaveView
+from X86.Std.List use ◌∈◌
+from std.Option use Option, none
+use X86.Base.Table
+from X86.Base.Table use Table
+from X86.State.Mxcsr use Mxcsr
+from X86.State.X87 use X87
+from X86.State.Regs use Regs, VReg, XrstorInfo
+from X86.State.Translation use AccessKind
+from std.Path use ap, sym, ◌∙◌
+
+-- What XSAVE has left in memory, for the bytes `old` that were there before.
+record Left (env : Environment) (regs : Regs) (old : ℕ → ℕ) (area : ℕ) (last : Contents) : Type 0 where
+  source : Regs
+  shown : Shown regs source
+  used : List XsaveComponent
+  named : ℕ
+  in_use : InUse env.cpu regs used named
+  everywhere : (address : ℕ) → IsMapped env address → Good env.cpu source old area named false address (byte_in env last address)
+  in_field : (field : XsaveField) → field ∈ saved_fields env.cpu → (index : ℕ) → index < field.used
+      → Good env.cpu source old area named true (area + (field.offset + index)) (byte_in env last (area + (field.offset + index)))
+  in_header : (index : ℕ) → index < 8
+      → Good env.cpu source old area named true (area + (512 + index)) (byte_in env last (area + (512 + index)))
+
+abbrev forgets : Regs → Option XrstorInfo → Regs
+forgets regs info = record regs { xrstorInfo = info }
+
+-- The registers with other x87, SSE and AVX state.
+abbrev pub with_state : Regs → X87 → Table VReg (Bits 512) → Mxcsr → Option XrstorInfo → Regs
+with_state regs x87 vec mxcsr info = record regs { x87 = x87; vec = vec; mxcsr = mxcsr; xrstorInfo = info }
+
+is_kernel_after : {regs : Regs} (x87 : X87) (vec : Table VReg (Bits 512)) (mxcsr : Mxcsr) (info : Option XrstorInfo)
+    → IsKernelState regs → IsKernelState (with_state regs x87 vec mxcsr info)
+unfolding Regs-mode Regs-inUserMode Regs-in8086Mode Regs-inRealMode Regs-inV86Mode
+    Regs-trapPending Regs-cetControl Regs-shadowEnabled Regs-shadowActive Regs-tracking
+is_kernel_after _ _ _ _ is_kernel = assumption is_kernel
+
+has_after : {env : Environment} {regs : Regs} {kind : AccessKind} {area limit : ℕ}
+    (x87 : X87) (vec : Table VReg (Bits 512)) (mxcsr : Mxcsr) (info : Option XrstorInfo)
+    → HasArea env regs kind area limit → HasArea env (with_state regs x87 vec mxcsr info) kind area limit
+unfolding offset_of AddrOrigin-value
+has_after x87 vec mxcsr info has = record {
+  is_kernel = is_kernel_after x87 vec mxcsr info has.is_kernel;
+  is_at = has.is_at;
+  is_aligned = has.is_aligned;
+  fits_page = has.fits_page;
+  not_empty = has.not_empty;
+  permitted = has.permitted;
+  can_page = has.can_page;
+  never = has.never;
+}
+
+asks_after : {regs : Regs} (x87 : X87) (vec : Table VReg (Bits 512)) (mxcsr : Mxcsr) (info : Option XrstorInfo)
+    → AsksForAll regs → AsksForAll (with_state regs x87 vec mxcsr info)
+asks_after _ _ _ _ asks = record { is_on = asks.is_on; enabled = asks.enabled; no_xfd = asks.no_xfd; eax = asks.eax; edx = asks.edx }
+
+Wp-noteRestore : {env : Environment} {regs : Regs} {memory : Contents} {area : ℕ} {Then : Post Unit} (view : XsaveView) (requested loaded : Bits 64)
+    → HasArea env regs AccessKind.read area 1024 → AsksForAll regs
+    → ((info : Option XrstorInfo) → Then tt (forgets regs info) memory)
+    → Wp env (noteRestore view at_rcx requested loaded) regs memory Then
+unfolding noteRestore
+Wp-noteRestore _ _ _ has asks rest = Wp-bind (Wp-Found (Found-areaAddress asks has) λ _ _. Wp-modifyRegs _ (rest _))
+
+-- Only the three kinds of state count.
+seen_in_state : {regs after target : Regs} {info : Option XrstorInfo} (piece : StatePart) → Same piece after target
+    → Same piece (with_state regs after.x87 after.vec after.mxcsr info) target
+seen_in_state StatePart.words same = same
+seen_in_state (StatePart.stack _) same = same
+seen_in_state (StatePart.low _) same = same
+seen_in_state (StatePart.upper _) same = same
+seen_in_state StatePart.control same = same
+
+mod _ {env : Environment} {regs : Regs} {memory : Contents} {area : ℕ} (usual : UsualPlaces env.cpu)
+    (is_kernel : IsKernelState regs) (asks : AsksForAll regs) (has : HasArea env regs AccessKind.write area 1024)
+    {old : ℕ → ℕ} (has_bytes : HasBytes env old memory) where
+  Wp-xsave : {Then : Post Unit}
+      → ((info : Option XrstorInfo) (last : Contents) → Left env regs old area last → Then tt (forgets regs info) last)
+      → Wp env (dispatch instr_106) regs memory Then
+  unfolding dispatch X86.Insn.Instr.exec X86.Insn.ExecUnit.Instr-unit X86.Insn.ExecUnit.StateInstr-unit X86.Insn.Xsave.StateInstr.run execXsave
+      X86.Insn.Xsave.StateInstr.SaveOp-format X86.Insn.Xsave.StateInstr.SaveOp-probedEnd X86.Insn.Xsave.StateInstr.SaveOp-written
+  Wp-xsave {Then} rest =
+      Wp-bind (Wp-Found (Found-enter is_kernel asks) λ _ _.
+      Wp-bind (Wp-Found (Found-enabledComponents asks (to_read has)) λ _ is_enabled. rw is_enabled (
+      Wp-bind (Wp-Found (Found-requestedComponents is_kernel asks) λ _ is_seven. rw is_seven (
+      Wp-bind (Wp-Found (Found-areaView is_kernel asks) λ _ is_view. rw is_view (
+      Wp-bind (Wp-regs (rw (all_live asks, extent_is usual, starts_at_zero, are_three) (
+      Wp-bind (Wp-Found (Found-probeArea has _ 832 1 [ 0, 831 ] [ 831, 0 ] omega omega
+        (Every-cons (omega, omega) (Every-cons (omega, omega) (Every-nil _)))
+        (Every-cons (omega, omega) (Every-cons (omega, omega) (Every-nil _)))) λ _ _.
+      Wp-bind (Wp-Found Found-inUse λ used (named, in_use).
+      Wp-bind (Wp-modifyRegs _ (
+      Wp-bind (Wp-pure _ (rw (none_unknown, no_interrupts, in_use.no_uintr, in_use.is_named) (
+      Wp-bind (Wp-Found (Found-nothing _) λ _ none. rw none (
+      Wp-bind (Wp-Found Found-savedRegs λ source shown. rw fields_written (
+      let has_it = has_after regs.x87 regs.vec regs.mxcsr _ has in
+      Wp-bind (Wp-when_false _ refl (
+      Wp-bind (Wp-Found (Writes.Found-fieldWrites has_it usual source old named) λ in_fields are_fields.
+      Wp-bind (Wp-Found (Writes.Found-headerWrites has_it usual source old named has_bytes in_use.small) λ in_header are_header.
+      Wp-bind (Wp-Part (Writes.Part-writeArea has_it usual source old named _ _ (Writes.Every-append (Writes.Every-append are_fields.0 (Every-nil _)) are_header.0)) λ _ last step written.
+      Wp-when_false _ refl (rest _ last (
+        let reached = λ (write : AreaWrite) (listed : write ∈ (in_fields ++ []) ++ in_header) (place : ℕ) (starts : write.offset ≤ place)
+            (ends : place < write.offset + write.bytes).
+          let here : area + write.offset + (place - write.offset) ≡ area + place = omega in
+          rw here at (written write listed true (place - write.offset) omega) in
+        record {
+          source = source;
+          shown = record { vec = shown.vec; mxcsr = shown.mxcsr; x87 = shown.x87 };
+          used = used;
+          named = named;
+          in_use = in_use;
+          everywhere = λ address is_mapped.
+              step.out false address is_mapped (Writes.starts_good has_it usual source old named has_bytes address is_mapped);
+          in_field = λ field listed index inside.
+              let (write, is_there, starts, ends) = are_fields.1 field listed index inside in
+              reached write (mem-append_left in_header (mem-append_left [] is_there)) (field.offset + index) starts ends;
+          in_header = λ index inside.
+              let (write, is_there, starts, size) = are_header.1 in
+              reached write (mem-append_right (in_fields ++ []) is_there) (512 + index) omega omega;
+        }))))))))))))))))))))))))))))
+
+mod _ {env : Environment} {regs : Regs} {memory : Contents} {area : ℕ} (usual : UsualPlaces env.cpu)
+    (is_kernel : IsKernelState regs) (asks : AsksForAll regs) (has : HasArea env regs AccessKind.read area 1024)
+    (valid : ValidArea env.cpu (byte_in env memory) area) where
+  Wp-xrstor : {Then : Post Unit}
+      → ((x87 : X87) (vec : Table VReg (Bits 512)) (mxcsr : Mxcsr) (info : Option XrstorInfo)
+          → ((target : Regs) → KeepsState env.cpu target (byte_in env memory) area
+              → (piece : StatePart) → Exists piece → Same piece (with_state regs x87 vec mxcsr info) target)
+          → Then tt (with_state regs x87 vec mxcsr info) memory)
+      → Wp env (dispatch instr_34) regs memory Then
+  unfolding dispatch X86.Insn.Instr.exec X86.Insn.ExecUnit.Instr-unit X86.Insn.ExecUnit.StateInstr-unit X86.Insn.Xsave.StateInstr.run execXrstor
+      X86.Msr.XsaveOffsets.headerEnd X86.Msr.XsaveOffsets.headerStart X86.Msr.XsaveOffsets.mxcsrStart
+  Wp-xrstor {Then} rest =
+      let says = header_says _ valid.header.first in
+      Wp-bind (Wp-Found (Found-enter is_kernel asks) λ _ _.
+      Wp-bind (Wp-Found (Found-enabledComponents asks has) λ _ is_enabled. rw is_enabled (
+      Wp-bind (Wp-Found (Found-requestedComponents is_kernel asks) λ _ is_seven. rw is_seven (
+      Wp-bind (Wp-Found (Found-probeArea has _ 576 8 [ 0, 512 ] [ 520 ] omega omega
+        (Every-cons (omega, omega) (Every-cons (omega, omega) (Every-nil _)))
+        (Every-cons (omega, omega) (Every-nil _))) λ _ _.
+      Wp-bind (Wp-regs (
+      Wp-bind (Wp-Found (Found-showsIf _ _) λ xfd_first _.
+      Wp-bind (Wp-Found (Loads.Found-words has valid.header _ _ _ xfd_first) λ words (are_early, whole).
+      rw (whole, says.loaded, says.standard, says.not_compacted) (
+      Wp-bind (Wp-Found (Found-when xfd_first λ _. Loads.Found-checkXfd has valid.header asks.no_xfd) λ _ _.
+      Wp-bind (Wp-Found (Found-areaView is_kernel asks) λ _ is_view. rw is_view (rw (extent_is usual, all_seven, starts_at_zero, moves, are_three) (
+      Wp-bind (Wp-Found (Found-probeArea has _ 832 1 [] [ 831, 0 ] omega omega (Every-nil _)
+        (Every-cons (omega, omega) (Every-cons (omega, omega) (Every-nil _)))) λ _ _.
+      Wp-bind (Wp-Found (Found-shows _) λ tail_checked _.
+      Wp-bind (Wp-Found (Found-quirk _) λ reads_whole _.
+      Wp-bind (Wp-Found (Found-usually _ _) λ reads_all _.
+      Wp-bind (Wp-Found (Loads.Found-kept has usual valid words.0 are_early _) λ kept kept_early.
+      let finds = Loads.Found-lateMxcsr has usual valid kept.1 kept_early in
+      Wp-bind (Wp-Found (Found-probeArea has _ 832 1 [ 831 ] [] omega omega (Every-cons (omega, omega) (Every-nil _)) (Every-nil _)) λ _ _.
+      Wp-bind (Wp-Found (Loads.Found-checkXfd has valid.header asks.no_xfd) λ _ _.
+      Wp-bind (Wp-Found (Found-quirk _) λ _ _.
+      Wp-bind (Wp-Found (Found-usuallyIf _ _ _) λ checks _.
+      Wp-bind (Wp-Found (Found-when checks λ _. Part-void (Part-weaken finds λ _ _ _. tt)) λ _ _.
+      let mxcsr = orLoad (λ (_ : ℕ). XsaveField-load at_rcx (XsaveField-mxcsr env.cpu)) (headD kept.1 (0, none)) in
+      let load = λ (component : XsaveComponent) (field : XsaveField). if true && field.offset == 24 then mxcsr else
+        XsaveComponent-source component at_rcx (bit (ofNat 512 (byte_in env memory (area + 512))) (XsaveComponent-number component)) field in
+      Wp-bind (rw (loose_is env.cpu) (Loads.Wp-restoreFields (Loads.Right has usual valid) has.never _ (Loads.sources_of usual load mxcsr)
+        (Loads.Found-sources has usual valid mxcsr finds (λ field. true && field.offset == 24) λ field is_24. eq_of_beq field.offset 24 is_24) λ changes right.
+      let sources = Loads.sources_of usual load mxcsr in
+      let after = Loads.apply_all changes regs in
+      let keeps = Loads.Restores_all changes (Loads.AllOf-each Loads.Restores (λ _ _ it. it.0) sources changes memory right) regs in
+      let brings = λ (target : Regs) (holds : KeepsState env.cpu target (byte_in env memory) area) (piece : StatePart) (exists : Exists piece).
+        Loads.all_right memory sources changes (Loads.words_first usual load mxcsr {target = target} memory)
+          (Loads.AllOf-map (λ _ _ it. it.1 target holds) sources changes memory right) regs piece exists (Loads.covered usual load mxcsr {target = target} memory piece exists) in
+      rw keeps (Wp-noteRestore _ _ _ (has_after after.x87 after.vec after.mxcsr regs.xrstorInfo has)
+        (asks_after after.x87 after.vec after.mxcsr regs.xrstorInfo asks) λ info. rest after.x87 after.vec after.mxcsr info
+          λ target holds piece exists. seen_in_state {regs = regs} {after = after} piece (brings target holds piece exists)))))))))))))))))))))))))))))
+
+-- ## In the kernel
+
+-- What the instructions need of the kernel's settings (`rest`), of the registers, and of the processor.
+pub record SavesAll (cpu : CpuModel) (rest : Regs) (core : Core stub) (area : ℕ) : Type 0 where
+  pub usual : UsualPlaces cpu
+  pub is_on : rest.cr4.osxsave ≡ true
+  pub enabled : Xcr0-toBits rest.xcr0 ≡ seven
+  pub no_xfd : rest.xfd ≡ ofNat 64 0
+  -- MXCSR's bit for misaligned operands is set only where there is one.
+  pub reserved_clear : rest.mxcsr.allowsMisaligned ≡ true → CpuModel-has cpu misalignedSse ≡ true
+  pub eax : core.gpr 0 % 2 ^ 32 ≡ 7
+  pub edx : core.gpr 2 % 2 ^ 32 ≡ 0
+  pub rcx : core.gpr 1 ≡ area
+  pub is_aligned : area % 64 ≡ 0
+
+plus_zero : (x : Bits 64) → add x (ofNat 64 0) ≡ x
+plus_zero x = ext _ _ (toNat-add-ofNat_of_lt x 0 (omega (toNat_lt x)) ∙ omega)
+
+offset_is : {regs : Regs} {value : ℕ} → toNat (Table.get regs.gpr (Gpr-ofNumber 1)) ≡ value → toNat (offset_of at_rcx regs) ≡ value
+unfolding offset_of AddrOrigin-value Gpr-ofNumber Gpr-ofBits X86.Std.BitVec.toNat X86.Std.BitVec.ofNat
+offset_is {regs} is_value =
+    let rcx = Table.get regs.gpr Gpr.rcx in
+    let nothing_added : zext 64 (zext 64 (add (add rcx (ofNat 64 0)) (ofNat 64 0))) ≡ rcx =
+      rw (zext_self, zext_self, plus_zero, plus_zero) refl in
+    ap toNat nothing_added ∙ is_value
+
+mod _ (layout : Layout) (profile : Profile) (cpu : CpuModel) {rest : Regs} {core : Core stub} {area next : ℕ}
+    (settings : SavesAll cpu rest core area) where
+  asks_in : {is_kernel : IsKernelState rest} {regs : Regs} {memory : Contents}
+      → Represents view (env_of layout profile cpu rest is_kernel) core next regs memory → AsksForAll regs
+  unfolding fixed_part env_of Gpr-ofNumber Gpr-ofBits X86.Std.BitVec.toNat X86.Std.BitVec.ofNat
+  asks_in represents = record {
+    is_on = ap (λ (it : Regs). it.cr4.osxsave) represents.same_fixed ∙ settings.is_on;
+    enabled = ap (λ (it : Regs). Xcr0-toBits it.xcr0) represents.same_fixed ∙ settings.enabled;
+    no_xfd = ap (λ (it : Regs). it.xfd) represents.same_fixed ∙ settings.no_xfd;
+    eax = rw (← represents.gpr 0 omega) at settings.eax;
+    edx = rw (← represents.gpr 2 omega) at settings.edx;
+  }
+
+  area_in : {start : Regs} (starts : IsKernelState start) {is_kernel : IsKernelState rest} {regs : Regs} {memory : Contents} (kind : AccessKind)
+      → ((address : ℕ) → area ≤ address → address < area + 1024 → permits kind (layout.permissions address) ≡ true)
+      → Represents view (env_of layout profile cpu rest is_kernel) core next regs memory
+      → HasArea (env_of layout profile cpu start starts) regs kind area 1024
+  unfolding env_of
+  area_in starts kind permitted represents = record {
+    is_kernel = Represents_is_kernel represents;
+    is_at = offset_is (represents.gpr 1 omega) ∙ settings.rcx;
+    is_aligned = settings.is_aligned;
+    fits_page = omega;
+    not_empty = omega;
+    permitted = record { out = permitted };
+    can_page = λ _. record { out = λ never. absurd never };
+    never = λ _ never. never;
+  }
+
+-- ## What a save has done
+
+-- `old` and `mem` are the memory before and after.
+pub record IsSaved (cpu : CpuModel) (regs : Regs) (old mem : ℕ → ℕ) (area : ℕ) : Type 0 where
+  pub outside : (address : ℕ) → (address < area) ⊎ (area + 832 ≤ address) → mem address ≡ old address
+  pub valid : GoodHeader (λ place. old (area + place)) → ValidArea cpu mem area
+  pub keeps : GoodHeader (λ place. old (area + place)) → KeepsState cpu regs mem area
+
+abbrev bytes_of : (old new : ℕ → ℕ) (area : ℕ) → ℕ → ℕ
+bytes_of old new area address = cond (leb area address && ltb address (area + 832)) (new address) (old address)
+
+mod _ {env : Environment} {regs : Regs} {old : ℕ → ℕ} {area : ℕ} {last : Contents} (usual : UsualPlaces env.cpu)
+    (can_write : Permits env AccessKind.write area 1024) (left : Left env regs old area last) where
+  abbrev after : ℕ → ℕ
+  after = bytes_of old (byte_in env last) area
+
+  after_inside : (place : ℕ) → place < 832 → after (area + place) ≡ byte_in env last (area + place)
+  after_inside place inside = grind_qf only inside
+
+  after_outside : (address : ℕ) → (address < area) ⊎ (area + 832 ≤ address) → after address ≡ old address
+  after_outside address outside = grind_qf only outside
+
+  has_after_bytes : HasBytes env after last
+  unfolding Good
+  has_after_bytes = record {
+    out = λ address is_mapped. by_test (leb area address && ltb address (area + 832))
+        (λ inside. grind_qf only inside)
+        λ out. let outside : (address < area) ⊎ (area + 832 ≤ address) = grind_qf only out in
+          (left.everywhere address is_mapped).0 outside ∙ sym (after_outside address outside);
+  }
+
+  good_header_after : GoodHeader (λ place. old (area + place)) → GoodHeader (λ place. after (area + place))
+  unfolding Good
+  good_header_after header = record {
+    first = rw (after_inside 512 omega) (((left.everywhere _ (Permits-IsMapped can_write 512 omega)).1 header).0 refl);
+    rest = λ place above below.
+        rw (after_inside place omega) (((left.everywhere _ (Permits-IsMapped can_write place omega)).1 header).1 omega omega);
+  }
+
+  holds_after : Holds env.cpu left.source λ place. after (area + place)
+  unfolding Good
+  holds_after = record {
+    out = λ field listed index inside.
+        let fits = fields_fit usual field listed in
+        rw (after_inside (field.offset + index) (omega (fits.beside_header, fits.used_first)))
+          ((left.in_field field listed index inside).0 field listed index inside refl);
+  }
+
+  is_saved : (regs.mxcsr.allowsMisaligned ≡ true → CpuModel-has env.cpu misalignedSse ≡ true) → IsSaved env.cpu regs old after area
+  unfolding Good
+  is_saved reserved = record {
+    outside = after_outside;
+    valid = λ header. ValidArea_of (good_header_after header) holds_after (rw (← left.shown.mxcsr) at reserved);
+    keeps = λ header. record {
+      source = left.source;
+      shown = left.shown;
+      used = left.used;
+      named = left.named;
+      in_use = left.in_use;
+      header = rw (after_inside 512 omega) ((left.in_header 0 omega).1 header refl);
+      fields = holds_after;
+    };
+  }
+
+-- ## The two instructions
+
+-- MXCSR without its sticky flags, of which the kernel's proofs keep no track.
+abbrev pub quiet : Mxcsr → Mxcsr
+quiet it = record it { raised = Table.const false }
+
+-- The machine's registers have the x87, SSE and AVX state that `rest` and `core` tell of.
+pub record HasState (regs rest : Regs) (core : Core stub) : Type 0 where
+  pub x87 : without_pointers regs.x87 ≡ without_pointers rest.x87
+  pub mxcsr : quiet regs.mxcsr ≡ quiet rest.mxcsr
+  pub vec : (n : ℕ) → n < 16
+      → toNat (Table.get regs.vec (ofNat 5 n)) % 2 ^ 256 ≡ (core.vec n + 2 ^ 128 * core.high n) % 2 ^ 256
+
+-- The area at this address holds that state.
+pub record HoldsState (cpu : CpuModel) (rest : Regs) (core : Core stub) (mem : ℕ → ℕ) (area : ℕ) : Type 0 where
+  pub regs : Regs
+  pub has_state : HasState regs rest core
+  pub keeps : KeepsState cpu regs mem area
+
+-- The x87, SSE and AVX state is the same in both, but for MXCSR's sticky flags and the pointers to the last x87 instruction.
+pub record SameState (one : Regs) (first : Core stub) (other : Regs) (second : Core stub) : Type 0 where
+  pub x87 : without_pointers one.x87 ≡ without_pointers other.x87
+  pub mxcsr : quiet one.mxcsr ≡ quiet other.mxcsr
+  pub vec : (n : ℕ) → n < 16
+      → (first.vec n + 2 ^ 128 * first.high n) % 2 ^ 256 ≡ (second.vec n + 2 ^ 128 * second.high n) % 2 ^ 256
+
+-- After XSAVE only the first 832 bytes of the area are new, and what the processor remembers of the last XRSTOR.
+pub record AfterSave (cpu : CpuModel) (rest : Regs) (core : Core stub) (area next : ℕ) (new : Regs) (after : Core stub) (pc : ℕ) : Type 0 where
+  pub info : Option XrstorInfo
+  pub same_rest : new ≡ record rest { xrstorInfo = info }
+  pub same_core : after ≡ set_mem core after.mem
+  pub goes_on : pc ≡ next
+  pub outside : (address : ℕ) → (address < area) ⊎ (area + 832 ≤ address) → after.mem address ≡ core.mem address
+  pub valid : GoodHeader (λ place. core.mem (area + place)) → ValidArea cpu after.mem area
+  pub holds : GoodHeader (λ place. core.mem (area + place)) → HoldsState cpu rest core after.mem area
+
+-- After XRSTOR only the x87, SSE and AVX state is new, and what the processor remembers of this XRSTOR.
+pub record AfterRestore (cpu : CpuModel) (rest : Regs) (core : Core stub) (area next : ℕ) (new : Regs) (after : Core stub) (pc : ℕ) : Type 0 where
+  pub info : Option XrstorInfo
+  pub same_rest : new ≡ record rest { x87 = new.x87; mxcsr = new.mxcsr; xrstorInfo = info }
+  pub same_core : after ≡ record core { vec = after.vec; high = after.high }
+  pub goes_on : pc ≡ next
+  -- If the area holds a state, as XSAVE leaves it, that state is back.
+  pub brings : (rest_then : Regs) (core_then : Core stub) → HoldsState cpu rest_then core_then core.mem area
+      → SameState new after rest_then core_then
+
+two_parts : (value size : ℕ) → value % size ≡ (value % 2 ^ 128 + 2 ^ 128 * (value / 2 ^ 128)) % size
+two_parts value size = ap (◌% size) omega
+
+narrow : (is_wide : Bool) (one other : ℕ)
+    → let size = 2 ^ (if is_wide then 512 else 256) in one % size ≡ other % size → one % 2 ^ 256 ≡ other % 2 ^ 256
+narrow true one other same = omega
+narrow false _ _ same = same
+
+state_of : {env : Environment} {regs rest : Regs} {core : Core stub} {pc : ℕ} {memory : Contents}
+    → Represents view env core pc regs memory → fixed_part regs ≡ fixed_part rest → HasState regs rest core
+unfolding fixed_part
+state_of {env} represents same = record {
+  x87 = ap (λ (it : Regs). without_pointers it.x87) same;
+  mxcsr = ap (λ (it : Regs). it.mxcsr) same;
+  vec = λ n small. narrow env.start.xcr0.zmmHi256 _ _ (represents.vec n omega);
+}
+
+pub ValidArea_same : {cpu : CpuModel} {old new : ℕ → ℕ} {area : ℕ} → ((place : ℕ) → place < 832 → new (area + place) ≡ old (area + place))
+    → ValidArea cpu old area → ValidArea cpu new area
+ValidArea_same {old} {new} {area} same valid = record {
+  header = record {
+    first = rw (same 512 omega) valid.header.first;
+    rest = λ place above below. rw (same place omega) (valid.header.rest place above below);
+  };
+  mxcsr = rw (load_bytes_alike new old 4 (area + 24) (area + 24) λ offset inside.
+      rw (let place : area + 24 + offset ≡ area + (24 + offset) = omega in place) (same (24 + offset) omega)) valid.mxcsr;
+}
+
+-- Both facts are about the first 832 bytes of the area alone.
+pub KeepsState_same : {cpu : CpuModel} {target : Regs} {old new : ℕ → ℕ} {area : ℕ} → UsualPlaces cpu
+    → ((place : ℕ) → place < 832 → new (area + place) ≡ old (area + place))
+    → KeepsState cpu target old area → KeepsState cpu target new area
+KeepsState_same usual same keeps = record {
+  source = keeps.source;
+  shown = keeps.shown;
+  used = keeps.used;
+  named = keeps.named;
+  in_use = keeps.in_use;
+  header = same 512 omega ∙ keeps.header;
+  fields = record {
+    out = λ field listed index inside.
+        let fits = fields_fit usual field listed in
+        same (field.offset + index) (omega (fits.beside_header, fits.used_first)) ∙ keeps.fields.out field listed index inside;
+  };
+}
+
+pub HoldsState_same : {cpu : CpuModel} {rest : Regs} {core : Core stub} {old new : ℕ → ℕ} {area : ℕ} → UsualPlaces cpu
+    → ((place : ℕ) → place < 832 → new (area + place) ≡ old (area + place))
+    → HoldsState cpu rest core old area → HoldsState cpu rest core new area
+HoldsState_same usual same holds = record {
+  regs = holds.regs;
+  has_state = holds.has_state;
+  keeps = KeepsState_same usual same holds.keeps;
+}
+
+mod _ (layout : Layout) (profile : Profile) (cpu : CpuModel) {rest : Regs} {core : Core stub} {area next : ℕ}
+    (settings : SavesAll cpu rest core area) where
+  pub xsave_effect :
+      ((address : ℕ) → area ≤ address → address < area + 1024 → can_write (layout.permissions address) ≡ true)
+      → Effect layout profile cpu instr_106 rest core next (AfterSave cpu rest core area next)
+  unfolding env_of fixed_part
+  xsave_effect writable is_kernel start starts regs memory same represents =
+      let has = area_in layout profile cpu settings starts AccessKind.write writable represents in
+      let asks = asks_in layout profile cpu settings represents in
+      let has_bytes : HasBytes (env_of layout profile cpu start starts) core.mem memory = record { out = represents.mem.out } in
+      let reserved : regs.mxcsr.allowsMisaligned ≡ true → CpuModel-has cpu misalignedSse ≡ true =
+        λ on. settings.reserved_clear (sym (ap (λ (it : Regs). it.mxcsr.allowsMisaligned) represents.same_fixed) ∙ on) in
+      Wp-xsave settings.usual (Represents_is_kernel represents) asks has has_bytes λ info last left.
+        let saved = is_saved settings.usual has.permitted left reserved in
+        (forgets rest info, set_mem core (bytes_of core.mem (byte_in (env_of layout profile cpu start starts) last) area), next,
+          is_kernel_after rest.x87 rest.vec rest.mxcsr info is_kernel,
+          record {
+            info = info;
+            same_rest = refl;
+            same_core = refl;
+            goes_on = refl;
+            outside = saved.outside;
+            valid = saved.valid;
+            holds = λ header. record { regs = regs; has_state = state_of represents represents.same_fixed; keeps = saved.keeps header };
+          },
+          record {
+            same_fixed = ap (λ (it : Regs). record it { xrstorInfo = info }) represents.same_fixed;
+            rip = represents.rip;
+            flags = represents.flags;
+            gpr = represents.gpr;
+            vec = represents.vec;
+            vec_fits = represents.vec_fits;
+            mask = represents.mask;
+            mem = record { out = (has_after_bytes settings.usual has.permitted left).out };
+            perm = represents.perm;
+          })
+
+  pub xrstor_effect :
+      ((address : ℕ) → area ≤ address → address < area + 1024 → can_read (layout.permissions address) ≡ true)
+      → ValidArea cpu core.mem area
+      → Effect layout profile cpu instr_34 rest core next (AfterRestore cpu rest core area next)
+  unfolding env_of fixed_part
+  xrstor_effect readable valid is_kernel start starts regs memory same represents =
+      let has = area_in layout profile cpu settings starts AccessKind.read readable represents in
+      let asks = asks_in layout profile cpu settings represents in
+      let same_bytes = λ (place : ℕ) (inside : place < 832). represents.mem.out (area + place) (readable (area + place) omega omega) in
+      Wp-xrstor settings.usual (Represents_is_kernel represents) asks has
+          (ValidArea_same same_bytes valid) λ x87 vec mxcsr info each.
+        let value = λ (n : ℕ). toNat (Table.get vec (ofNat 5 n)) in
+        (with_state rest x87 rest.vec mxcsr info,
+          record core { vec = λ n. value n % 2 ^ 128; high = λ n. value n / 2 ^ 128 }, next,
+          is_kernel_after x87 rest.vec mxcsr info is_kernel,
+          record {
+            info = info;
+            same_rest = refl;
+            same_core = refl;
+            goes_on = refl;
+            brings = λ rest_then core_then holds.
+                let pieces = each holds.regs (KeepsState_same settings.usual same_bytes holds.keeps) in
+                record {
+                  x87 = x87_same pieces ∙ holds.has_state.x87;
+                  mxcsr = ap quiet (control_same pieces) ∙ holds.has_state.mxcsr;
+                  vec = λ n small. sym (two_parts (value n) (2 ^ 256)) ∙ vectors_same pieces n small ∙ holds.has_state.vec n small;
+                };
+          },
+          record {
+            same_fixed = ap (λ (it : Regs). record it { x87 = x87; mxcsr = quiet mxcsr; xrstorInfo = info }) represents.same_fixed;
+            rip = represents.rip;
+            flags = represents.flags;
+            gpr = represents.gpr;
+            vec = λ n _. two_parts (value n) _;
+            vec_fits = λ n _. omega;
+            mask = represents.mask;
+            mem = record { out = represents.mem.out };
+            perm = represents.perm;
+          })

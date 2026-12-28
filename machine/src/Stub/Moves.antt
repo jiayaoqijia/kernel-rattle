@@ -1,0 +1,311 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What restoring one field does to the state that XRSTOR loads: its own part becomes the target's, and no part is lost.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleLists.Cases use by_test
+from Ring0.Stub.Settings use without_pointers
+from RattleX86Words.Proofs.Bits use bitwise_rules, same_bits
+from X86.Base.Bits use Bits, bit, lane, ofNat, slice, splice, toNat
+use X86.Base.Table
+from X86.Init use eqBits, inl, inr, refl, ◌==◌, ◌≡◌, ◌⊎◌
+from X86.Insn.Xsave.Fields use RegUpdate, XsaveField
+from X86.Proofs.Basics use beq_self, eq_of_beq
+from X86.State.Mxcsr use Mxcsr
+from X86.State.Regs use Regs
+use X86.State.X87
+from X86.State.X87 use X87, X87Control, X87Status
+from X86.Std.BitVec use add, ext, toNat_lt
+from RattleX86Words.Proofs.Words use toNat-add-ofNat, toNat-lane
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- The parts of the state, each with its own field: the x87 control, status and tag words, an x87 register by its place on the
+-- stack, the two halves of a vector register, and MXCSR.
+pub data StatePart : Type 0 where
+  words : StatePart
+  stack : ℕ → StatePart
+  low : ℕ → StatePart
+  upper : ℕ → StatePart
+  control : StatePart
+
+abbrev pub Exists : StatePart → Type 0
+Exists (StatePart.stack i) = i < 8
+Exists (StatePart.low i) = i < 16
+Exists (StatePart.upper i) = i < 16
+Exists _ = Unit
+
+abbrev pub place : StatePart → ℕ
+place StatePart.words = 0
+place (StatePart.stack i) = 32 + 16 * i
+place (StatePart.low i) = 160 + 16 * i
+place (StatePart.upper i) = 576 + 16 * i
+place StatePart.control = 24
+
+abbrev pub spot : Regs → ℕ → Bits 3
+spot target i = add target.x87.status.top (ofNat 3 i)
+
+-- The part is the same in both.
+abbrev pub Same : StatePart → (regs target : Regs) → Type 0
+Same StatePart.words regs target =
+    (regs.x87.control ≡ target.x87.control) × (regs.x87.status ≡ target.x87.status) × (regs.x87.inUse ≡ target.x87.inUse)
+Same (StatePart.stack i) regs target = Table.get regs.x87.reg (spot target i) ≡ Table.get target.x87.reg (spot target i)
+Same (StatePart.low i) regs target =
+    slice (Table.get regs.vec (ofNat 5 i)) 0 128 ≡ slice (Table.get target.vec (ofNat 5 i)) 0 128
+Same (StatePart.upper i) regs target =
+    slice (Table.get regs.vec (ofNat 5 i)) 128 128 ≡ slice (Table.get target.vec (ofNat 5 i)) 128 128
+Same StatePart.control regs target = regs.mxcsr ≡ target.mxcsr
+
+-- A field's update never spoils what is right, once the words of the x87 unit are.
+pub record Moves (target : Regs) (field : XsaveField) (change : RegUpdate) : Type 0 where
+  pub first : field.offset ≡ 0 → (regs : Regs) → Same StatePart.words (change regs) target
+  pub keeps : (piece : StatePart) (regs : Regs) → Same StatePart.words regs target → Same piece regs target → Same piece (change regs) target
+  pub own : (piece : StatePart) → Exists piece → field.offset ≡ place piece → (regs : Regs) → Same StatePart.words regs target
+      → Same piece (change regs) target
+
+-- ## Fields that own nothing
+
+pub moves_nothing : {target : Regs} {field : XsaveField} (change : RegUpdate)
+    → ((piece : StatePart) → Exists piece → field.offset ≡ place piece → ⊥)
+    → ((piece : StatePart) (regs : Regs) → Same piece regs target → Same piece (change regs) target)
+    → Moves target field change
+moves_nothing change owns_none keeps = record {
+  first = λ at _. absurd (owns_none StatePart.words tt at);
+  keeps = λ piece regs _ same. keeps piece regs same;
+  own = λ piece exists at _ _. absurd (owns_none piece exists at);
+}
+
+-- ## Vectors
+
+abbrev set_half : (i start : ℕ) → Bits 128 → RegUpdate
+set_half i start value regs =
+    record regs { vec = Table.set regs.vec (ofNat 5 i) (splice (Table.get regs.vec (ofNat 5 i)) start value) }
+
+half_same : (x : Bits 512) (start : ℕ) (value : Bits 128) → start + 128 ≤ 512 → slice (splice x start value) start 128 ≡ value
+half_same x start value inside = same_bits _ _ λ i small. simp bitwise_rules grind
+
+half_other : (x : Bits 512) (start other : ℕ) (value : Bits 128) → (start + 128 ≤ other) ⊎ (other + 128 ≤ start) → other + 128 ≤ 512
+    → slice (splice x start value) other 128 ≡ slice x other 128
+half_other x start other value apart inside = same_bits _ _ λ i small. simp bitwise_rules grind
+
+after_set : (regs : Regs) (i j start other : ℕ) (value : Bits 128) → (start + 128 ≤ other) ⊎ (other + 128 ≤ start) → other + 128 ≤ 512
+    → slice (Table.get (set_half i start value regs).vec (ofNat 5 j)) other 128 ≡ slice (Table.get regs.vec (ofNat 5 j)) other 128
+after_set regs i j start other value apart inside =
+    by_test (ofNat 5 j == ofNat 5 i)
+      (λ yes. rw (Table.get_set, yes, eq_of_beq (ofNat 5 j) (ofNat 5 i) yes) (half_other (Table.get regs.vec (ofNat 5 i)) start other value apart inside))
+      λ no. rw (Table.get_set, no) refl
+
+after_same : (regs target : Regs) (i j start : ℕ) (value : Bits 128) → start + 128 ≤ 512
+    → value ≡ slice (Table.get target.vec (ofNat 5 i)) start 128
+    → slice (Table.get regs.vec (ofNat 5 j)) start 128 ≡ slice (Table.get target.vec (ofNat 5 j)) start 128
+    → slice (Table.get (set_half i start value regs).vec (ofNat 5 j)) start 128 ≡ slice (Table.get target.vec (ofNat 5 j)) start 128
+after_same regs target i j start value inside is_value was =
+    by_test (ofNat 5 j == ofNat 5 i)
+      (λ yes. rw (Table.get_set, yes, eq_of_beq (ofNat 5 j) (ofNat 5 i) yes) (half_same (Table.get regs.vec (ofNat 5 i)) start value inside ∙ is_value))
+      λ no. rw (Table.get_set, no) was
+
+after_own : (regs target : Regs) (i start : ℕ) (value : Bits 128) → start + 128 ≤ 512
+    → value ≡ slice (Table.get target.vec (ofNat 5 i)) start 128
+    → slice (Table.get (set_half i start value regs).vec (ofNat 5 i)) start 128 ≡ slice (Table.get target.vec (ofNat 5 i)) start 128
+after_own regs target i start value inside is_value =
+    rw (Table.get_set, beq_self (ofNat 5 i)) (half_same (Table.get regs.vec (ofNat 5 i)) start value inside ∙ is_value)
+
+pub moves_low : {target : Regs} {field : XsaveField} (i : ℕ) (value : Bits 128) → i < 16 → field.offset ≡ 160 + 16 * i
+    → value ≡ slice (Table.get target.vec (ofNat 5 i)) 0 128
+    → Moves target field (set_half i 0 value)
+moves_low {target} {field} i value small at is_value = record {
+  first = λ never. absurd omega;
+  keeps = λ piece. keeps_piece piece;
+  own = λ piece. owns piece;
+}
+  where
+    keeps_piece : (piece : StatePart) (regs : Regs) → Same StatePart.words regs target → Same piece regs target → Same piece (set_half i 0 value regs) target
+    keeps_piece StatePart.words _ _ same = same
+    keeps_piece (StatePart.stack _) _ _ same = same
+    keeps_piece (StatePart.low j) regs _ same = after_same regs target i j 0 value omega is_value same
+    keeps_piece (StatePart.upper j) regs _ same = after_set regs i j 0 128 value (inl omega) omega ∙ same
+    keeps_piece StatePart.control _ _ same = same
+    owns : (piece : StatePart) → Exists piece → field.offset ≡ place piece → (regs : Regs) → Same StatePart.words regs target → Same piece (set_half i 0 value regs) target
+    owns StatePart.words _ there _ _ = absurd omega
+    owns (StatePart.stack _) exists there _ _ = absurd omega
+    owns (StatePart.low j) exists there regs _ =
+        let same : j ≡ i = omega in rw same (after_own regs target i 0 value omega is_value)
+    owns (StatePart.upper _) exists there _ _ = absurd omega
+    owns StatePart.control _ there _ _ = absurd omega
+
+pub moves_upper : {target : Regs} {field : XsaveField} (i : ℕ) (value : Bits 128) → i < 16 → field.offset ≡ 576 + 16 * i
+    → value ≡ slice (Table.get target.vec (ofNat 5 i)) 128 128
+    → Moves target field (set_half i 128 value)
+moves_upper {target} {field} i value small at is_value = record {
+  first = λ never. absurd omega;
+  keeps = λ piece. keeps_piece piece;
+  own = λ piece. owns piece;
+}
+  where
+    keeps_piece : (piece : StatePart) (regs : Regs) → Same StatePart.words regs target → Same piece regs target → Same piece (set_half i 128 value regs) target
+    keeps_piece StatePart.words _ _ same = same
+    keeps_piece (StatePart.stack _) _ _ same = same
+    keeps_piece (StatePart.low j) regs _ same = after_set regs i j 128 0 value (inr omega) omega ∙ same
+    keeps_piece (StatePart.upper j) regs _ same = after_same regs target i j 128 value omega is_value same
+    keeps_piece StatePart.control _ _ same = same
+    owns : (piece : StatePart) → Exists piece → field.offset ≡ place piece → (regs : Regs) → Same StatePart.words regs target → Same piece (set_half i 128 value regs) target
+    owns StatePart.words _ there _ _ = absurd omega
+    owns (StatePart.stack _) exists there _ _ = absurd omega
+    owns (StatePart.low _) exists there _ _ = absurd omega
+    owns (StatePart.upper j) exists there regs _ =
+        let same : j ≡ i = omega in rw same (after_own regs target i 128 value omega is_value)
+    owns StatePart.control _ there _ _ = absurd omega
+
+-- ## MXCSR
+
+pub moves_control : {target : Regs} {field : XsaveField} (value : Mxcsr) → field.offset ≡ 24 → value ≡ target.mxcsr
+    → Moves target field λ regs. record regs { mxcsr = value }
+moves_control {target} {field} value at is_value = record {
+  first = λ never. absurd omega;
+  keeps = λ piece. keeps_piece piece;
+  own = λ piece. owns piece;
+}
+  where
+    keeps_piece : (piece : StatePart) (regs : Regs) → Same StatePart.words regs target → Same piece regs target → Same piece (record regs { mxcsr = value }) target
+    keeps_piece StatePart.words _ _ same = same
+    keeps_piece (StatePart.stack _) _ _ same = same
+    keeps_piece (StatePart.low _) _ _ same = same
+    keeps_piece (StatePart.upper _) _ _ same = same
+    keeps_piece StatePart.control _ _ _ = is_value
+    owns : (piece : StatePart) → Exists piece → field.offset ≡ place piece → (regs : Regs) → Same StatePart.words regs target → Same piece (record regs { mxcsr = value }) target
+    owns StatePart.words _ there _ _ = absurd omega
+    owns (StatePart.stack _) exists there _ _ = absurd omega
+    owns (StatePart.low _) exists there _ _ = absurd omega
+    owns (StatePart.upper _) exists there _ _ = absurd omega
+    owns StatePart.control _ _ _ _ = is_value
+
+-- ## The x87 unit
+
+abbrev set_words : X87Control → X87Status → Bits 8 → RegUpdate
+set_words word status tags regs = record regs { x87 = record (X86.State.X87.withShortTags regs.x87 tags) { control = word; status = status } }
+
+pub moves_words : {target : Regs} {field : XsaveField} (word : X87Control) (status : X87Status) (tags : Bits 8) → field.offset ≡ 0
+    → word ≡ target.x87.control → status ≡ target.x87.status
+    → Table.ofFn (λ r. bit tags (toNat r)) ≡ target.x87.inUse
+    → Moves target field (set_words word status tags)
+unfolding X86.State.X87.withShortTags
+moves_words {target} {field} word status tags at is_word is_status is_tags = record {
+  first = λ _ _. (is_word, is_status, is_tags);
+  keeps = λ piece. keeps_piece piece;
+  own = λ piece. owns piece;
+}
+  where
+    keeps_piece : (piece : StatePart) (regs : Regs) → Same StatePart.words regs target → Same piece regs target → Same piece (set_words word status tags regs) target
+    keeps_piece StatePart.words _ _ _ = (is_word, is_status, is_tags)
+    keeps_piece (StatePart.stack _) _ _ same = same
+    keeps_piece (StatePart.low _) _ _ same = same
+    keeps_piece (StatePart.upper _) _ _ same = same
+    keeps_piece StatePart.control _ _ same = same
+    owns : (piece : StatePart) → Exists piece → field.offset ≡ place piece → (regs : Regs) → Same StatePart.words regs target → Same piece (set_words word status tags regs) target
+    owns StatePart.words _ _ _ _ = (is_word, is_status, is_tags)
+    owns (StatePart.stack _) exists there _ _ = absurd omega
+    owns (StatePart.low _) exists there _ _ = absurd omega
+    owns (StatePart.upper _) exists there _ _ = absurd omega
+    owns StatePart.control _ there _ _ = absurd omega
+
+abbrev set_register : ℕ → Bits 80 → RegUpdate
+set_register i value regs = record regs { x87 = record regs.x87 { reg = Table.set regs.x87.reg (spot regs i) value } }
+
+after_register : (regs target : Regs) (i j : ℕ) (value : Bits 80) → regs.x87.status ≡ target.x87.status
+    → value ≡ Table.get target.x87.reg (spot target i)
+    → Same (StatePart.stack j) regs target → Same (StatePart.stack j) (set_register i value regs) target
+after_register regs target i j value same_status is_value was =
+    let same_spot : spot regs i ≡ spot target i = ap (λ (it : X87Status). add it.top (ofNat 3 i)) same_status in
+    by_test (spot target j == spot target i)
+      (λ yes. rw (same_spot, Table.get_set, yes, eq_of_beq (spot target j) (spot target i) yes) is_value)
+      λ no. rw (same_spot, Table.get_set, no) was
+
+own_register : (regs target : Regs) (i : ℕ) (value : Bits 80) → regs.x87.status ≡ target.x87.status
+    → value ≡ Table.get target.x87.reg (spot target i)
+    → Same (StatePart.stack i) (set_register i value regs) target
+own_register regs target i value same_status is_value =
+    let same_spot : spot regs i ≡ spot target i = ap (λ (it : X87Status). add it.top (ofNat 3 i)) same_status in
+    rw (same_spot, Table.get_set, beq_self (spot target i)) is_value
+
+pub moves_stack : {target : Regs} {field : XsaveField} (i : ℕ) (value : Bits 80) → i < 8 → field.offset ≡ 32 + 16 * i
+    → value ≡ Table.get target.x87.reg (spot target i)
+    → Moves target field (set_register i value)
+moves_stack {target} {field} i value small at is_value = record {
+  first = λ never. absurd omega;
+  keeps = λ piece. keeps_piece piece;
+  own = λ piece. owns piece;
+}
+  where
+    keeps_piece : (piece : StatePart) (regs : Regs) → Same StatePart.words regs target → Same piece regs target → Same piece (set_register i value regs) target
+    keeps_piece StatePart.words _ _ same = same
+    keeps_piece (StatePart.stack j) regs (_, status, _) same = after_register regs target i j value status is_value same
+    keeps_piece (StatePart.low _) _ _ same = same
+    keeps_piece (StatePart.upper _) _ _ same = same
+    keeps_piece StatePart.control _ _ same = same
+    owns : (piece : StatePart) → Exists piece → field.offset ≡ place piece → (regs : Regs) → Same StatePart.words regs target → Same piece (set_register i value regs) target
+    owns StatePart.words _ there _ _ = absurd omega
+    owns (StatePart.stack j) exists there regs (_, status, _) =
+        let same : j ≡ i = omega in rw same (own_register regs target i value status is_value)
+    owns (StatePart.low _) exists there _ _ = absurd omega
+    owns (StatePart.upper _) exists there _ _ = absurd omega
+    owns StatePart.control _ there _ _ = absurd omega
+
+-- The pointers to the last instruction are no part of what is kept track of.
+owns_none : (offset : ℕ) → (offset ≡ 6) ⊎ (offset ≡ 8) ⊎ (offset ≡ 16) → (piece : StatePart) → Exists piece → offset ≡ place piece → ⊥
+owns_none _ at StatePart.words _ there = omega
+owns_none _ at (StatePart.stack _) _ there = omega
+owns_none _ at (StatePart.low _) _ there = omega
+owns_none _ at (StatePart.upper _) _ there = omega
+owns_none _ at StatePart.control _ there = omega
+
+pub moves_aside : {target : Regs} {field : XsaveField} (change : X87 → X87)
+    → ((f : X87) → without_pointers (change f) ≡ without_pointers f)
+    → (field.offset ≡ 6) ⊎ (field.offset ≡ 8) ⊎ (field.offset ≡ 16)
+    → Moves target field λ regs. record regs { x87 = change regs.x87 }
+moves_aside {target} {field} change same at = moves_nothing _ (owns_none field.offset at) keeps
+  where
+    keeps : (piece : StatePart) (regs : Regs) → Same piece regs target → Same piece (record regs { x87 = change regs.x87 }) target
+    keeps StatePart.words regs (word, status, tags) =
+        let kept = same regs.x87 in
+        (ap (λ (it : X87). it.control) kept ∙ word, ap (λ (it : X87). it.status) kept ∙ status, ap (λ (it : X87). it.inUse) kept ∙ tags)
+    keeps (StatePart.stack i) regs was = ap (λ (it : X87). Table.get it.reg (spot target i)) (same regs.x87) ∙ was
+    keeps (StatePart.low _) _ was = was
+    keeps (StatePart.upper _) _ was = was
+    keeps StatePart.control _ was = was
+
+-- ## All parts together
+
+register_there : (top k : Bits 3) → add top (ofNat 3 ((toNat k + 8 - toNat top) % 8)) ≡ k
+register_there top k =
+    let here = toNat_lt top in
+    let there = toNat_lt k in
+    ext _ _ (toNat-add-ofNat top ((toNat k + 8 - toNat top) % 8) ∙ omega (here, there))
+
+same_low_bits : (a b : Bits 512) → slice a 0 128 ≡ slice b 0 128 → slice a 128 128 ≡ slice b 128 128
+    → toNat a % 2 ^ 256 ≡ toNat b % 2 ^ 256
+unfolding lane
+same_low_bits a b lower higher =
+    let first : toNat a / 2 ^ (128 * 0) % 2 ^ 128 ≡ toNat b / 2 ^ (128 * 0) % 2 ^ 128 =
+      sym (toNat-lane a 128 0) ∙ ap toNat lower ∙ toNat-lane b 128 0 in
+    let second : toNat a / 2 ^ (128 * 1) % 2 ^ 128 ≡ toNat b / 2 ^ (128 * 1) % 2 ^ 128 =
+      sym (toNat-lane a 128 1) ∙ ap toNat higher ∙ toNat-lane b 128 1 in
+    omega (first, second)
+
+mod _ {regs target : Regs} (each : (piece : StatePart) → Exists piece → Same piece regs target) where
+  pub vectors_same : (n : ℕ) → n < 16
+      → toNat (Table.get regs.vec (ofNat 5 n)) % 2 ^ 256 ≡ toNat (Table.get target.vec (ofNat 5 n)) % 2 ^ 256
+  vectors_same n small = same_low_bits _ _ (each (StatePart.low n) small) (each (StatePart.upper n) small)
+
+  pub control_same : regs.mxcsr ≡ target.mxcsr
+  control_same = each StatePart.control tt
+
+  registers_same : regs.x87.reg ≡ target.x87.reg
+  registers_same = Table.ext _ _ λ k.
+      let i = (toNat k + 8 - toNat target.x87.status.top) % 8 in
+      subst (λ (it : Bits 3). Table.get regs.x87.reg it ≡ Table.get target.x87.reg it) (register_there target.x87.status.top k)
+        (each (StatePart.stack i) omega)
+
+  pub x87_same : without_pointers regs.x87 ≡ without_pointers target.x87
+  x87_same =
+      let (word, status, tags) = each StatePart.words tt in
+      λ i. record (without_pointers target.x87) { reg = registers_same i; inUse = tags i; control = word i; status = status i }

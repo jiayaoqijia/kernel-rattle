@@ -1,0 +1,277 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Stores and loads beside other stores, when all that is known of the others is that each byte, once good, stays good.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleLemmas.Proofs.Tests use by_equality, le_of_leb, lt_of_ltb
+from RattleLists.Cases use by_test
+from Ring0.Execution.Environment use Environment, IsMapped, Permits, place_of, places_of
+from Ring0.Execution.Pieces use Covers, IsPiece, Span, also, in_range, nothing, place_from, whole_span
+from Ring0.Execution.Proofs.Places use
+    Permits-IsMapped, Permits-IsReadable, Permits_at, places_of_from_start
+from Ring0.Execution.Proofs.Sharing use
+    Becomes_refl, Becomes_trans, Finds-ret, SharedWp-Finds, SharedWp_in_order, SharedWp_weaken
+from Ring0.Execution.Proofs.Tearing use Finds-mayRepeat, Finds-split
+from Ring0.Execution.Sharing use Becomes, Finds, Rely, SharedWp, asks, returns
+from Ring0.Stub.Parts use Found, Found-anyUpTo, Found-pure, Found-shows, Part, Part-if, Part-lift, Part-weaken, next, next_cpu
+from RattleX86Words.Lists use Every
+from RattleX86Words.Proofs.Bits use bit-ofNat, bit-or, bit-shl, bit-zero, bit-zext
+from RattleX86Words.Proofs.Equality use get-set_of_ne
+from RattleX86Words.Proofs.Lanes use lane-shr
+from RattleX86Words.Proofs.Lists use Every-map, length-map, length-range', range'_bounds
+from X86.Base.Address use Contents, Contents-read, Contents-write, Loc-place, PAddr
+from X86.Base.Bits use Bits, Byte, bit, lane, ofNat, toNat
+use X86.Base.Table
+from X86.Init use Bool, List, [], eqNat, false, inl, inr, if◌then◌else◌, ◌==◌, ◌⊎◌, refl, true, ◌>>>◌, ◌|||◌, ◌∷◌,
+    ◌≡◌, ◌&&◌
+from X86.Machine.Memory use StoreKind
+use X86.Machine.Prog
+from X86.Machine.Prog use Prog
+from X86.Proofs.Basics use get_set_same
+from X86.Proofs.Bytes use Loc-place_loc
+from X86.Insn.Xsave.Area use valueParts
+use X86.Sem.Access
+from X86.Sem.Physical use Atomicity, Piece, load, loadPiece, loadPieces, store, storePiece, storePieces
+from X86.State.Regs use Regs
+from X86.State.Translation use AccessKind
+from X86.Std.List use foldl, map, range', zipIdxFrom
+from native.Bits use test_bit, test_bit-div-two-pow, test_bit-mod-two-pow, zero-test_bit
+from native.Bool use ltb
+from RattleLemmas.Memory use load_bytes
+from X86.Base.Bits use ofBytes, ofList
+from X86.Std.BitVec use toNat_lt
+from X86.Std.List use foldr
+from std.Path use ap, sym
+
+abbrev pub byte_in : Environment → Contents → (address : ℕ) → ℕ
+byte_in env memory address = toNat (Table.get memory (place_of env address))
+
+-- `Good stage address byte` says when a byte is good, for each of several stages. What is good stays good.
+abbrev pub towards : Environment → {S : Type 0} → (Good : S → ℕ → ℕ → Type 0) → Rely
+towards env Good = record {
+  MayBecome = λ old new. (stage : _) (address : ℕ)
+      → IsMapped env address
+      → Good stage address (byte_in env old address)
+      → Good stage address (byte_in env new address);
+  stays = λ _ _ _ _ was. was;
+  chains = λ _ _ _ first second stage address is_mapped was. second stage address is_mapped (first stage address is_mapped was);
+}
+
+mod _ {env : Environment} {S : Type 0} (Good : S → ℕ → ℕ → Type 0) {address size : ℕ} where
+  abbrev pub AllGood : (wanted : ℕ → Bool) → Contents → Type 0
+  AllGood wanted memory = (stage : S) (index : ℕ) → index < size → wanted index ≡ true
+      → Good stage (address + index) (byte_in env memory (address + index))
+
+  mod _ (permitted : Permits env AccessKind.write address size) where
+    set_keeps : (memory : Contents) (index : ℕ) (byte : Byte)
+        → index < size
+        → ((stage : S) → Good stage (address + index) (toNat byte))
+        → Becomes (towards env Good) memory (Table.set memory (place_from env address index) byte)
+    set_keeps memory index byte inside is_good =
+        let place = place_from env address index in
+        record {
+          out = λ stage it is_mapped was.
+              by_equality (address + index) it
+                (λ same. rw (← same, get_set_same memory place byte) (is_good stage))
+                λ differs.
+                  rw (get-set_of_ne memory place (place_of env it) byte λ alias.
+                      differs (env.no_aliases _ it (Permits_at permitted index inside) is_mapped (sym alias)))
+                    was;
+        }
+
+    writes_in_turn : (byte_at : ℕ → Byte) (count first label : ℕ) (memory : Contents)
+        → first + count ≤ size
+        → ((i : ℕ) → i < count → (stage : S) → Good stage (address + (first + i)) (toNat (byte_at (label + i))))
+        → let new = Contents-write memory (
+            map
+              (λ (it : PAddr × ℕ). (it.0, byte_at it.1))
+              (zipIdxFrom (map (place_from env address) (range' first count)) label)) in
+          Becomes (towards env Good) memory new × AllGood (in_range first count) new
+    unfolding Contents-write
+    writes_in_turn _ zero _ _ memory _ _ =
+        (Becomes_refl memory, λ _ _ _ never. absurd (grind_qf only never))
+    writes_in_turn byte_at (suc count) first label memory inside are_good =
+        let place = place_from env address first in
+        let is_good : (stage : S) → Good stage (address + first) (toNat (byte_at label)) =
+          rw (add_nothing first, add_nothing label) at (are_good 0 omega) in
+        let rest =
+          writes_in_turn byte_at count (suc first) (suc label)
+            (Table.set memory place (byte_at label)) omega
+            λ i later. rw (move_on first i, move_on label i) at (are_good (suc i) omega) in
+        (Becomes_trans (set_keeps memory first (byte_at label) omega is_good) rest.0,
+          λ stage index in_operand in_piece.
+            by_equality index first
+              (λ same. rw same (
+                rest.0.out stage _ (Permits-IsMapped permitted first omega)
+                  (rw (get_set_same memory place (byte_at label)) (is_good stage))))
+              λ differs. rest.1 stage index in_operand (grind_qf only (differs, in_piece)))
+      where
+        add_nothing : (n : ℕ) → n + 0 ≡ n
+        add_nothing n = omega
+        move_on : (n i : ℕ) → n + suc i ≡ suc n + i
+        move_on n i = omega
+
+    mod _ {width : ℕ} (value : Bits width)
+        (are_good : (index : ℕ) → index < size → (stage : S) → Good stage (address + index) (toNat (lane value 8 index)))
+        {now : Contents} where
+      abbrev Lands : Prog Unit → (wanted : ℕ → Bool) → Type 0
+      Lands tree wanted = SharedWp env (towards env Good) (λ _. AllGood wanted) tree now
+
+      Lands-storePiece : (piece : Piece) (span : Span size)
+          → IsPiece (place_from env address) size piece span
+          → Lands (storePiece StoreKind.plain value piece) (in_range span.first span.count)
+      unfolding storePiece Prog.request Loc-place
+      Lands-storePiece _ (record { first = first; count = count; is_inside = inside }) is_piece =
+          let places = map (place_from env address) (range' first count) in
+          let is_writable : Every places env.space.IsWritable =
+            Every-map _ _ (range' first count) λ index listed.
+              env.writable _
+                (Permits_at permitted index (omega (range'_bounds first count listed).1)) in
+          let written = λ (memory : Contents).
+            writes_in_turn (lane (value >>> (8 * first)) 8) count first 0 memory inside
+              λ i in_piece. rw (lane-shr, from_nothing i) (are_good (first + i) omega) in
+          rw is_piece (
+            asks (tt, rw (Loc-place_loc places (value >>> (8 * first))) is_writable)
+              (λ memory. (written memory).0)
+              λ later _ _ _. returns λ last step stage index in_operand in_piece.
+                step.out stage _ (Permits-IsMapped permitted index in_operand)
+                  ((written later).1 stage index in_operand in_piece))
+        where
+          from_nothing : (n : ℕ) → 0 + n ≡ n
+          from_nothing n = omega
+
+      Lands-forM : {items : List Piece} {wanted : ℕ → Bool}
+          → Covers size (IsPiece (place_from env address) size) items wanted
+          → Lands (Prog.forM (storePiece StoreKind.plain value) items) wanted
+      unfolding Prog.forM
+      Lands-forM (nothing none) =
+          returns λ _ _ _ index _ never. absurd (grind_qf only (never, none index))
+      Lands-forM (also span stands rest union) =
+          SharedWp_in_order (Lands-storePiece _ span stands) (λ _. Lands-forM rest)
+            λ _ _ _ own others stage index inside is_wanted.
+              by_test (in_range span.first span.count index) (own stage index inside)
+                λ elsewhere. others stage index inside (grind_qf only (is_wanted, elsewhere, union index))
+
+      -- A store whose every byte is good keeps the good ones and leaves its own good.
+      pub Part-storeAs : (atomicity : Atomicity) {regs : Regs}
+          → Part env (towards env Good) (Access.storeAs atomicity StoreKind.plain (places_of env address size) value) regs now
+              λ _ last. (stage : S) (index : ℕ) → index < size
+                → Good stage (address + index) (byte_in env last (address + index))
+      unfolding Access.storeAs store storePieces
+      Part-storeAs atomicity = next_cpu (Part-lift (rw places_of_from_start (
+          SharedWp-Finds (Finds-split env.cpu atomicity true (place_from env address) (whole_span size)) λ _ covers.
+            SharedWp-Finds (Finds-mayRepeat covers width) λ _ repeated.
+              SharedWp_weaken (Lands-forM repeated)
+                λ _ _ _ stored stage index inside. stored stage index inside (grind_qf only inside))))
+
+-- ## Loads
+-- Each bit that a load finds set was set in memory at some moment.
+
+mod _ (memory : Contents) (place_at : ℕ → PAddr) where
+  abbrev byte_at : (index : ℕ) → ℕ
+  byte_at index = toNat (Table.get memory (place_at index))
+
+  read_places : (width first count : ℕ)
+      → Contents-read memory width (map place_at (range' first count))
+        ≡ ofNat width (load_bytes byte_at count first)
+  unfolding Contents-read ofBytes ofList load_bytes
+  read_places width first count = ap (ofNat width) (as_number first count)
+    where
+      as_number : (first count : ℕ)
+          → foldr
+              (λ (byte : Byte) above. toNat byte + 256 * above)
+              0
+              (map (Table.get memory) (map place_at (range' first count)))
+            ≡ load_bytes byte_at count first
+      as_number _ zero = refl
+      as_number first (suc count) = rw (as_number (suc first) count)
+
+  pub bit_of_loaded : (count first i : ℕ)
+      → test_bit (load_bytes byte_at count first) i
+        ≡ (ltb (i / 8) count && test_bit (byte_at (first + i / 8)) (i % 8))
+  unfolding load_bytes
+  bit_of_loaded zero _ i = grind_qf only (zero-test_bit i)
+  bit_of_loaded (suc count) first i =
+      let value = load_bytes byte_at (suc count) first in
+      let is_byte = toNat_lt (Table.get memory (place_at first)) in
+      let lowest : value % 2 ^ 8 ≡ byte_at first = omega in
+      let others : value / 2 ^ 8 ≡ load_bytes byte_at count (suc first) = omega in
+      grind_qf only (rw lowest at (test_bit-mod-two-pow 8 value i),
+        rw others at (test_bit-div-two-pow 8 value (i - 8)),
+        bit_of_loaded count (suc first) (i - 8))
+
+mod _ {env : Environment} {rely : Rely} {now : Contents} {kind : AccessKind} {address size : ℕ}
+    (permitted : Permits env kind address size) where
+  -- Bit `i` of the operand was set at some moment.
+  abbrev pub WasSet : ℕ → Type 0
+  WasSet i = (i / 8 < size) × (then_ : Contents) × Becomes rely now then_
+      × (test_bit (byte_in env then_ (address + i / 8)) (i % 8) ≡ true)
+
+  mod _ (width : ℕ) where
+    abbrev OnlySeen : Bits width → Type 0
+    OnlySeen value = (i : ℕ) → i < width → bit value i ≡ true → WasSet i
+
+    Finds-loadPiece : (piece : Piece) (span : Span size)
+        → IsPiece (place_from env address) size piece span
+        → Finds env rely now (loadPiece width piece) OnlySeen
+    unfolding loadPiece Prog.request Prog.bind
+    Finds-loadPiece _ (record { first = first; count = count; is_inside = inside }) is_piece =
+        rw is_piece (
+          asks
+            (Every-map env.space.IsReadable (place_from env address) (range' first count)
+              λ index listed. Permits-IsReadable permitted index (omega (range'_bounds first count listed).1))
+            Becomes_refl
+            λ later step _ is_read. Finds-ret λ i in_width is_set.
+              let found = rw (← is_read, read_places, bit-shl, bit-zext, bit-ofNat, bit_of_loaded, length-map, length-range')
+                at is_set in
+              let after = le_of_leb (8 * first) i (grind_qf only found) in
+              let within = lt_of_ltb ((i - 8 * first) / 8) count (grind_qf only found) in
+              let same_byte : first + (i - 8 * first) / 8 ≡ i / 8 = omega in
+              let same_bit : (i - 8 * first) % 8 ≡ i % 8 = omega in
+              let was_there : test_bit (byte_in env later (address + (first + (i - 8 * first) / 8))) ((i - 8 * first) % 8) ≡ true =
+                grind_qf only found in
+              (omega, later, step, rw (same_byte, same_bit) at was_there))
+
+    Finds-pieces : {pieces : List Piece} {wanted : ℕ → Bool}
+        → Covers size (IsPiece (place_from env address) size) pieces wanted
+        → Finds env rely now (Prog.mapM (loadPiece width) pieces) λ values.
+          (start : Bits width) → OnlySeen start → OnlySeen (foldl ◌|||◌ start values)
+    unfolding Prog.mapM
+    Finds-pieces (nothing none) = Finds-ret λ _ seen. seen
+    Finds-pieces (also span stands rest union) =
+        SharedWp-Finds (Finds-loadPiece _ span stands) λ value own.
+          SharedWp-Finds (Finds-pieces rest) λ _ others. Finds-ret λ start seen.
+            others (start ||| value) λ i in_width is_set.
+              by_test (bit start i) (seen i in_width) λ elsewhere.
+                own i in_width (grind_qf only (elsewhere, is_set, bit-or start value i))
+
+    pub Found-loadAs : (atomicity : Atomicity) {regs : Regs}
+        → Found env rely (Access.loadAs atomicity width (places_of env address size)) regs now OnlySeen
+    unfolding Access.loadAs load loadPieces
+    Found-loadAs atomicity = next_cpu (Part-lift (rw places_of_from_start (
+        SharedWp-Finds (Finds-split env.cpu atomicity false (place_from env address) (whole_span size)) λ _ covers.
+          SharedWp-Finds (Finds-pieces covers) λ _ seen.
+            Finds-ret (seen (ofNat width 0) λ i _ never. absurd (grind_qf only (never, bit-zero width i))))))
+
+-- A value of so many bytes is one access or two.
+abbrev pub Splits : (bytes : ℕ) → List (ℕ × ℕ) → Type 0
+Splits bytes parts = (parts ≡ [ (0, bytes) ])
+    ⊎ ((first : ℕ) × (0 < first) × (first < bytes) × (parts ≡ [ (0, first), (first, bytes - first) ]))
+
+pub Found-valueParts : {env : Environment} {rely : Rely} {regs : Regs} {now : Contents} (bytes : ℕ) → 0 < bytes
+    → Found env rely (valueParts bytes) regs now (Splits bytes)
+unfolding valueParts
+Found-valueParts bytes some_bytes =
+    next (Found-shows _) λ tears _.
+      next {Fact = λ first. first < bytes}
+        (Part-if tears (λ _. Part-weaken (Found-anyUpTo (bytes - 1)) λ _ _ few. omega) λ _. Found-pure (ten bytes some_bytes))
+        λ first few. Found-pure (split first few)
+  where
+    ten : (bytes : ℕ) → 0 < bytes → (if bytes == 10 then 8 else 0) < bytes
+    ten bytes some_bytes = grind_qf
+    split : (first : ℕ) → first < bytes
+        → Splits bytes (if first == 0 then [ (0, bytes) ] else [ (0, first), (first, bytes - first) ])
+    split zero _ = inl refl
+    split (suc before) few = inr (suc before, omega, few, grind_qf)
+

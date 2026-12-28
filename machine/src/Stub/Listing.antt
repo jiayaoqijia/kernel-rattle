@@ -1,0 +1,3321 @@
+-- Copyright 2026 The kernel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Made by listing.py from the linked kernel: the bytes of `gate.S`, and the instructions that they encode on every processor.
+
+from RattleX86Decoding.Decoding use Decodes, user_dialect
+from X86.Base.Bits use Bits, Byte, ofNat
+use X86.Base.Size as Z
+from X86.Config.Config use CpuModel, CpuModel-has, Vendor
+from X86.Config.Feature use Feature, eqFeature, xsave
+from X86.Decode.Decoder use decode
+from X86.Init use Bool, List, [], false, true, if◌then◌else◌, ◌#◌, ◌==◌, ◌∷◌, ◌≡◌
+from X86.Proofs.Encode.Feed use Parser-feed
+from X86.Syntax.Instr use Instr
+use X86.Syntax.General as G
+use X86.Syntax.Instr as I
+use X86.Syntax.Operand as O
+use X86.Syntax.System as S
+use X86.State.Regs as R
+from Prim.Native.Nat use ℕ
+from std.Option use none, some
+from RattleLists.Cases use by_test
+from X86.Proofs.Basics use eq_of_beq
+from std.Path use ap, fun_ext, refl, subst, sym, ◌∙◌
+
+abbrev pub bits : {width : ℕ} → ℕ → Bits width
+bits {width} value = ofNat width value
+
+-- With these two the processor has to have XSAVE.
+saves : (cpu : CpuModel) → Feature → Bool
+saves cpu f = if f == xsave then true else cpu.features f
+
+saves_already : (cpu : CpuModel) → CpuModel-has cpu xsave ≡ true → saves cpu ≡ cpu.features
+unfolding saves CpuModel-has
+saves_already cpu has = fun_ext {f = saves cpu} {g = cpu.features} λ f. by_test (f == xsave) (λ same. rw same (sym has ∙ ap cpu.features (sym (eq_of_beq f xsave same)))) λ differs. rw differs refl
+
+-- cmp rsi,0x44000000
+abbrev pub bytes_0 : List Byte
+bytes_0 = [ 0x48 # 8, 0x81 # 8, 0xFE # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x44 # 8 ]
+abbrev pub instr_0 : Instr
+instr_0 = (I.arithmetic (G.cmp Z.Size.b64 (O.TwoOperands.reg (O.Reg.low R.rsi) (O.RegMemImm.imm (bits 1140850688)))))
+pub decodes_0 : (cpu : CpuModel) → Decodes cpu bytes_0 instr_0
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_0 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_0 ≡ some (instr_0, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jne 40100660 <other>
+abbrev pub bytes_1 : List Byte
+bytes_1 = [ 0x0F # 8, 0x85 # 8, 0x53 # 8, 0x05 # 8, 0x00 # 8, 0x00 # 8 ]
+abbrev pub instr_1 : Instr
+instr_1 = (I.branch (G.jcc O.notEqual Z.Size16Up.b64 (bits 1363)))
+pub decodes_1 : (cpu : CpuModel) → Decodes cpu bytes_1 instr_1
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_1 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_1 ≡ some (instr_1, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- cmp rdx,0x406000
+abbrev pub bytes_2 : List Byte
+bytes_2 = [ 0x48 # 8, 0x81 # 8, 0xFA # 8, 0x00 # 8, 0x60 # 8, 0x40 # 8, 0x00 # 8 ]
+abbrev pub instr_2 : Instr
+instr_2 = (I.arithmetic (G.cmp Z.Size.b64 (O.TwoOperands.reg (O.Reg.low R.rdx) (O.RegMemImm.imm (bits 4218880)))))
+pub decodes_2 : (cpu : CpuModel) → Decodes cpu bytes_2 instr_2
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_2 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_2 ≡ some (instr_2, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jne 40100660 <other>
+abbrev pub bytes_3 : List Byte
+bytes_3 = [ 0x0F # 8, 0x85 # 8, 0x46 # 8, 0x05 # 8, 0x00 # 8, 0x00 # 8 ]
+abbrev pub instr_3 : Instr
+instr_3 = (I.branch (G.jcc O.notEqual Z.Size16Up.b64 (bits 1350)))
+pub decodes_3 : (cpu : CpuModel) → Decodes cpu bytes_3 instr_3
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_3 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_3 ≡ some (instr_3, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- cmp rcx,0x10
+abbrev pub bytes_4 : List Byte
+bytes_4 = [ 0x48 # 8, 0x83 # 8, 0xF9 # 8, 0x10 # 8 ]
+abbrev pub instr_4 : Instr
+instr_4 = (I.arithmetic (G.cmp Z.Size.b64 (O.TwoOperands.reg (O.Reg.low R.rcx) (O.RegMemImm.imm (bits 16)))))
+pub decodes_4 : (cpu : CpuModel) → Decodes cpu bytes_4 instr_4
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_4 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_4 ≡ some (instr_4, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jae 40100660 <other>
+abbrev pub bytes_5 : List Byte
+bytes_5 = [ 0x0F # 8, 0x83 # 8, 0x3C # 8, 0x05 # 8, 0x00 # 8, 0x00 # 8 ]
+abbrev pub instr_5 : Instr
+instr_5 = (I.branch (G.jcc O.aboveOrEqual Z.Size16Up.b64 (bits 1340)))
+pub decodes_5 : (cpu : CpuModel) → Decodes cpu bytes_5 instr_5
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_5 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_5 ≡ some (instr_5, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- cmp r8,0x1000000
+abbrev pub bytes_6 : List Byte
+bytes_6 = [ 0x49 # 8, 0x81 # 8, 0xF8 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x01 # 8 ]
+abbrev pub instr_6 : Instr
+instr_6 = (I.arithmetic (G.cmp Z.Size.b64 (O.TwoOperands.reg (O.Reg.low R.r8) (O.RegMemImm.imm (bits 16777216)))))
+pub decodes_6 : (cpu : CpuModel) → Decodes cpu bytes_6 instr_6
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_6 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_6 ≡ some (instr_6, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jne 40100660 <other>
+abbrev pub bytes_7 : List Byte
+bytes_7 = [ 0x0F # 8, 0x85 # 8, 0x2F # 8, 0x05 # 8, 0x00 # 8, 0x00 # 8 ]
+abbrev pub instr_7 : Instr
+instr_7 = (I.branch (G.jcc O.notEqual Z.Size16Up.b64 (bits 1327)))
+pub decodes_7 : (cpu : CpuModel) → Decodes cpu bytes_7 instr_7
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_7 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_7 ≡ some (instr_7, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- cmp r9,0x3f000000
+abbrev pub bytes_8 : List Byte
+bytes_8 = [ 0x49 # 8, 0x81 # 8, 0xF9 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x3F # 8 ]
+abbrev pub instr_8 : Instr
+instr_8 = (I.arithmetic (G.cmp Z.Size.b64 (O.TwoOperands.reg (O.Reg.low R.r9) (O.RegMemImm.imm (bits 1056964608)))))
+pub decodes_8 : (cpu : CpuModel) → Decodes cpu bytes_8 instr_8
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_8 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_8 ≡ some (instr_8, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jne 40100660 <other>
+abbrev pub bytes_9 : List Byte
+bytes_9 = [ 0x0F # 8, 0x85 # 8, 0x22 # 8, 0x05 # 8, 0x00 # 8, 0x00 # 8 ]
+abbrev pub instr_9 : Instr
+instr_9 = (I.branch (G.jcc O.notEqual Z.Size16Up.b64 (bits 1314)))
+pub decodes_9 : (cpu : CpuModel) → Decodes cpu bytes_9 instr_9
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_9 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_9 ≡ some (instr_9, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- cmp BYTE PTR [rsp+0x8],0x0
+abbrev pub bytes_10 : List Byte
+bytes_10 = [ 0x80 # 8, 0x7C # 8, 0x24 # 8, 0x08 # 8, 0x00 # 8 ]
+abbrev pub instr_10 : Instr
+instr_10 = (I.arithmetic (G.cmp Z.Size.b8 (O.TwoOperands.mem (record { seg = R.ss; origin = O.regs (some R.rsp) none; disp = (bits 8); addressSize = Z.Size16Up.b64; }) (O.RegImm.imm (bits 0)))))
+pub decodes_10 : (cpu : CpuModel) → Decodes cpu bytes_10 instr_10
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_10 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_10 ≡ some (instr_10, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- je 4010015a <machine_run+0x5a>
+abbrev pub bytes_11 : List Byte
+bytes_11 = [ 0x74 # 8, 0x15 # 8 ]
+abbrev pub instr_11 : Instr
+instr_11 = (I.branch (G.jcc O.equal Z.Size16Up.b64 (bits 21)))
+pub decodes_11 : (cpu : CpuModel) → Decodes cpu bytes_11 instr_11
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_11 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_11 ≡ some (instr_11, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov eax,0x30
+abbrev pub bytes_12 : List Byte
+bytes_12 = [ 0xB8 # 8, 0x30 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8 ]
+abbrev pub instr_12 : Instr
+instr_12 = (I.move (G.mov Z.Size.b32 (O.TwoOperands.reg (O.Reg.low R.rax) (O.RegMemImm.imm (bits 48)))))
+pub decodes_12 : (cpu : CpuModel) → Decodes cpu bytes_12 instr_12
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_12 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_12 ≡ some (instr_12, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- out 0x43,al
+abbrev pub bytes_13 : List Byte
+bytes_13 = [ 0xE6 # 8, 0x43 # 8 ]
+abbrev pub instr_13 : Instr
+instr_13 = (I.port (G.outPort Z.Size32Down.b8 (some (bits 67))))
+pub decodes_13 : (cpu : CpuModel) → Decodes cpu bytes_13 instr_13
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_13 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_13 ≡ some (instr_13, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov eax,0x9c
+abbrev pub bytes_14 : List Byte
+bytes_14 = [ 0xB8 # 8, 0x9C # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8 ]
+abbrev pub instr_14 : Instr
+instr_14 = (I.move (G.mov Z.Size.b32 (O.TwoOperands.reg (O.Reg.low R.rax) (O.RegMemImm.imm (bits 156)))))
+pub decodes_14 : (cpu : CpuModel) → Decodes cpu bytes_14 instr_14
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_14 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_14 ≡ some (instr_14, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- out 0x40,al
+abbrev pub bytes_15 : List Byte
+bytes_15 = [ 0xE6 # 8, 0x40 # 8 ]
+abbrev pub instr_15 : Instr
+instr_15 = (I.port (G.outPort Z.Size32Down.b8 (some (bits 64))))
+pub decodes_15 : (cpu : CpuModel) → Decodes cpu bytes_15 instr_15
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_15 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_15 ≡ some (instr_15, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov eax,0x2e
+abbrev pub bytes_16 : List Byte
+bytes_16 = [ 0xB8 # 8, 0x2E # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8 ]
+abbrev pub instr_16 : Instr
+instr_16 = (I.move (G.mov Z.Size.b32 (O.TwoOperands.reg (O.Reg.low R.rax) (O.RegMemImm.imm (bits 46)))))
+pub decodes_16 : (cpu : CpuModel) → Decodes cpu bytes_16 instr_16
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_16 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_16 ≡ some (instr_16, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- imul eax,ecx,0x203000
+abbrev pub bytes_17 : List Byte
+bytes_17 = [ 0x69 # 8, 0xC1 # 8, 0x00 # 8, 0x30 # 8, 0x20 # 8, 0x00 # 8 ]
+abbrev pub instr_17 : Instr
+instr_17 = (I.arithmetic (G.imulImm Z.Size16Up.b32 R.rax (O.RegMem.reg (O.Reg.low R.rcx)) (bits 2109440) G.set))
+pub decodes_17 : (cpu : CpuModel) → Decodes cpu bytes_17 instr_17
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_17 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_17 ≡ some (instr_17, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- add rsi,rax
+abbrev pub bytes_18 : List Byte
+bytes_18 = [ 0x48 # 8, 0x01 # 8, 0xC6 # 8 ]
+abbrev pub instr_18 : Instr
+instr_18 = (I.arithmetic (G.alu G.add Z.Size.b64 (O.inPlace (O.RmwOperands.reg (O.Reg.low R.rsi) (O.RegMemImm.reg (O.Reg.low R.rax)))) G.set))
+pub decodes_18 : (cpu : CpuModel) → Decodes cpu bytes_18 instr_18
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_18 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_18 ≡ some (instr_18, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- shl ecx,0xa
+abbrev pub bytes_19 : List Byte
+bytes_19 = [ 0xC1 # 8, 0xE1 # 8, 0x0A # 8 ]
+abbrev pub instr_19 : Instr
+instr_19 = (I.shift (G.shift G.ShiftOp.shl Z.Size.b32 (O.inPlace (O.RegMem.reg (O.Reg.low R.rcx))) (O.ShiftCount.imm (bits 10)) G.set))
+pub decodes_19 : (cpu : CpuModel) → Decodes cpu bytes_19 instr_19
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_19 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_19 ≡ some (instr_19, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- add ecx,0x40206000
+abbrev pub bytes_20 : List Byte
+bytes_20 = [ 0x81 # 8, 0xC1 # 8, 0x00 # 8, 0x60 # 8, 0x20 # 8, 0x40 # 8 ]
+abbrev pub instr_20 : Instr
+instr_20 = (I.arithmetic (G.alu G.add Z.Size.b32 (O.inPlace (O.RmwOperands.reg (O.Reg.low R.rcx) (O.RegMemImm.imm (bits 1075863552)))) G.set))
+pub decodes_20 : (cpu : CpuModel) → Decodes cpu bytes_20 instr_20
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_20 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_20 ≡ some (instr_20, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push rbx
+abbrev pub bytes_21 : List Byte
+bytes_21 = [ 0x53 # 8 ]
+abbrev pub instr_21 : Instr
+instr_21 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.reg (O.Reg.low R.rbx))))
+pub decodes_21 : (cpu : CpuModel) → Decodes cpu bytes_21 instr_21
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_21 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_21 ≡ some (instr_21, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push rbp
+abbrev pub bytes_22 : List Byte
+bytes_22 = [ 0x55 # 8 ]
+abbrev pub instr_22 : Instr
+instr_22 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.reg (O.Reg.low R.rbp))))
+pub decodes_22 : (cpu : CpuModel) → Decodes cpu bytes_22 instr_22
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_22 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_22 ≡ some (instr_22, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push r12
+abbrev pub bytes_23 : List Byte
+bytes_23 = [ 0x41 # 8, 0x54 # 8 ]
+abbrev pub instr_23 : Instr
+instr_23 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.reg (O.Reg.low R.r12))))
+pub decodes_23 : (cpu : CpuModel) → Decodes cpu bytes_23 instr_23
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_23 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_23 ≡ some (instr_23, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push r13
+abbrev pub bytes_24 : List Byte
+bytes_24 = [ 0x41 # 8, 0x55 # 8 ]
+abbrev pub instr_24 : Instr
+instr_24 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.reg (O.Reg.low R.r13))))
+pub decodes_24 : (cpu : CpuModel) → Decodes cpu bytes_24 instr_24
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_24 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_24 ≡ some (instr_24, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push r14
+abbrev pub bytes_25 : List Byte
+bytes_25 = [ 0x41 # 8, 0x56 # 8 ]
+abbrev pub instr_25 : Instr
+instr_25 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.reg (O.Reg.low R.r14))))
+pub decodes_25 : (cpu : CpuModel) → Decodes cpu bytes_25 instr_25
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_25 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_25 ≡ some (instr_25, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push r15
+abbrev pub bytes_26 : List Byte
+bytes_26 = [ 0x41 # 8, 0x57 # 8 ]
+abbrev pub instr_26 : Instr
+instr_26 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.reg (O.Reg.low R.r15))))
+pub decodes_26 : (cpu : CpuModel) → Decodes cpu bytes_26 instr_26
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_26 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_26 ≡ some (instr_26, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov QWORD PTR ds:0x4020e468,rsp
+abbrev pub bytes_27 : List Byte
+bytes_27 = [ 0x48 # 8, 0x89 # 8, 0x24 # 8, 0x25 # 8, 0x68 # 8, 0xE4 # 8, 0x20 # 8, 0x40 # 8 ]
+abbrev pub instr_27 : Instr
+instr_27 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.mem (record { seg = R.ds; origin = O.regs none none; disp = (bits 1075897448); addressSize = Z.Size16Up.b64; }) (O.RegImm.reg (O.Reg.low R.rsp)))))
+pub decodes_27 : (cpu : CpuModel) → Decodes cpu bytes_27 instr_27
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_27 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_27 ≡ some (instr_27, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov QWORD PTR ds:0x4020e404,rsp
+abbrev pub bytes_28 : List Byte
+bytes_28 = [ 0x48 # 8, 0x89 # 8, 0x24 # 8, 0x25 # 8, 0x04 # 8, 0xE4 # 8, 0x20 # 8, 0x40 # 8 ]
+abbrev pub instr_28 : Instr
+instr_28 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.mem (record { seg = R.ds; origin = O.regs none none; disp = (bits 1075897348); addressSize = Z.Size16Up.b64; }) (O.RegImm.reg (O.Reg.low R.rsp)))))
+pub decodes_28 : (cpu : CpuModel) → Decodes cpu bytes_28 instr_28
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_28 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_28 ≡ some (instr_28, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov QWORD PTR ds:0x4020e478,rdi
+abbrev pub bytes_29 : List Byte
+bytes_29 = [ 0x48 # 8, 0x89 # 8, 0x3C # 8, 0x25 # 8, 0x78 # 8, 0xE4 # 8, 0x20 # 8, 0x40 # 8 ]
+abbrev pub instr_29 : Instr
+instr_29 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.mem (record { seg = R.ds; origin = O.regs none none; disp = (bits 1075897464); addressSize = Z.Size16Up.b64; }) (O.RegImm.reg (O.Reg.low R.rdi)))))
+pub decodes_29 : (cpu : CpuModel) → Decodes cpu bytes_29 instr_29
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_29 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_29 ≡ some (instr_29, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov QWORD PTR ds:0x4020e480,rcx
+abbrev pub bytes_30 : List Byte
+bytes_30 = [ 0x48 # 8, 0x89 # 8, 0x0C # 8, 0x25 # 8, 0x80 # 8, 0xE4 # 8, 0x20 # 8, 0x40 # 8 ]
+abbrev pub instr_30 : Instr
+instr_30 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.mem (record { seg = R.ds; origin = O.regs none none; disp = (bits 1075897472); addressSize = Z.Size16Up.b64; }) (O.RegImm.reg (O.Reg.low R.rcx)))))
+pub decodes_30 : (cpu : CpuModel) → Decodes cpu bytes_30 instr_30
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_30 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_30 ≡ some (instr_30, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov BYTE PTR ds:0x4020e488,0x1
+abbrev pub bytes_31 : List Byte
+bytes_31 = [ 0xC6 # 8, 0x04 # 8, 0x25 # 8, 0x88 # 8, 0xE4 # 8, 0x20 # 8, 0x40 # 8, 0x01 # 8 ]
+abbrev pub instr_31 : Instr
+instr_31 = (I.move (G.mov Z.Size.b8 (O.TwoOperands.mem (record { seg = R.ds; origin = O.regs none none; disp = (bits 1075897480); addressSize = Z.Size16Up.b64; }) (O.RegImm.imm (bits 1)))))
+pub decodes_31 : (cpu : CpuModel) → Decodes cpu bytes_31 instr_31
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_31 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_31 ≡ some (instr_31, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov eax,0x7
+abbrev pub bytes_32 : List Byte
+bytes_32 = [ 0xB8 # 8, 0x07 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8 ]
+abbrev pub instr_32 : Instr
+instr_32 = (I.move (G.mov Z.Size.b32 (O.TwoOperands.reg (O.Reg.low R.rax) (O.RegMemImm.imm (bits 7)))))
+pub decodes_32 : (cpu : CpuModel) → Decodes cpu bytes_32 instr_32
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_32 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_32 ≡ some (instr_32, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- xor edx,edx
+abbrev pub bytes_33 : List Byte
+bytes_33 = [ 0x31 # 8, 0xD2 # 8 ]
+abbrev pub instr_33 : Instr
+instr_33 = (I.arithmetic (G.alu G.xor Z.Size.b32 (O.inPlace (O.RmwOperands.reg (O.Reg.low R.rdx) (O.RegMemImm.reg (O.Reg.low R.rdx)))) G.set))
+pub decodes_33 : (cpu : CpuModel) → Decodes cpu bytes_33 instr_33
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_33 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_33 ≡ some (instr_33, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- xrstor [rcx]
+abbrev pub bytes_34 : List Byte
+bytes_34 = [ 0x0F # 8, 0xAE # 8, 0x29 # 8 ]
+abbrev pub instr_34 : Instr
+instr_34 = (I.state (S.StateInstr.xrstor S.RestoreOp.xrstor Z.Size32Up.b32 (record { seg = R.ds; origin = O.regs (some R.rcx) none; disp = (bits 0); addressSize = Z.Size16Up.b64; })))
+pub decodes_34 : (cpu : CpuModel) → CpuModel-has cpu xsave ≡ true → Decodes cpu bytes_34 instr_34
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed saves
+decodes_34 cpu has = subst (λ features. Decodes (record cpu { features = features }) bytes_34 instr_34) (saves_already cpu has) (record { out = each cpu.vendor })
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor; features = saves cpu }) has_apx)) bytes_34 ≡ some (instr_34, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov ecx,0xc0000100
+abbrev pub bytes_35 : List Byte
+bytes_35 = [ 0xB9 # 8, 0x00 # 8, 0x01 # 8, 0x00 # 8, 0xC0 # 8 ]
+abbrev pub instr_35 : Instr
+instr_35 = (I.move (G.mov Z.Size.b32 (O.TwoOperands.reg (O.Reg.low R.rcx) (O.RegMemImm.imm (bits 3221225728)))))
+pub decodes_35 : (cpu : CpuModel) → Decodes cpu bytes_35 instr_35
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_35 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_35 ≡ some (instr_35, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov eax,DWORD PTR [rdi+0xa8]
+abbrev pub bytes_36 : List Byte
+bytes_36 = [ 0x8B # 8, 0x87 # 8, 0xA8 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8 ]
+abbrev pub instr_36 : Instr
+instr_36 = (I.move (G.mov Z.Size.b32 (O.TwoOperands.reg (O.Reg.low R.rax) (O.RegMemImm.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 168); addressSize = Z.Size16Up.b64; })))))
+pub decodes_36 : (cpu : CpuModel) → Decodes cpu bytes_36 instr_36
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_36 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_36 ≡ some (instr_36, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov edx,DWORD PTR [rdi+0xac]
+abbrev pub bytes_37 : List Byte
+bytes_37 = [ 0x8B # 8, 0x97 # 8, 0xAC # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8 ]
+abbrev pub instr_37 : Instr
+instr_37 = (I.move (G.mov Z.Size.b32 (O.TwoOperands.reg (O.Reg.low R.rdx) (O.RegMemImm.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 172); addressSize = Z.Size16Up.b64; })))))
+pub decodes_37 : (cpu : CpuModel) → Decodes cpu bytes_37 instr_37
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_37 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_37 ≡ some (instr_37, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- wrmsr
+abbrev pub bytes_38 : List Byte
+bytes_38 = [ 0x0F # 8, 0x30 # 8 ]
+abbrev pub instr_38 : Instr
+instr_38 = (I.privileged S.wrmsr)
+pub decodes_38 : (cpu : CpuModel) → Decodes cpu bytes_38 instr_38
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_38 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_38 ≡ some (instr_38, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov cr3,rsi
+abbrev pub bytes_39 : List Byte
+bytes_39 = [ 0x0F # 8, 0x22 # 8, 0xDE # 8 ]
+abbrev pub instr_39 : Instr
+instr_39 = (I.privileged (S.movToCr O.cr3 R.rsi))
+pub decodes_39 : (cpu : CpuModel) → Decodes cpu bytes_39 instr_39
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_39 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_39 ≡ some (instr_39, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0x1b
+abbrev pub bytes_40 : List Byte
+bytes_40 = [ 0x6A # 8, 0x1B # 8 ]
+abbrev pub instr_40 : Instr
+instr_40 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 27))))
+pub decodes_40 : (cpu : CpuModel) → Decodes cpu bytes_40 instr_40
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_40 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_40 ≡ some (instr_40, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push QWORD PTR [rdi+0x38]
+abbrev pub bytes_41 : List Byte
+bytes_41 = [ 0xFF # 8, 0x77 # 8, 0x38 # 8 ]
+abbrev pub instr_41 : Instr
+instr_41 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 56); addressSize = Z.Size16Up.b64; }))))
+pub decodes_41 : (cpu : CpuModel) → Decodes cpu bytes_41 instr_41
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_41 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_41 ≡ some (instr_41, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov rax,QWORD PTR [rdi+0x88]
+abbrev pub bytes_42 : List Byte
+bytes_42 = [ 0x48 # 8, 0x8B # 8, 0x87 # 8, 0x88 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8 ]
+abbrev pub instr_42 : Instr
+instr_42 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.reg (O.Reg.low R.rax) (O.RegMemImm.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 136); addressSize = Z.Size16Up.b64; })))))
+pub decodes_42 : (cpu : CpuModel) → Decodes cpu bytes_42 instr_42
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_42 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_42 ≡ some (instr_42, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- and eax,0xcd5
+abbrev pub bytes_43 : List Byte
+bytes_43 = [ 0x25 # 8, 0xD5 # 8, 0x0C # 8, 0x00 # 8, 0x00 # 8 ]
+abbrev pub instr_43 : Instr
+instr_43 = (I.arithmetic (G.alu G.and Z.Size.b32 (O.inPlace (O.RmwOperands.reg (O.Reg.low R.rax) (O.RegMemImm.imm (bits 3285)))) G.set))
+pub decodes_43 : (cpu : CpuModel) → Decodes cpu bytes_43 instr_43
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_43 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_43 ≡ some (instr_43, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- or eax,0x202
+abbrev pub bytes_44 : List Byte
+bytes_44 = [ 0x0D # 8, 0x02 # 8, 0x02 # 8, 0x00 # 8, 0x00 # 8 ]
+abbrev pub instr_44 : Instr
+instr_44 = (I.arithmetic (G.alu G.or Z.Size.b32 (O.inPlace (O.RmwOperands.reg (O.Reg.low R.rax) (O.RegMemImm.imm (bits 514)))) G.set))
+pub decodes_44 : (cpu : CpuModel) → Decodes cpu bytes_44 instr_44
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_44 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_44 ≡ some (instr_44, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push rax
+abbrev pub bytes_45 : List Byte
+bytes_45 = [ 0x50 # 8 ]
+abbrev pub instr_45 : Instr
+instr_45 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.reg (O.Reg.low R.rax))))
+pub decodes_45 : (cpu : CpuModel) → Decodes cpu bytes_45 instr_45
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_45 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_45 ≡ some (instr_45, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0x23
+abbrev pub bytes_46 : List Byte
+bytes_46 = [ 0x6A # 8, 0x23 # 8 ]
+abbrev pub instr_46 : Instr
+instr_46 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 35))))
+pub decodes_46 : (cpu : CpuModel) → Decodes cpu bytes_46 instr_46
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_46 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_46 ≡ some (instr_46, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push QWORD PTR [rdi+0x80]
+abbrev pub bytes_47 : List Byte
+bytes_47 = [ 0xFF # 8, 0xB7 # 8, 0x80 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8 ]
+abbrev pub instr_47 : Instr
+instr_47 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 128); addressSize = Z.Size16Up.b64; }))))
+pub decodes_47 : (cpu : CpuModel) → Decodes cpu bytes_47 instr_47
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_47 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_47 ≡ some (instr_47, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov rax,QWORD PTR [rdi]
+abbrev pub bytes_48 : List Byte
+bytes_48 = [ 0x48 # 8, 0x8B # 8, 0x07 # 8 ]
+abbrev pub instr_48 : Instr
+instr_48 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.reg (O.Reg.low R.rax) (O.RegMemImm.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 0); addressSize = Z.Size16Up.b64; })))))
+pub decodes_48 : (cpu : CpuModel) → Decodes cpu bytes_48 instr_48
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_48 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_48 ≡ some (instr_48, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov rbx,QWORD PTR [rdi+0x8]
+abbrev pub bytes_49 : List Byte
+bytes_49 = [ 0x48 # 8, 0x8B # 8, 0x5F # 8, 0x08 # 8 ]
+abbrev pub instr_49 : Instr
+instr_49 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.reg (O.Reg.low R.rbx) (O.RegMemImm.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 8); addressSize = Z.Size16Up.b64; })))))
+pub decodes_49 : (cpu : CpuModel) → Decodes cpu bytes_49 instr_49
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_49 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_49 ≡ some (instr_49, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov rcx,QWORD PTR [rdi+0x10]
+abbrev pub bytes_50 : List Byte
+bytes_50 = [ 0x48 # 8, 0x8B # 8, 0x4F # 8, 0x10 # 8 ]
+abbrev pub instr_50 : Instr
+instr_50 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.reg (O.Reg.low R.rcx) (O.RegMemImm.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 16); addressSize = Z.Size16Up.b64; })))))
+pub decodes_50 : (cpu : CpuModel) → Decodes cpu bytes_50 instr_50
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_50 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_50 ≡ some (instr_50, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov rdx,QWORD PTR [rdi+0x18]
+abbrev pub bytes_51 : List Byte
+bytes_51 = [ 0x48 # 8, 0x8B # 8, 0x57 # 8, 0x18 # 8 ]
+abbrev pub instr_51 : Instr
+instr_51 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.reg (O.Reg.low R.rdx) (O.RegMemImm.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 24); addressSize = Z.Size16Up.b64; })))))
+pub decodes_51 : (cpu : CpuModel) → Decodes cpu bytes_51 instr_51
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_51 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_51 ≡ some (instr_51, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov rsi,QWORD PTR [rdi+0x20]
+abbrev pub bytes_52 : List Byte
+bytes_52 = [ 0x48 # 8, 0x8B # 8, 0x77 # 8, 0x20 # 8 ]
+abbrev pub instr_52 : Instr
+instr_52 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.reg (O.Reg.low R.rsi) (O.RegMemImm.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 32); addressSize = Z.Size16Up.b64; })))))
+pub decodes_52 : (cpu : CpuModel) → Decodes cpu bytes_52 instr_52
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_52 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_52 ≡ some (instr_52, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov rbp,QWORD PTR [rdi+0x30]
+abbrev pub bytes_53 : List Byte
+bytes_53 = [ 0x48 # 8, 0x8B # 8, 0x6F # 8, 0x30 # 8 ]
+abbrev pub instr_53 : Instr
+instr_53 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.reg (O.Reg.low R.rbp) (O.RegMemImm.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 48); addressSize = Z.Size16Up.b64; })))))
+pub decodes_53 : (cpu : CpuModel) → Decodes cpu bytes_53 instr_53
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_53 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_53 ≡ some (instr_53, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov r8,QWORD PTR [rdi+0x40]
+abbrev pub bytes_54 : List Byte
+bytes_54 = [ 0x4C # 8, 0x8B # 8, 0x47 # 8, 0x40 # 8 ]
+abbrev pub instr_54 : Instr
+instr_54 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.reg (O.Reg.low R.r8) (O.RegMemImm.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 64); addressSize = Z.Size16Up.b64; })))))
+pub decodes_54 : (cpu : CpuModel) → Decodes cpu bytes_54 instr_54
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_54 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_54 ≡ some (instr_54, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov r9,QWORD PTR [rdi+0x48]
+abbrev pub bytes_55 : List Byte
+bytes_55 = [ 0x4C # 8, 0x8B # 8, 0x4F # 8, 0x48 # 8 ]
+abbrev pub instr_55 : Instr
+instr_55 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.reg (O.Reg.low R.r9) (O.RegMemImm.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 72); addressSize = Z.Size16Up.b64; })))))
+pub decodes_55 : (cpu : CpuModel) → Decodes cpu bytes_55 instr_55
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_55 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_55 ≡ some (instr_55, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov r10,QWORD PTR [rdi+0x50]
+abbrev pub bytes_56 : List Byte
+bytes_56 = [ 0x4C # 8, 0x8B # 8, 0x57 # 8, 0x50 # 8 ]
+abbrev pub instr_56 : Instr
+instr_56 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.reg (O.Reg.low R.r10) (O.RegMemImm.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 80); addressSize = Z.Size16Up.b64; })))))
+pub decodes_56 : (cpu : CpuModel) → Decodes cpu bytes_56 instr_56
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_56 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_56 ≡ some (instr_56, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov r11,QWORD PTR [rdi+0x58]
+abbrev pub bytes_57 : List Byte
+bytes_57 = [ 0x4C # 8, 0x8B # 8, 0x5F # 8, 0x58 # 8 ]
+abbrev pub instr_57 : Instr
+instr_57 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.reg (O.Reg.low R.r11) (O.RegMemImm.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 88); addressSize = Z.Size16Up.b64; })))))
+pub decodes_57 : (cpu : CpuModel) → Decodes cpu bytes_57 instr_57
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_57 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_57 ≡ some (instr_57, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov r12,QWORD PTR [rdi+0x60]
+abbrev pub bytes_58 : List Byte
+bytes_58 = [ 0x4C # 8, 0x8B # 8, 0x67 # 8, 0x60 # 8 ]
+abbrev pub instr_58 : Instr
+instr_58 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.reg (O.Reg.low R.r12) (O.RegMemImm.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 96); addressSize = Z.Size16Up.b64; })))))
+pub decodes_58 : (cpu : CpuModel) → Decodes cpu bytes_58 instr_58
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_58 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_58 ≡ some (instr_58, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov r13,QWORD PTR [rdi+0x68]
+abbrev pub bytes_59 : List Byte
+bytes_59 = [ 0x4C # 8, 0x8B # 8, 0x6F # 8, 0x68 # 8 ]
+abbrev pub instr_59 : Instr
+instr_59 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.reg (O.Reg.low R.r13) (O.RegMemImm.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 104); addressSize = Z.Size16Up.b64; })))))
+pub decodes_59 : (cpu : CpuModel) → Decodes cpu bytes_59 instr_59
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_59 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_59 ≡ some (instr_59, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov r14,QWORD PTR [rdi+0x70]
+abbrev pub bytes_60 : List Byte
+bytes_60 = [ 0x4C # 8, 0x8B # 8, 0x77 # 8, 0x70 # 8 ]
+abbrev pub instr_60 : Instr
+instr_60 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.reg (O.Reg.low R.r14) (O.RegMemImm.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 112); addressSize = Z.Size16Up.b64; })))))
+pub decodes_60 : (cpu : CpuModel) → Decodes cpu bytes_60 instr_60
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_60 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_60 ≡ some (instr_60, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov r15,QWORD PTR [rdi+0x78]
+abbrev pub bytes_61 : List Byte
+bytes_61 = [ 0x4C # 8, 0x8B # 8, 0x7F # 8, 0x78 # 8 ]
+abbrev pub instr_61 : Instr
+instr_61 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.reg (O.Reg.low R.r15) (O.RegMemImm.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 120); addressSize = Z.Size16Up.b64; })))))
+pub decodes_61 : (cpu : CpuModel) → Decodes cpu bytes_61 instr_61
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_61 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_61 ≡ some (instr_61, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov rdi,QWORD PTR [rdi+0x28]
+abbrev pub bytes_62 : List Byte
+bytes_62 = [ 0x48 # 8, 0x8B # 8, 0x7F # 8, 0x28 # 8 ]
+abbrev pub instr_62 : Instr
+instr_62 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.reg (O.Reg.low R.rdi) (O.RegMemImm.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 40); addressSize = Z.Size16Up.b64; })))))
+pub decodes_62 : (cpu : CpuModel) → Decodes cpu bytes_62 instr_62
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_62 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_62 ≡ some (instr_62, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- iretq
+abbrev pub bytes_63 : List Byte
+bytes_63 = [ 0x48 # 8, 0xCF # 8 ]
+abbrev pub instr_63 : Instr
+instr_63 = (I.far (G.iret Z.Size16Up.b64))
+pub decodes_63 : (cpu : CpuModel) → Decodes cpu bytes_63 instr_63
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_63 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_63 ≡ some (instr_63, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- cmp BYTE PTR ds:0x4020e488,0x0
+abbrev pub bytes_64 : List Byte
+bytes_64 = [ 0x80 # 8, 0x3C # 8, 0x25 # 8, 0x88 # 8, 0xE4 # 8, 0x20 # 8, 0x40 # 8, 0x00 # 8 ]
+abbrev pub instr_64 : Instr
+instr_64 = (I.arithmetic (G.cmp Z.Size.b8 (O.TwoOperands.mem (record { seg = R.ds; origin = O.regs none none; disp = (bits 1075897480); addressSize = Z.Size16Up.b64; }) (O.RegImm.imm (bits 0)))))
+pub decodes_64 : (cpu : CpuModel) → Decodes cpu bytes_64 instr_64
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_64 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_64 ≡ some (instr_64, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- je 40100665 <runtime>
+abbrev pub bytes_65 : List Byte
+bytes_65 = [ 0x0F # 8, 0x84 # 8, 0x3D # 8, 0x04 # 8, 0x00 # 8, 0x00 # 8 ]
+abbrev pub instr_65 : Instr
+instr_65 = (I.branch (G.jcc O.equal Z.Size16Up.b64 (bits 1085)))
+pub decodes_65 : (cpu : CpuModel) → Decodes cpu bytes_65 instr_65
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_65 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_65 ≡ some (instr_65, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov QWORD PTR ds:0x4020e470,rsp
+abbrev pub bytes_66 : List Byte
+bytes_66 = [ 0x48 # 8, 0x89 # 8, 0x24 # 8, 0x25 # 8, 0x70 # 8, 0xE4 # 8, 0x20 # 8, 0x40 # 8 ]
+abbrev pub instr_66 : Instr
+instr_66 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.mem (record { seg = R.ds; origin = O.regs none none; disp = (bits 1075897456); addressSize = Z.Size16Up.b64; }) (O.RegImm.reg (O.Reg.low R.rsp)))))
+pub decodes_66 : (cpu : CpuModel) → Decodes cpu bytes_66 instr_66
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_66 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_66 ≡ some (instr_66, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov rsp,QWORD PTR ds:0x4020e478
+abbrev pub bytes_67 : List Byte
+bytes_67 = [ 0x48 # 8, 0x8B # 8, 0x24 # 8, 0x25 # 8, 0x78 # 8, 0xE4 # 8, 0x20 # 8, 0x40 # 8 ]
+abbrev pub instr_67 : Instr
+instr_67 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.reg (O.Reg.low R.rsp) (O.RegMemImm.mem (record { seg = R.ds; origin = O.regs none none; disp = (bits 1075897464); addressSize = Z.Size16Up.b64; })))))
+pub decodes_67 : (cpu : CpuModel) → Decodes cpu bytes_67 instr_67
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_67 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_67 ≡ some (instr_67, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov QWORD PTR [rsp+0x28],rdi
+abbrev pub bytes_68 : List Byte
+bytes_68 = [ 0x48 # 8, 0x89 # 8, 0x7C # 8, 0x24 # 8, 0x28 # 8 ]
+abbrev pub instr_68 : Instr
+instr_68 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.mem (record { seg = R.ss; origin = O.regs (some R.rsp) none; disp = (bits 40); addressSize = Z.Size16Up.b64; }) (O.RegImm.reg (O.Reg.low R.rdi)))))
+pub decodes_68 : (cpu : CpuModel) → Decodes cpu bytes_68 instr_68
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_68 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_68 ≡ some (instr_68, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov rdi,rsp
+abbrev pub bytes_69 : List Byte
+bytes_69 = [ 0x48 # 8, 0x89 # 8, 0xE7 # 8 ]
+abbrev pub instr_69 : Instr
+instr_69 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.reg (O.Reg.low R.rdi) (O.RegMemImm.reg (O.Reg.low R.rsp)))))
+pub decodes_69 : (cpu : CpuModel) → Decodes cpu bytes_69 instr_69
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_69 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_69 ≡ some (instr_69, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov rsp,QWORD PTR ds:0x4020e468
+abbrev pub bytes_70 : List Byte
+bytes_70 = [ 0x48 # 8, 0x8B # 8, 0x24 # 8, 0x25 # 8, 0x68 # 8, 0xE4 # 8, 0x20 # 8, 0x40 # 8 ]
+abbrev pub instr_70 : Instr
+instr_70 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.reg (O.Reg.low R.rsp) (O.RegMemImm.mem (record { seg = R.ds; origin = O.regs none none; disp = (bits 1075897448); addressSize = Z.Size16Up.b64; })))))
+pub decodes_70 : (cpu : CpuModel) → Decodes cpu bytes_70 instr_70
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_70 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_70 ≡ some (instr_70, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov QWORD PTR [rdi],rax
+abbrev pub bytes_71 : List Byte
+bytes_71 = [ 0x48 # 8, 0x89 # 8, 0x07 # 8 ]
+abbrev pub instr_71 : Instr
+instr_71 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 0); addressSize = Z.Size16Up.b64; }) (O.RegImm.reg (O.Reg.low R.rax)))))
+pub decodes_71 : (cpu : CpuModel) → Decodes cpu bytes_71 instr_71
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_71 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_71 ≡ some (instr_71, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov QWORD PTR [rdi+0x80],rcx
+abbrev pub bytes_72 : List Byte
+bytes_72 = [ 0x48 # 8, 0x89 # 8, 0x8F # 8, 0x80 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8 ]
+abbrev pub instr_72 : Instr
+instr_72 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 128); addressSize = Z.Size16Up.b64; }) (O.RegImm.reg (O.Reg.low R.rcx)))))
+pub decodes_72 : (cpu : CpuModel) → Decodes cpu bytes_72 instr_72
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_72 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_72 ≡ some (instr_72, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov QWORD PTR [rdi+0x88],r11
+abbrev pub bytes_73 : List Byte
+bytes_73 = [ 0x4C # 8, 0x89 # 8, 0x9F # 8, 0x88 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8 ]
+abbrev pub instr_73 : Instr
+instr_73 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 136); addressSize = Z.Size16Up.b64; }) (O.RegImm.reg (O.Reg.low R.r11)))))
+pub decodes_73 : (cpu : CpuModel) → Decodes cpu bytes_73 instr_73
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_73 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_73 ≡ some (instr_73, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov rax,QWORD PTR ds:0x4020e470
+abbrev pub bytes_74 : List Byte
+bytes_74 = [ 0x48 # 8, 0x8B # 8, 0x04 # 8, 0x25 # 8, 0x70 # 8, 0xE4 # 8, 0x20 # 8, 0x40 # 8 ]
+abbrev pub instr_74 : Instr
+instr_74 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.reg (O.Reg.low R.rax) (O.RegMemImm.mem (record { seg = R.ds; origin = O.regs none none; disp = (bits 1075897456); addressSize = Z.Size16Up.b64; })))))
+pub decodes_74 : (cpu : CpuModel) → Decodes cpu bytes_74 instr_74
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_74 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_74 ≡ some (instr_74, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov QWORD PTR [rdi+0x38],rax
+abbrev pub bytes_75 : List Byte
+bytes_75 = [ 0x48 # 8, 0x89 # 8, 0x47 # 8, 0x38 # 8 ]
+abbrev pub instr_75 : Instr
+instr_75 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 56); addressSize = Z.Size16Up.b64; }) (O.RegImm.reg (O.Reg.low R.rax)))))
+pub decodes_75 : (cpu : CpuModel) → Decodes cpu bytes_75 instr_75
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_75 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_75 ≡ some (instr_75, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov QWORD PTR [rdi+0x90],0x100
+abbrev pub bytes_76 : List Byte
+bytes_76 = [ 0x48 # 8, 0xC7 # 8, 0x87 # 8, 0x90 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x01 # 8, 0x00 # 8, 0x00 # 8 ]
+abbrev pub instr_76 : Instr
+instr_76 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 144); addressSize = Z.Size16Up.b64; }) (O.RegImm.imm (bits 256)))))
+pub decodes_76 : (cpu : CpuModel) → Decodes cpu bytes_76 instr_76
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_76 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_76 ≡ some (instr_76, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov QWORD PTR [rdi+0x98],0x0
+abbrev pub bytes_77 : List Byte
+bytes_77 = [ 0x48 # 8, 0xC7 # 8, 0x87 # 8, 0x98 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8 ]
+abbrev pub instr_77 : Instr
+instr_77 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 152); addressSize = Z.Size16Up.b64; }) (O.RegImm.imm (bits 0)))))
+pub decodes_77 : (cpu : CpuModel) → Decodes cpu bytes_77 instr_77
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_77 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_77 ≡ some (instr_77, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov QWORD PTR [rdi+0xa0],0x0
+abbrev pub bytes_78 : List Byte
+bytes_78 = [ 0x48 # 8, 0xC7 # 8, 0x87 # 8, 0xA0 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8 ]
+abbrev pub instr_78 : Instr
+instr_78 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 160); addressSize = Z.Size16Up.b64; }) (O.RegImm.imm (bits 0)))))
+pub decodes_78 : (cpu : CpuModel) → Decodes cpu bytes_78 instr_78
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_78 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_78 ≡ some (instr_78, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 401002d4 <leave>
+abbrev pub bytes_79 : List Byte
+bytes_79 = [ 0xEB # 8, 0x4C # 8 ]
+abbrev pub instr_79 : Instr
+instr_79 = (I.branch (G.jmp Z.Size16Up.b64 (bits 76)))
+pub decodes_79 : (cpu : CpuModel) → Decodes cpu bytes_79 instr_79
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_79 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_79 ≡ some (instr_79, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- test BYTE PTR [rsp+0x18],0x3
+abbrev pub bytes_80 : List Byte
+bytes_80 = [ 0xF6 # 8, 0x44 # 8, 0x24 # 8, 0x18 # 8, 0x03 # 8 ]
+abbrev pub instr_80 : Instr
+instr_80 = (I.arithmetic (G.test Z.Size.b8 (O.RegMem.mem (record { seg = R.ss; origin = O.regs (some R.rsp) none; disp = (bits 24); addressSize = Z.Size16Up.b64; })) (O.RegImm.imm (bits 3))))
+pub decodes_80 : (cpu : CpuModel) → Decodes cpu bytes_80 instr_80
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_80 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_80 ≡ some (instr_80, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- je 4010066a <kernel_trap>
+abbrev pub bytes_81 : List Byte
+bytes_81 = [ 0x0F # 8, 0x84 # 8, 0xD7 # 8, 0x03 # 8, 0x00 # 8, 0x00 # 8 ]
+abbrev pub instr_81 : Instr
+instr_81 = (I.branch (G.jcc O.equal Z.Size16Up.b64 (bits 983)))
+pub decodes_81 : (cpu : CpuModel) → Decodes cpu bytes_81 instr_81
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_81 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_81 ≡ some (instr_81, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push rdi
+abbrev pub bytes_82 : List Byte
+bytes_82 = [ 0x57 # 8 ]
+abbrev pub instr_82 : Instr
+instr_82 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.reg (O.Reg.low R.rdi))))
+pub decodes_82 : (cpu : CpuModel) → Decodes cpu bytes_82 instr_82
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_82 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_82 ≡ some (instr_82, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov rdi,QWORD PTR ds:0x4020e478
+abbrev pub bytes_83 : List Byte
+bytes_83 = [ 0x48 # 8, 0x8B # 8, 0x3C # 8, 0x25 # 8, 0x78 # 8, 0xE4 # 8, 0x20 # 8, 0x40 # 8 ]
+abbrev pub instr_83 : Instr
+instr_83 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.reg (O.Reg.low R.rdi) (O.RegMemImm.mem (record { seg = R.ds; origin = O.regs none none; disp = (bits 1075897464); addressSize = Z.Size16Up.b64; })))))
+pub decodes_83 : (cpu : CpuModel) → Decodes cpu bytes_83 instr_83
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_83 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_83 ≡ some (instr_83, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- pop rax
+abbrev pub bytes_84 : List Byte
+bytes_84 = [ 0x58 # 8 ]
+abbrev pub instr_84 : Instr
+instr_84 = (I.stack (G.pop Z.Size16Up.b64 (O.RegMem.reg (O.Reg.low R.rax))))
+pub decodes_84 : (cpu : CpuModel) → Decodes cpu bytes_84 instr_84
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_84 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_84 ≡ some (instr_84, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov QWORD PTR [rdi+0x28],rax
+abbrev pub bytes_85 : List Byte
+bytes_85 = [ 0x48 # 8, 0x89 # 8, 0x47 # 8, 0x28 # 8 ]
+abbrev pub instr_85 : Instr
+instr_85 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 40); addressSize = Z.Size16Up.b64; }) (O.RegImm.reg (O.Reg.low R.rax)))))
+pub decodes_85 : (cpu : CpuModel) → Decodes cpu bytes_85 instr_85
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_85 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_85 ≡ some (instr_85, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov QWORD PTR [rdi+0x90],rax
+abbrev pub bytes_86 : List Byte
+bytes_86 = [ 0x48 # 8, 0x89 # 8, 0x87 # 8, 0x90 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8 ]
+abbrev pub instr_86 : Instr
+instr_86 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 144); addressSize = Z.Size16Up.b64; }) (O.RegImm.reg (O.Reg.low R.rax)))))
+pub decodes_86 : (cpu : CpuModel) → Decodes cpu bytes_86 instr_86
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_86 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_86 ≡ some (instr_86, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov QWORD PTR [rdi+0x98],rax
+abbrev pub bytes_87 : List Byte
+bytes_87 = [ 0x48 # 8, 0x89 # 8, 0x87 # 8, 0x98 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8 ]
+abbrev pub instr_87 : Instr
+instr_87 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 152); addressSize = Z.Size16Up.b64; }) (O.RegImm.reg (O.Reg.low R.rax)))))
+pub decodes_87 : (cpu : CpuModel) → Decodes cpu bytes_87 instr_87
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_87 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_87 ≡ some (instr_87, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov QWORD PTR [rdi+0x80],rax
+abbrev pub bytes_88 : List Byte
+bytes_88 = [ 0x48 # 8, 0x89 # 8, 0x87 # 8, 0x80 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8 ]
+abbrev pub instr_88 : Instr
+instr_88 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 128); addressSize = Z.Size16Up.b64; }) (O.RegImm.reg (O.Reg.low R.rax)))))
+pub decodes_88 : (cpu : CpuModel) → Decodes cpu bytes_88 instr_88
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_88 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_88 ≡ some (instr_88, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov QWORD PTR [rdi+0x88],rax
+abbrev pub bytes_89 : List Byte
+bytes_89 = [ 0x48 # 8, 0x89 # 8, 0x87 # 8, 0x88 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8 ]
+abbrev pub instr_89 : Instr
+instr_89 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 136); addressSize = Z.Size16Up.b64; }) (O.RegImm.reg (O.Reg.low R.rax)))))
+pub decodes_89 : (cpu : CpuModel) → Decodes cpu bytes_89 instr_89
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_89 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_89 ≡ some (instr_89, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov rax,cr2
+abbrev pub bytes_90 : List Byte
+bytes_90 = [ 0x0F # 8, 0x20 # 8, 0xD0 # 8 ]
+abbrev pub instr_90 : Instr
+instr_90 = (I.privileged (S.movFromCr R.rax O.cr2))
+pub decodes_90 : (cpu : CpuModel) → Decodes cpu bytes_90 instr_90
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_90 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_90 ≡ some (instr_90, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov QWORD PTR [rdi+0xa0],rax
+abbrev pub bytes_91 : List Byte
+bytes_91 = [ 0x48 # 8, 0x89 # 8, 0x87 # 8, 0xA0 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8 ]
+abbrev pub instr_91 : Instr
+instr_91 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 160); addressSize = Z.Size16Up.b64; }) (O.RegImm.reg (O.Reg.low R.rax)))))
+pub decodes_91 : (cpu : CpuModel) → Decodes cpu bytes_91 instr_91
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_91 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_91 ≡ some (instr_91, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov QWORD PTR [rdi+0x8],rbx
+abbrev pub bytes_92 : List Byte
+bytes_92 = [ 0x48 # 8, 0x89 # 8, 0x5F # 8, 0x08 # 8 ]
+abbrev pub instr_92 : Instr
+instr_92 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 8); addressSize = Z.Size16Up.b64; }) (O.RegImm.reg (O.Reg.low R.rbx)))))
+pub decodes_92 : (cpu : CpuModel) → Decodes cpu bytes_92 instr_92
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_92 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_92 ≡ some (instr_92, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov QWORD PTR [rdi+0x10],rcx
+abbrev pub bytes_93 : List Byte
+bytes_93 = [ 0x48 # 8, 0x89 # 8, 0x4F # 8, 0x10 # 8 ]
+abbrev pub instr_93 : Instr
+instr_93 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 16); addressSize = Z.Size16Up.b64; }) (O.RegImm.reg (O.Reg.low R.rcx)))))
+pub decodes_93 : (cpu : CpuModel) → Decodes cpu bytes_93 instr_93
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_93 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_93 ≡ some (instr_93, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov QWORD PTR [rdi+0x18],rdx
+abbrev pub bytes_94 : List Byte
+bytes_94 = [ 0x48 # 8, 0x89 # 8, 0x57 # 8, 0x18 # 8 ]
+abbrev pub instr_94 : Instr
+instr_94 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 24); addressSize = Z.Size16Up.b64; }) (O.RegImm.reg (O.Reg.low R.rdx)))))
+pub decodes_94 : (cpu : CpuModel) → Decodes cpu bytes_94 instr_94
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_94 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_94 ≡ some (instr_94, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov QWORD PTR [rdi+0x20],rsi
+abbrev pub bytes_95 : List Byte
+bytes_95 = [ 0x48 # 8, 0x89 # 8, 0x77 # 8, 0x20 # 8 ]
+abbrev pub instr_95 : Instr
+instr_95 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 32); addressSize = Z.Size16Up.b64; }) (O.RegImm.reg (O.Reg.low R.rsi)))))
+pub decodes_95 : (cpu : CpuModel) → Decodes cpu bytes_95 instr_95
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_95 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_95 ≡ some (instr_95, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov QWORD PTR [rdi+0x30],rbp
+abbrev pub bytes_96 : List Byte
+bytes_96 = [ 0x48 # 8, 0x89 # 8, 0x6F # 8, 0x30 # 8 ]
+abbrev pub instr_96 : Instr
+instr_96 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 48); addressSize = Z.Size16Up.b64; }) (O.RegImm.reg (O.Reg.low R.rbp)))))
+pub decodes_96 : (cpu : CpuModel) → Decodes cpu bytes_96 instr_96
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_96 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_96 ≡ some (instr_96, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov QWORD PTR [rdi+0x40],r8
+abbrev pub bytes_97 : List Byte
+bytes_97 = [ 0x4C # 8, 0x89 # 8, 0x47 # 8, 0x40 # 8 ]
+abbrev pub instr_97 : Instr
+instr_97 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 64); addressSize = Z.Size16Up.b64; }) (O.RegImm.reg (O.Reg.low R.r8)))))
+pub decodes_97 : (cpu : CpuModel) → Decodes cpu bytes_97 instr_97
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_97 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_97 ≡ some (instr_97, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov QWORD PTR [rdi+0x48],r9
+abbrev pub bytes_98 : List Byte
+bytes_98 = [ 0x4C # 8, 0x89 # 8, 0x4F # 8, 0x48 # 8 ]
+abbrev pub instr_98 : Instr
+instr_98 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 72); addressSize = Z.Size16Up.b64; }) (O.RegImm.reg (O.Reg.low R.r9)))))
+pub decodes_98 : (cpu : CpuModel) → Decodes cpu bytes_98 instr_98
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_98 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_98 ≡ some (instr_98, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov QWORD PTR [rdi+0x50],r10
+abbrev pub bytes_99 : List Byte
+bytes_99 = [ 0x4C # 8, 0x89 # 8, 0x57 # 8, 0x50 # 8 ]
+abbrev pub instr_99 : Instr
+instr_99 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 80); addressSize = Z.Size16Up.b64; }) (O.RegImm.reg (O.Reg.low R.r10)))))
+pub decodes_99 : (cpu : CpuModel) → Decodes cpu bytes_99 instr_99
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_99 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_99 ≡ some (instr_99, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov QWORD PTR [rdi+0x58],r11
+abbrev pub bytes_100 : List Byte
+bytes_100 = [ 0x4C # 8, 0x89 # 8, 0x5F # 8, 0x58 # 8 ]
+abbrev pub instr_100 : Instr
+instr_100 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 88); addressSize = Z.Size16Up.b64; }) (O.RegImm.reg (O.Reg.low R.r11)))))
+pub decodes_100 : (cpu : CpuModel) → Decodes cpu bytes_100 instr_100
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_100 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_100 ≡ some (instr_100, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov QWORD PTR [rdi+0x60],r12
+abbrev pub bytes_101 : List Byte
+bytes_101 = [ 0x4C # 8, 0x89 # 8, 0x67 # 8, 0x60 # 8 ]
+abbrev pub instr_101 : Instr
+instr_101 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 96); addressSize = Z.Size16Up.b64; }) (O.RegImm.reg (O.Reg.low R.r12)))))
+pub decodes_101 : (cpu : CpuModel) → Decodes cpu bytes_101 instr_101
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_101 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_101 ≡ some (instr_101, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov QWORD PTR [rdi+0x68],r13
+abbrev pub bytes_102 : List Byte
+bytes_102 = [ 0x4C # 8, 0x89 # 8, 0x6F # 8, 0x68 # 8 ]
+abbrev pub instr_102 : Instr
+instr_102 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 104); addressSize = Z.Size16Up.b64; }) (O.RegImm.reg (O.Reg.low R.r13)))))
+pub decodes_102 : (cpu : CpuModel) → Decodes cpu bytes_102 instr_102
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_102 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_102 ≡ some (instr_102, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov QWORD PTR [rdi+0x70],r14
+abbrev pub bytes_103 : List Byte
+bytes_103 = [ 0x4C # 8, 0x89 # 8, 0x77 # 8, 0x70 # 8 ]
+abbrev pub instr_103 : Instr
+instr_103 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 112); addressSize = Z.Size16Up.b64; }) (O.RegImm.reg (O.Reg.low R.r14)))))
+pub decodes_103 : (cpu : CpuModel) → Decodes cpu bytes_103 instr_103
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_103 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_103 ≡ some (instr_103, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov QWORD PTR [rdi+0x78],r15
+abbrev pub bytes_104 : List Byte
+bytes_104 = [ 0x4C # 8, 0x89 # 8, 0x7F # 8, 0x78 # 8 ]
+abbrev pub instr_104 : Instr
+instr_104 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.mem (record { seg = R.ds; origin = O.regs (some R.rdi) none; disp = (bits 120); addressSize = Z.Size16Up.b64; }) (O.RegImm.reg (O.Reg.low R.r15)))))
+pub decodes_104 : (cpu : CpuModel) → Decodes cpu bytes_104 instr_104
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_104 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_104 ≡ some (instr_104, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov rcx,QWORD PTR ds:0x4020e480
+abbrev pub bytes_105 : List Byte
+bytes_105 = [ 0x48 # 8, 0x8B # 8, 0x0C # 8, 0x25 # 8, 0x80 # 8, 0xE4 # 8, 0x20 # 8, 0x40 # 8 ]
+abbrev pub instr_105 : Instr
+instr_105 = (I.move (G.mov Z.Size.b64 (O.TwoOperands.reg (O.Reg.low R.rcx) (O.RegMemImm.mem (record { seg = R.ds; origin = O.regs none none; disp = (bits 1075897472); addressSize = Z.Size16Up.b64; })))))
+pub decodes_105 : (cpu : CpuModel) → Decodes cpu bytes_105 instr_105
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_105 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_105 ≡ some (instr_105, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- xsave [rcx]
+abbrev pub bytes_106 : List Byte
+bytes_106 = [ 0x0F # 8, 0xAE # 8, 0x21 # 8 ]
+abbrev pub instr_106 : Instr
+instr_106 = (I.state (S.StateInstr.xsave S.SaveOp.xsave Z.Size32Up.b32 (record { seg = R.ds; origin = O.regs (some R.rcx) none; disp = (bits 0); addressSize = Z.Size16Up.b64; })))
+pub decodes_106 : (cpu : CpuModel) → CpuModel-has cpu xsave ≡ true → Decodes cpu bytes_106 instr_106
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed saves
+decodes_106 cpu has = subst (λ features. Decodes (record cpu { features = features }) bytes_106 instr_106) (saves_already cpu has) (record { out = each cpu.vendor })
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor; features = saves cpu }) has_apx)) bytes_106 ≡ some (instr_106, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov eax,0x40205000
+abbrev pub bytes_107 : List Byte
+bytes_107 = [ 0xB8 # 8, 0x00 # 8, 0x50 # 8, 0x20 # 8, 0x40 # 8 ]
+abbrev pub instr_107 : Instr
+instr_107 = (I.move (G.mov Z.Size.b32 (O.TwoOperands.reg (O.Reg.low R.rax) (O.RegMemImm.imm (bits 1075859456)))))
+pub decodes_107 : (cpu : CpuModel) → Decodes cpu bytes_107 instr_107
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_107 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_107 ≡ some (instr_107, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov cr3,rax
+abbrev pub bytes_108 : List Byte
+bytes_108 = [ 0x0F # 8, 0x22 # 8, 0xD8 # 8 ]
+abbrev pub instr_108 : Instr
+instr_108 = (I.privileged (S.movToCr O.cr3 R.rax))
+pub decodes_108 : (cpu : CpuModel) → Decodes cpu bytes_108 instr_108
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_108 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_108 ≡ some (instr_108, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov BYTE PTR ds:0x4020e488,0x0
+abbrev pub bytes_109 : List Byte
+bytes_109 = [ 0xC6 # 8, 0x04 # 8, 0x25 # 8, 0x88 # 8, 0xE4 # 8, 0x20 # 8, 0x40 # 8, 0x00 # 8 ]
+abbrev pub instr_109 : Instr
+instr_109 = (I.move (G.mov Z.Size.b8 (O.TwoOperands.mem (record { seg = R.ds; origin = O.regs none none; disp = (bits 1075897480); addressSize = Z.Size16Up.b64; }) (O.RegImm.imm (bits 0)))))
+pub decodes_109 : (cpu : CpuModel) → Decodes cpu bytes_109 instr_109
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_109 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_109 ≡ some (instr_109, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov ecx,0x4020a000
+abbrev pub bytes_110 : List Byte
+bytes_110 = [ 0xB9 # 8, 0x00 # 8, 0xA0 # 8, 0x20 # 8, 0x40 # 8 ]
+abbrev pub instr_110 : Instr
+instr_110 = (I.move (G.mov Z.Size.b32 (O.TwoOperands.reg (O.Reg.low R.rcx) (O.RegMemImm.imm (bits 1075879936)))))
+pub decodes_110 : (cpu : CpuModel) → Decodes cpu bytes_110 instr_110
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_110 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_110 ≡ some (instr_110, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- xor eax,eax
+abbrev pub bytes_111 : List Byte
+bytes_111 = [ 0x31 # 8, 0xC0 # 8 ]
+abbrev pub instr_111 : Instr
+instr_111 = (I.arithmetic (G.alu G.xor Z.Size.b32 (O.inPlace (O.RmwOperands.reg (O.Reg.low R.rax) (O.RegMemImm.reg (O.Reg.low R.rax)))) G.set))
+pub decodes_111 : (cpu : CpuModel) → Decodes cpu bytes_111 instr_111
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_111 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_111 ≡ some (instr_111, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov ds,eax
+abbrev pub bytes_112 : List Byte
+bytes_112 = [ 0x8E # 8, 0xD8 # 8 ]
+abbrev pub instr_112 : Instr
+instr_112 = (I.segment (G.movToSeg O.ds (O.RegMem.reg (O.Reg.low R.rax))))
+pub decodes_112 : (cpu : CpuModel) → Decodes cpu bytes_112 instr_112
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_112 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_112 ≡ some (instr_112, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov es,eax
+abbrev pub bytes_113 : List Byte
+bytes_113 = [ 0x8E # 8, 0xC0 # 8 ]
+abbrev pub instr_113 : Instr
+instr_113 = (I.segment (G.movToSeg O.es (O.RegMem.reg (O.Reg.low R.rax))))
+pub decodes_113 : (cpu : CpuModel) → Decodes cpu bytes_113 instr_113
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_113 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_113 ≡ some (instr_113, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov fs,eax
+abbrev pub bytes_114 : List Byte
+bytes_114 = [ 0x8E # 8, 0xE0 # 8 ]
+abbrev pub instr_114 : Instr
+instr_114 = (I.segment (G.movToSeg O.fs (O.RegMem.reg (O.Reg.low R.rax))))
+pub decodes_114 : (cpu : CpuModel) → Decodes cpu bytes_114 instr_114
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_114 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_114 ≡ some (instr_114, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- mov gs,eax
+abbrev pub bytes_115 : List Byte
+bytes_115 = [ 0x8E # 8, 0xE8 # 8 ]
+abbrev pub instr_115 : Instr
+instr_115 = (I.segment (G.movToSeg O.gs (O.RegMem.reg (O.Reg.low R.rax))))
+pub decodes_115 : (cpu : CpuModel) → Decodes cpu bytes_115 instr_115
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_115 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_115 ≡ some (instr_115, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- cld
+abbrev pub bytes_116 : List Byte
+bytes_116 = [ 0xFC # 8 ]
+abbrev pub instr_116 : Instr
+instr_116 = (I.flag G.cld)
+pub decodes_116 : (cpu : CpuModel) → Decodes cpu bytes_116 instr_116
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_116 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_116 ≡ some (instr_116, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- pop r15
+abbrev pub bytes_117 : List Byte
+bytes_117 = [ 0x41 # 8, 0x5F # 8 ]
+abbrev pub instr_117 : Instr
+instr_117 = (I.stack (G.pop Z.Size16Up.b64 (O.RegMem.reg (O.Reg.low R.r15))))
+pub decodes_117 : (cpu : CpuModel) → Decodes cpu bytes_117 instr_117
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_117 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_117 ≡ some (instr_117, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- pop r14
+abbrev pub bytes_118 : List Byte
+bytes_118 = [ 0x41 # 8, 0x5E # 8 ]
+abbrev pub instr_118 : Instr
+instr_118 = (I.stack (G.pop Z.Size16Up.b64 (O.RegMem.reg (O.Reg.low R.r14))))
+pub decodes_118 : (cpu : CpuModel) → Decodes cpu bytes_118 instr_118
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_118 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_118 ≡ some (instr_118, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- pop r13
+abbrev pub bytes_119 : List Byte
+bytes_119 = [ 0x41 # 8, 0x5D # 8 ]
+abbrev pub instr_119 : Instr
+instr_119 = (I.stack (G.pop Z.Size16Up.b64 (O.RegMem.reg (O.Reg.low R.r13))))
+pub decodes_119 : (cpu : CpuModel) → Decodes cpu bytes_119 instr_119
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_119 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_119 ≡ some (instr_119, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- pop r12
+abbrev pub bytes_120 : List Byte
+bytes_120 = [ 0x41 # 8, 0x5C # 8 ]
+abbrev pub instr_120 : Instr
+instr_120 = (I.stack (G.pop Z.Size16Up.b64 (O.RegMem.reg (O.Reg.low R.r12))))
+pub decodes_120 : (cpu : CpuModel) → Decodes cpu bytes_120 instr_120
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_120 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_120 ≡ some (instr_120, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- pop rbp
+abbrev pub bytes_121 : List Byte
+bytes_121 = [ 0x5D # 8 ]
+abbrev pub instr_121 : Instr
+instr_121 = (I.stack (G.pop Z.Size16Up.b64 (O.RegMem.reg (O.Reg.low R.rbp))))
+pub decodes_121 : (cpu : CpuModel) → Decodes cpu bytes_121 instr_121
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_121 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_121 ≡ some (instr_121, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- pop rbx
+abbrev pub bytes_122 : List Byte
+bytes_122 = [ 0x5B # 8 ]
+abbrev pub instr_122 : Instr
+instr_122 = (I.stack (G.pop Z.Size16Up.b64 (O.RegMem.reg (O.Reg.low R.rbx))))
+pub decodes_122 : (cpu : CpuModel) → Decodes cpu bytes_122 instr_122
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_122 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_122 ≡ some (instr_122, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- ret
+abbrev pub bytes_123 : List Byte
+bytes_123 = [ 0xC3 # 8 ]
+abbrev pub instr_123 : Instr
+instr_123 = (I.branch (G.ret Z.Size16Up.b64 (bits 0)))
+pub decodes_123 : (cpu : CpuModel) → Decodes cpu bytes_123 instr_123
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_123 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_123 ≡ some (instr_123, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0x0
+abbrev pub bytes_124 : List Byte
+bytes_124 = [ 0x6A # 8, 0x00 # 8 ]
+abbrev pub instr_124 : Instr
+instr_124 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 0))))
+pub decodes_124 : (cpu : CpuModel) → Decodes cpu bytes_124 instr_124
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_124 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_124 ≡ some (instr_124, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_125 : List Byte
+bytes_125 = [ 0xE9 # 8, 0x1F # 8, 0xFF # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_125 : Instr
+instr_125 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709551391)))
+pub decodes_125 : (cpu : CpuModel) → Decodes cpu bytes_125 instr_125
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_125 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_125 ≡ some (instr_125, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- nop DWORD PTR [rax+0x0]
+abbrev pub bytes_126 : List Byte
+bytes_126 = [ 0x0F # 8, 0x1F # 8, 0x80 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8 ]
+abbrev pub instr_126 : Instr
+instr_126 = (I.move G.nop)
+pub decodes_126 : (cpu : CpuModel) → Decodes cpu bytes_126 instr_126
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_126 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_126 ≡ some (instr_126, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0x1
+abbrev pub bytes_127 : List Byte
+bytes_127 = [ 0x6A # 8, 0x01 # 8 ]
+abbrev pub instr_127 : Instr
+instr_127 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 1))))
+pub decodes_127 : (cpu : CpuModel) → Decodes cpu bytes_127 instr_127
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_127 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_127 ≡ some (instr_127, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_128 : List Byte
+bytes_128 = [ 0xE9 # 8, 0x0F # 8, 0xFF # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_128 : Instr
+instr_128 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709551375)))
+pub decodes_128 : (cpu : CpuModel) → Decodes cpu bytes_128 instr_128
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_128 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_128 ≡ some (instr_128, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0x2
+abbrev pub bytes_129 : List Byte
+bytes_129 = [ 0x6A # 8, 0x02 # 8 ]
+abbrev pub instr_129 : Instr
+instr_129 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 2))))
+pub decodes_129 : (cpu : CpuModel) → Decodes cpu bytes_129 instr_129
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_129 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_129 ≡ some (instr_129, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_130 : List Byte
+bytes_130 = [ 0xE9 # 8, 0xFF # 8, 0xFE # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_130 : Instr
+instr_130 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709551359)))
+pub decodes_130 : (cpu : CpuModel) → Decodes cpu bytes_130 instr_130
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_130 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_130 ≡ some (instr_130, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0x3
+abbrev pub bytes_131 : List Byte
+bytes_131 = [ 0x6A # 8, 0x03 # 8 ]
+abbrev pub instr_131 : Instr
+instr_131 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 3))))
+pub decodes_131 : (cpu : CpuModel) → Decodes cpu bytes_131 instr_131
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_131 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_131 ≡ some (instr_131, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_132 : List Byte
+bytes_132 = [ 0xE9 # 8, 0xEF # 8, 0xFE # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_132 : Instr
+instr_132 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709551343)))
+pub decodes_132 : (cpu : CpuModel) → Decodes cpu bytes_132 instr_132
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_132 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_132 ≡ some (instr_132, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0x4
+abbrev pub bytes_133 : List Byte
+bytes_133 = [ 0x6A # 8, 0x04 # 8 ]
+abbrev pub instr_133 : Instr
+instr_133 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 4))))
+pub decodes_133 : (cpu : CpuModel) → Decodes cpu bytes_133 instr_133
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_133 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_133 ≡ some (instr_133, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_134 : List Byte
+bytes_134 = [ 0xE9 # 8, 0xDF # 8, 0xFE # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_134 : Instr
+instr_134 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709551327)))
+pub decodes_134 : (cpu : CpuModel) → Decodes cpu bytes_134 instr_134
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_134 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_134 ≡ some (instr_134, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0x5
+abbrev pub bytes_135 : List Byte
+bytes_135 = [ 0x6A # 8, 0x05 # 8 ]
+abbrev pub instr_135 : Instr
+instr_135 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 5))))
+pub decodes_135 : (cpu : CpuModel) → Decodes cpu bytes_135 instr_135
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_135 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_135 ≡ some (instr_135, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_136 : List Byte
+bytes_136 = [ 0xE9 # 8, 0xCF # 8, 0xFE # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_136 : Instr
+instr_136 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709551311)))
+pub decodes_136 : (cpu : CpuModel) → Decodes cpu bytes_136 instr_136
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_136 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_136 ≡ some (instr_136, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0x6
+abbrev pub bytes_137 : List Byte
+bytes_137 = [ 0x6A # 8, 0x06 # 8 ]
+abbrev pub instr_137 : Instr
+instr_137 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 6))))
+pub decodes_137 : (cpu : CpuModel) → Decodes cpu bytes_137 instr_137
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_137 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_137 ≡ some (instr_137, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_138 : List Byte
+bytes_138 = [ 0xE9 # 8, 0xBF # 8, 0xFE # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_138 : Instr
+instr_138 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709551295)))
+pub decodes_138 : (cpu : CpuModel) → Decodes cpu bytes_138 instr_138
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_138 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_138 ≡ some (instr_138, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0x7
+abbrev pub bytes_139 : List Byte
+bytes_139 = [ 0x6A # 8, 0x07 # 8 ]
+abbrev pub instr_139 : Instr
+instr_139 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 7))))
+pub decodes_139 : (cpu : CpuModel) → Decodes cpu bytes_139 instr_139
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_139 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_139 ≡ some (instr_139, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_140 : List Byte
+bytes_140 = [ 0xE9 # 8, 0xAF # 8, 0xFE # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_140 : Instr
+instr_140 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709551279)))
+pub decodes_140 : (cpu : CpuModel) → Decodes cpu bytes_140 instr_140
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_140 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_140 ≡ some (instr_140, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0x8
+abbrev pub bytes_141 : List Byte
+bytes_141 = [ 0x6A # 8, 0x08 # 8 ]
+abbrev pub instr_141 : Instr
+instr_141 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 8))))
+pub decodes_141 : (cpu : CpuModel) → Decodes cpu bytes_141 instr_141
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_141 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_141 ≡ some (instr_141, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_142 : List Byte
+bytes_142 = [ 0xE9 # 8, 0xA1 # 8, 0xFE # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_142 : Instr
+instr_142 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709551265)))
+pub decodes_142 : (cpu : CpuModel) → Decodes cpu bytes_142 instr_142
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_142 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_142 ≡ some (instr_142, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0x9
+abbrev pub bytes_143 : List Byte
+bytes_143 = [ 0x6A # 8, 0x09 # 8 ]
+abbrev pub instr_143 : Instr
+instr_143 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 9))))
+pub decodes_143 : (cpu : CpuModel) → Decodes cpu bytes_143 instr_143
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_143 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_143 ≡ some (instr_143, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_144 : List Byte
+bytes_144 = [ 0xE9 # 8, 0x8F # 8, 0xFE # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_144 : Instr
+instr_144 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709551247)))
+pub decodes_144 : (cpu : CpuModel) → Decodes cpu bytes_144 instr_144
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_144 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_144 ≡ some (instr_144, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0xa
+abbrev pub bytes_145 : List Byte
+bytes_145 = [ 0x6A # 8, 0x0A # 8 ]
+abbrev pub instr_145 : Instr
+instr_145 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 10))))
+pub decodes_145 : (cpu : CpuModel) → Decodes cpu bytes_145 instr_145
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_145 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_145 ≡ some (instr_145, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_146 : List Byte
+bytes_146 = [ 0xE9 # 8, 0x81 # 8, 0xFE # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_146 : Instr
+instr_146 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709551233)))
+pub decodes_146 : (cpu : CpuModel) → Decodes cpu bytes_146 instr_146
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_146 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_146 ≡ some (instr_146, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0xb
+abbrev pub bytes_147 : List Byte
+bytes_147 = [ 0x6A # 8, 0x0B # 8 ]
+abbrev pub instr_147 : Instr
+instr_147 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 11))))
+pub decodes_147 : (cpu : CpuModel) → Decodes cpu bytes_147 instr_147
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_147 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_147 ≡ some (instr_147, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_148 : List Byte
+bytes_148 = [ 0xE9 # 8, 0x71 # 8, 0xFE # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_148 : Instr
+instr_148 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709551217)))
+pub decodes_148 : (cpu : CpuModel) → Decodes cpu bytes_148 instr_148
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_148 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_148 ≡ some (instr_148, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0xc
+abbrev pub bytes_149 : List Byte
+bytes_149 = [ 0x6A # 8, 0x0C # 8 ]
+abbrev pub instr_149 : Instr
+instr_149 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 12))))
+pub decodes_149 : (cpu : CpuModel) → Decodes cpu bytes_149 instr_149
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_149 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_149 ≡ some (instr_149, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_150 : List Byte
+bytes_150 = [ 0xE9 # 8, 0x61 # 8, 0xFE # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_150 : Instr
+instr_150 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709551201)))
+pub decodes_150 : (cpu : CpuModel) → Decodes cpu bytes_150 instr_150
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_150 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_150 ≡ some (instr_150, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0xd
+abbrev pub bytes_151 : List Byte
+bytes_151 = [ 0x6A # 8, 0x0D # 8 ]
+abbrev pub instr_151 : Instr
+instr_151 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 13))))
+pub decodes_151 : (cpu : CpuModel) → Decodes cpu bytes_151 instr_151
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_151 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_151 ≡ some (instr_151, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_152 : List Byte
+bytes_152 = [ 0xE9 # 8, 0x51 # 8, 0xFE # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_152 : Instr
+instr_152 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709551185)))
+pub decodes_152 : (cpu : CpuModel) → Decodes cpu bytes_152 instr_152
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_152 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_152 ≡ some (instr_152, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0xe
+abbrev pub bytes_153 : List Byte
+bytes_153 = [ 0x6A # 8, 0x0E # 8 ]
+abbrev pub instr_153 : Instr
+instr_153 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 14))))
+pub decodes_153 : (cpu : CpuModel) → Decodes cpu bytes_153 instr_153
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_153 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_153 ≡ some (instr_153, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_154 : List Byte
+bytes_154 = [ 0xE9 # 8, 0x41 # 8, 0xFE # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_154 : Instr
+instr_154 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709551169)))
+pub decodes_154 : (cpu : CpuModel) → Decodes cpu bytes_154 instr_154
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_154 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_154 ≡ some (instr_154, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0xf
+abbrev pub bytes_155 : List Byte
+bytes_155 = [ 0x6A # 8, 0x0F # 8 ]
+abbrev pub instr_155 : Instr
+instr_155 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 15))))
+pub decodes_155 : (cpu : CpuModel) → Decodes cpu bytes_155 instr_155
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_155 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_155 ≡ some (instr_155, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_156 : List Byte
+bytes_156 = [ 0xE9 # 8, 0x2F # 8, 0xFE # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_156 : Instr
+instr_156 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709551151)))
+pub decodes_156 : (cpu : CpuModel) → Decodes cpu bytes_156 instr_156
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_156 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_156 ≡ some (instr_156, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0x10
+abbrev pub bytes_157 : List Byte
+bytes_157 = [ 0x6A # 8, 0x10 # 8 ]
+abbrev pub instr_157 : Instr
+instr_157 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 16))))
+pub decodes_157 : (cpu : CpuModel) → Decodes cpu bytes_157 instr_157
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_157 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_157 ≡ some (instr_157, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_158 : List Byte
+bytes_158 = [ 0xE9 # 8, 0x1F # 8, 0xFE # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_158 : Instr
+instr_158 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709551135)))
+pub decodes_158 : (cpu : CpuModel) → Decodes cpu bytes_158 instr_158
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_158 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_158 ≡ some (instr_158, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0x11
+abbrev pub bytes_159 : List Byte
+bytes_159 = [ 0x6A # 8, 0x11 # 8 ]
+abbrev pub instr_159 : Instr
+instr_159 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 17))))
+pub decodes_159 : (cpu : CpuModel) → Decodes cpu bytes_159 instr_159
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_159 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_159 ≡ some (instr_159, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_160 : List Byte
+bytes_160 = [ 0xE9 # 8, 0x11 # 8, 0xFE # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_160 : Instr
+instr_160 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709551121)))
+pub decodes_160 : (cpu : CpuModel) → Decodes cpu bytes_160 instr_160
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_160 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_160 ≡ some (instr_160, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0x12
+abbrev pub bytes_161 : List Byte
+bytes_161 = [ 0x6A # 8, 0x12 # 8 ]
+abbrev pub instr_161 : Instr
+instr_161 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 18))))
+pub decodes_161 : (cpu : CpuModel) → Decodes cpu bytes_161 instr_161
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_161 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_161 ≡ some (instr_161, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_162 : List Byte
+bytes_162 = [ 0xE9 # 8, 0xFF # 8, 0xFD # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_162 : Instr
+instr_162 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709551103)))
+pub decodes_162 : (cpu : CpuModel) → Decodes cpu bytes_162 instr_162
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_162 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_162 ≡ some (instr_162, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0x13
+abbrev pub bytes_163 : List Byte
+bytes_163 = [ 0x6A # 8, 0x13 # 8 ]
+abbrev pub instr_163 : Instr
+instr_163 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 19))))
+pub decodes_163 : (cpu : CpuModel) → Decodes cpu bytes_163 instr_163
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_163 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_163 ≡ some (instr_163, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_164 : List Byte
+bytes_164 = [ 0xE9 # 8, 0xEF # 8, 0xFD # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_164 : Instr
+instr_164 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709551087)))
+pub decodes_164 : (cpu : CpuModel) → Decodes cpu bytes_164 instr_164
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_164 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_164 ≡ some (instr_164, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0x14
+abbrev pub bytes_165 : List Byte
+bytes_165 = [ 0x6A # 8, 0x14 # 8 ]
+abbrev pub instr_165 : Instr
+instr_165 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 20))))
+pub decodes_165 : (cpu : CpuModel) → Decodes cpu bytes_165 instr_165
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_165 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_165 ≡ some (instr_165, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_166 : List Byte
+bytes_166 = [ 0xE9 # 8, 0xDF # 8, 0xFD # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_166 : Instr
+instr_166 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709551071)))
+pub decodes_166 : (cpu : CpuModel) → Decodes cpu bytes_166 instr_166
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_166 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_166 ≡ some (instr_166, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0x15
+abbrev pub bytes_167 : List Byte
+bytes_167 = [ 0x6A # 8, 0x15 # 8 ]
+abbrev pub instr_167 : Instr
+instr_167 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 21))))
+pub decodes_167 : (cpu : CpuModel) → Decodes cpu bytes_167 instr_167
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_167 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_167 ≡ some (instr_167, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_168 : List Byte
+bytes_168 = [ 0xE9 # 8, 0xD1 # 8, 0xFD # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_168 : Instr
+instr_168 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709551057)))
+pub decodes_168 : (cpu : CpuModel) → Decodes cpu bytes_168 instr_168
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_168 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_168 ≡ some (instr_168, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0x16
+abbrev pub bytes_169 : List Byte
+bytes_169 = [ 0x6A # 8, 0x16 # 8 ]
+abbrev pub instr_169 : Instr
+instr_169 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 22))))
+pub decodes_169 : (cpu : CpuModel) → Decodes cpu bytes_169 instr_169
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_169 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_169 ≡ some (instr_169, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_170 : List Byte
+bytes_170 = [ 0xE9 # 8, 0xBF # 8, 0xFD # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_170 : Instr
+instr_170 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709551039)))
+pub decodes_170 : (cpu : CpuModel) → Decodes cpu bytes_170 instr_170
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_170 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_170 ≡ some (instr_170, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0x17
+abbrev pub bytes_171 : List Byte
+bytes_171 = [ 0x6A # 8, 0x17 # 8 ]
+abbrev pub instr_171 : Instr
+instr_171 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 23))))
+pub decodes_171 : (cpu : CpuModel) → Decodes cpu bytes_171 instr_171
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_171 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_171 ≡ some (instr_171, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_172 : List Byte
+bytes_172 = [ 0xE9 # 8, 0xAF # 8, 0xFD # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_172 : Instr
+instr_172 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709551023)))
+pub decodes_172 : (cpu : CpuModel) → Decodes cpu bytes_172 instr_172
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_172 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_172 ≡ some (instr_172, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0x18
+abbrev pub bytes_173 : List Byte
+bytes_173 = [ 0x6A # 8, 0x18 # 8 ]
+abbrev pub instr_173 : Instr
+instr_173 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 24))))
+pub decodes_173 : (cpu : CpuModel) → Decodes cpu bytes_173 instr_173
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_173 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_173 ≡ some (instr_173, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_174 : List Byte
+bytes_174 = [ 0xE9 # 8, 0x9F # 8, 0xFD # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_174 : Instr
+instr_174 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709551007)))
+pub decodes_174 : (cpu : CpuModel) → Decodes cpu bytes_174 instr_174
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_174 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_174 ≡ some (instr_174, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0x19
+abbrev pub bytes_175 : List Byte
+bytes_175 = [ 0x6A # 8, 0x19 # 8 ]
+abbrev pub instr_175 : Instr
+instr_175 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 25))))
+pub decodes_175 : (cpu : CpuModel) → Decodes cpu bytes_175 instr_175
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_175 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_175 ≡ some (instr_175, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_176 : List Byte
+bytes_176 = [ 0xE9 # 8, 0x8F # 8, 0xFD # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_176 : Instr
+instr_176 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709550991)))
+pub decodes_176 : (cpu : CpuModel) → Decodes cpu bytes_176 instr_176
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_176 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_176 ≡ some (instr_176, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0x1a
+abbrev pub bytes_177 : List Byte
+bytes_177 = [ 0x6A # 8, 0x1A # 8 ]
+abbrev pub instr_177 : Instr
+instr_177 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 26))))
+pub decodes_177 : (cpu : CpuModel) → Decodes cpu bytes_177 instr_177
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_177 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_177 ≡ some (instr_177, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_178 : List Byte
+bytes_178 = [ 0xE9 # 8, 0x7F # 8, 0xFD # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_178 : Instr
+instr_178 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709550975)))
+pub decodes_178 : (cpu : CpuModel) → Decodes cpu bytes_178 instr_178
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_178 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_178 ≡ some (instr_178, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_179 : List Byte
+bytes_179 = [ 0xE9 # 8, 0x6F # 8, 0xFD # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_179 : Instr
+instr_179 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709550959)))
+pub decodes_179 : (cpu : CpuModel) → Decodes cpu bytes_179 instr_179
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_179 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_179 ≡ some (instr_179, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0x1c
+abbrev pub bytes_180 : List Byte
+bytes_180 = [ 0x6A # 8, 0x1C # 8 ]
+abbrev pub instr_180 : Instr
+instr_180 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 28))))
+pub decodes_180 : (cpu : CpuModel) → Decodes cpu bytes_180 instr_180
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_180 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_180 ≡ some (instr_180, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_181 : List Byte
+bytes_181 = [ 0xE9 # 8, 0x5F # 8, 0xFD # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_181 : Instr
+instr_181 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709550943)))
+pub decodes_181 : (cpu : CpuModel) → Decodes cpu bytes_181 instr_181
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_181 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_181 ≡ some (instr_181, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0x1d
+abbrev pub bytes_182 : List Byte
+bytes_182 = [ 0x6A # 8, 0x1D # 8 ]
+abbrev pub instr_182 : Instr
+instr_182 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 29))))
+pub decodes_182 : (cpu : CpuModel) → Decodes cpu bytes_182 instr_182
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_182 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_182 ≡ some (instr_182, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_183 : List Byte
+bytes_183 = [ 0xE9 # 8, 0x51 # 8, 0xFD # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_183 : Instr
+instr_183 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709550929)))
+pub decodes_183 : (cpu : CpuModel) → Decodes cpu bytes_183 instr_183
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_183 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_183 ≡ some (instr_183, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0x1e
+abbrev pub bytes_184 : List Byte
+bytes_184 = [ 0x6A # 8, 0x1E # 8 ]
+abbrev pub instr_184 : Instr
+instr_184 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 30))))
+pub decodes_184 : (cpu : CpuModel) → Decodes cpu bytes_184 instr_184
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_184 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_184 ≡ some (instr_184, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_185 : List Byte
+bytes_185 = [ 0xE9 # 8, 0x41 # 8, 0xFD # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_185 : Instr
+instr_185 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709550913)))
+pub decodes_185 : (cpu : CpuModel) → Decodes cpu bytes_185 instr_185
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_185 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_185 ≡ some (instr_185, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0x1f
+abbrev pub bytes_186 : List Byte
+bytes_186 = [ 0x6A # 8, 0x1F # 8 ]
+abbrev pub instr_186 : Instr
+instr_186 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 31))))
+pub decodes_186 : (cpu : CpuModel) → Decodes cpu bytes_186 instr_186
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_186 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_186 ≡ some (instr_186, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_187 : List Byte
+bytes_187 = [ 0xE9 # 8, 0x2F # 8, 0xFD # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_187 : Instr
+instr_187 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709550895)))
+pub decodes_187 : (cpu : CpuModel) → Decodes cpu bytes_187 instr_187
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_187 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_187 ≡ some (instr_187, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0x20
+abbrev pub bytes_188 : List Byte
+bytes_188 = [ 0x6A # 8, 0x20 # 8 ]
+abbrev pub instr_188 : Instr
+instr_188 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 32))))
+pub decodes_188 : (cpu : CpuModel) → Decodes cpu bytes_188 instr_188
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_188 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_188 ≡ some (instr_188, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_189 : List Byte
+bytes_189 = [ 0xE9 # 8, 0x1F # 8, 0xFD # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_189 : Instr
+instr_189 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709550879)))
+pub decodes_189 : (cpu : CpuModel) → Decodes cpu bytes_189 instr_189
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_189 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_189 ≡ some (instr_189, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0x21
+abbrev pub bytes_190 : List Byte
+bytes_190 = [ 0x6A # 8, 0x21 # 8 ]
+abbrev pub instr_190 : Instr
+instr_190 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 33))))
+pub decodes_190 : (cpu : CpuModel) → Decodes cpu bytes_190 instr_190
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_190 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_190 ≡ some (instr_190, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_191 : List Byte
+bytes_191 = [ 0xE9 # 8, 0x0F # 8, 0xFD # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_191 : Instr
+instr_191 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709550863)))
+pub decodes_191 : (cpu : CpuModel) → Decodes cpu bytes_191 instr_191
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_191 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_191 ≡ some (instr_191, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0x22
+abbrev pub bytes_192 : List Byte
+bytes_192 = [ 0x6A # 8, 0x22 # 8 ]
+abbrev pub instr_192 : Instr
+instr_192 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 34))))
+pub decodes_192 : (cpu : CpuModel) → Decodes cpu bytes_192 instr_192
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_192 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_192 ≡ some (instr_192, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_193 : List Byte
+bytes_193 = [ 0xE9 # 8, 0xFF # 8, 0xFC # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_193 : Instr
+instr_193 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709550847)))
+pub decodes_193 : (cpu : CpuModel) → Decodes cpu bytes_193 instr_193
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_193 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_193 ≡ some (instr_193, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_194 : List Byte
+bytes_194 = [ 0xE9 # 8, 0xEF # 8, 0xFC # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_194 : Instr
+instr_194 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709550831)))
+pub decodes_194 : (cpu : CpuModel) → Decodes cpu bytes_194 instr_194
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_194 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_194 ≡ some (instr_194, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0x24
+abbrev pub bytes_195 : List Byte
+bytes_195 = [ 0x6A # 8, 0x24 # 8 ]
+abbrev pub instr_195 : Instr
+instr_195 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 36))))
+pub decodes_195 : (cpu : CpuModel) → Decodes cpu bytes_195 instr_195
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_195 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_195 ≡ some (instr_195, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_196 : List Byte
+bytes_196 = [ 0xE9 # 8, 0xDF # 8, 0xFC # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_196 : Instr
+instr_196 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709550815)))
+pub decodes_196 : (cpu : CpuModel) → Decodes cpu bytes_196 instr_196
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_196 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_196 ≡ some (instr_196, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0x25
+abbrev pub bytes_197 : List Byte
+bytes_197 = [ 0x6A # 8, 0x25 # 8 ]
+abbrev pub instr_197 : Instr
+instr_197 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 37))))
+pub decodes_197 : (cpu : CpuModel) → Decodes cpu bytes_197 instr_197
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_197 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_197 ≡ some (instr_197, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_198 : List Byte
+bytes_198 = [ 0xE9 # 8, 0xCF # 8, 0xFC # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_198 : Instr
+instr_198 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709550799)))
+pub decodes_198 : (cpu : CpuModel) → Decodes cpu bytes_198 instr_198
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_198 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_198 ≡ some (instr_198, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0x26
+abbrev pub bytes_199 : List Byte
+bytes_199 = [ 0x6A # 8, 0x26 # 8 ]
+abbrev pub instr_199 : Instr
+instr_199 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 38))))
+pub decodes_199 : (cpu : CpuModel) → Decodes cpu bytes_199 instr_199
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_199 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_199 ≡ some (instr_199, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_200 : List Byte
+bytes_200 = [ 0xE9 # 8, 0xBF # 8, 0xFC # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_200 : Instr
+instr_200 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709550783)))
+pub decodes_200 : (cpu : CpuModel) → Decodes cpu bytes_200 instr_200
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_200 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_200 ≡ some (instr_200, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0x27
+abbrev pub bytes_201 : List Byte
+bytes_201 = [ 0x6A # 8, 0x27 # 8 ]
+abbrev pub instr_201 : Instr
+instr_201 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 39))))
+pub decodes_201 : (cpu : CpuModel) → Decodes cpu bytes_201 instr_201
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_201 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_201 ≡ some (instr_201, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_202 : List Byte
+bytes_202 = [ 0xE9 # 8, 0xAF # 8, 0xFC # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_202 : Instr
+instr_202 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709550767)))
+pub decodes_202 : (cpu : CpuModel) → Decodes cpu bytes_202 instr_202
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_202 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_202 ≡ some (instr_202, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0x28
+abbrev pub bytes_203 : List Byte
+bytes_203 = [ 0x6A # 8, 0x28 # 8 ]
+abbrev pub instr_203 : Instr
+instr_203 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 40))))
+pub decodes_203 : (cpu : CpuModel) → Decodes cpu bytes_203 instr_203
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_203 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_203 ≡ some (instr_203, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_204 : List Byte
+bytes_204 = [ 0xE9 # 8, 0x9F # 8, 0xFC # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_204 : Instr
+instr_204 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709550751)))
+pub decodes_204 : (cpu : CpuModel) → Decodes cpu bytes_204 instr_204
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_204 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_204 ≡ some (instr_204, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0x29
+abbrev pub bytes_205 : List Byte
+bytes_205 = [ 0x6A # 8, 0x29 # 8 ]
+abbrev pub instr_205 : Instr
+instr_205 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 41))))
+pub decodes_205 : (cpu : CpuModel) → Decodes cpu bytes_205 instr_205
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_205 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_205 ≡ some (instr_205, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_206 : List Byte
+bytes_206 = [ 0xE9 # 8, 0x8F # 8, 0xFC # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_206 : Instr
+instr_206 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709550735)))
+pub decodes_206 : (cpu : CpuModel) → Decodes cpu bytes_206 instr_206
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_206 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_206 ≡ some (instr_206, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0x2a
+abbrev pub bytes_207 : List Byte
+bytes_207 = [ 0x6A # 8, 0x2A # 8 ]
+abbrev pub instr_207 : Instr
+instr_207 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 42))))
+pub decodes_207 : (cpu : CpuModel) → Decodes cpu bytes_207 instr_207
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_207 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_207 ≡ some (instr_207, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_208 : List Byte
+bytes_208 = [ 0xE9 # 8, 0x7F # 8, 0xFC # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_208 : Instr
+instr_208 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709550719)))
+pub decodes_208 : (cpu : CpuModel) → Decodes cpu bytes_208 instr_208
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_208 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_208 ≡ some (instr_208, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0x2b
+abbrev pub bytes_209 : List Byte
+bytes_209 = [ 0x6A # 8, 0x2B # 8 ]
+abbrev pub instr_209 : Instr
+instr_209 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 43))))
+pub decodes_209 : (cpu : CpuModel) → Decodes cpu bytes_209 instr_209
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_209 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_209 ≡ some (instr_209, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_210 : List Byte
+bytes_210 = [ 0xE9 # 8, 0x6F # 8, 0xFC # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_210 : Instr
+instr_210 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709550703)))
+pub decodes_210 : (cpu : CpuModel) → Decodes cpu bytes_210 instr_210
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_210 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_210 ≡ some (instr_210, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0x2c
+abbrev pub bytes_211 : List Byte
+bytes_211 = [ 0x6A # 8, 0x2C # 8 ]
+abbrev pub instr_211 : Instr
+instr_211 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 44))))
+pub decodes_211 : (cpu : CpuModel) → Decodes cpu bytes_211 instr_211
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_211 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_211 ≡ some (instr_211, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_212 : List Byte
+bytes_212 = [ 0xE9 # 8, 0x5F # 8, 0xFC # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_212 : Instr
+instr_212 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709550687)))
+pub decodes_212 : (cpu : CpuModel) → Decodes cpu bytes_212 instr_212
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_212 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_212 ≡ some (instr_212, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0x2d
+abbrev pub bytes_213 : List Byte
+bytes_213 = [ 0x6A # 8, 0x2D # 8 ]
+abbrev pub instr_213 : Instr
+instr_213 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 45))))
+pub decodes_213 : (cpu : CpuModel) → Decodes cpu bytes_213 instr_213
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_213 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_213 ≡ some (instr_213, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_214 : List Byte
+bytes_214 = [ 0xE9 # 8, 0x4F # 8, 0xFC # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_214 : Instr
+instr_214 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709550671)))
+pub decodes_214 : (cpu : CpuModel) → Decodes cpu bytes_214 instr_214
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_214 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_214 ≡ some (instr_214, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0x2e
+abbrev pub bytes_215 : List Byte
+bytes_215 = [ 0x6A # 8, 0x2E # 8 ]
+abbrev pub instr_215 : Instr
+instr_215 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 46))))
+pub decodes_215 : (cpu : CpuModel) → Decodes cpu bytes_215 instr_215
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_215 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_215 ≡ some (instr_215, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_216 : List Byte
+bytes_216 = [ 0xE9 # 8, 0x3F # 8, 0xFC # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_216 : Instr
+instr_216 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709550655)))
+pub decodes_216 : (cpu : CpuModel) → Decodes cpu bytes_216 instr_216
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_216 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_216 ≡ some (instr_216, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- push 0x2f
+abbrev pub bytes_217 : List Byte
+bytes_217 = [ 0x6A # 8, 0x2F # 8 ]
+abbrev pub instr_217 : Instr
+instr_217 = (I.stack (G.push Z.Size16Up.b64 (O.RegMemImm.imm (bits 47))))
+pub decodes_217 : (cpu : CpuModel) → Decodes cpu bytes_217 instr_217
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_217 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_217 ≡ some (instr_217, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
+-- jmp 40100288 <trap>
+abbrev pub bytes_218 : List Byte
+bytes_218 = [ 0xE9 # 8, 0x2F # 8, 0xFC # 8, 0xFF # 8, 0xFF # 8 ]
+abbrev pub instr_218 : Instr
+instr_218 = (I.branch (G.jmp Z.Size16Up.b64 (bits 18446744073709550639)))
+pub decodes_218 : (cpu : CpuModel) → Decodes cpu bytes_218 instr_218
+unfolding X86.Proofs.Unfold.all X86.Proofs.Encode.Feed.Parser-feed
+decodes_218 cpu = record { out = each cpu.vendor }
+  where
+    each : (vendor : Vendor) (has_apx : Bool) → Parser-feed (decode (user_dialect (record cpu { vendor = vendor }) has_apx)) bytes_218 ≡ some (instr_218, [])
+    each Vendor.intel false = refl
+    each Vendor.intel true = refl
+    each Vendor.amd false = refl
+    each Vendor.amd true = refl
+
