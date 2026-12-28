@@ -92,10 +92,10 @@ start:
 .code64
 start64:
     mov eax, KERNEL_DATA
+    mov ss, eax
+    xor eax, eax                    # 64-bit code needs no others
     mov ds, eax
     mov es, eax
-    mov ss, eax
-    xor eax, eax
     mov fs, eax
     mov gs, eax
     mov rsp, stack_top
@@ -628,10 +628,10 @@ poor_text:
 .balign 16
 segments:
     .quad 0
-    .quad 0x00af9a000000ffff        # Kernel's code and data
-    .quad 0x00cf92000000ffff
-    .quad 0x00cff2000000ffff        # The program's data and code
-    .quad 0x00affa000000ffff
+    .quad 0x00af9b000000ffff        # Kernel's code and data, already marked as used, so the processor writes nothing here
+    .quad 0x00cf93000000ffff
+    .quad 0x00cff3000000ffff        # The program's data and code
+    .quad 0x00affb000000ffff
     .quad 0x0000890000000067        # The task, whose address `start64` fills in
     .quad 0
 arena_next:                         # First these few pages, and later the kernel's heap
