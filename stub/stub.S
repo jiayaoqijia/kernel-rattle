@@ -1,9 +1,9 @@
 # Copyright 2026 The kernel-rattle Authors
 # SPDX-License-Identifier: GPL-3.0-only
 
-# The only code in this kernel that isn't Rattle, and so the only code of it that no proof covers.
+# With `gate.S`, the only code in this kernel that isn't Rattle. No proof covers this file.
 #
-# It starts the processor, enters and leaves user mode, and reaches the devices. It decides nothing:
+# It starts the processor and reaches the devices. It decides nothing:
 # each function here keeps a contract of ../kernel/src/machine.rt, which the kernel's verdict assumes.
 #
 # One processor. The timer interrupts a program, or the kernel while `machine_pause` waits, and nothing else. For the kernel
@@ -28,20 +28,12 @@
 .set USER, 0x1000000                # The programs' memory: all from 16 MiB to 1 GiB
 .set USER_LENGTH, 0x3f000000
 
-# Offsets into `Frame`.
-.set at_rax, 0; .set at_rbx, 8; .set at_rcx, 16; .set at_rdx, 24; .set at_rsi, 32; .set at_rdi, 40; .set at_rbp, 48; .set at_rsp, 56
-.set at_r8, 64; .set at_r9, 72; .set at_r10, 80; .set at_r11, 88; .set at_r12, 96; .set at_r13, 104; .set at_r14, 112; .set at_r15, 120
-.set at_rip, 128; .set at_flags, 136; .set at_cause, 144; .set at_code, 152; .set at_address, 160
-.set at_base, 168
-
 # The kernel's own stack grows down from 1 GiB and 64 MiB, and its image ends below that.
 .set stack_top, 0x44000000
 .set stack_size, 16 << 20
 
 .set KERNEL_CODE, 0x08
 .set KERNEL_DATA, 0x10
-.set USER_DATA, 0x18 + 3
-.set USER_CODE, 0x20 + 3
 .set TASK, 0x28
 
 # The timer (an 8254) and the interrupt controller (a pair of 8259s) are the PC's old ones, which are reached through ports.
@@ -501,176 +493,16 @@ machine_off:
     out dx, al
     mov edx, 0xf4
     out dx, eax
+.globl stop
 stop:
     cli
     hlt
     jmp stop
 
-# run(frame, tables, their length, who, user, its length, fresh): runs program `who` until it enters the kernel.
-.globl machine_run
-machine_run:
-    cmp rsi, TABLES                 # The contract is about this memory, so stop at any other
-    jne stop
-    cmp rdx, TABLE_WORDS
-    jne stop
-    cmp rcx, PROGRAMS
-    jae stop
-    cmp r8, USER
-    jne stop
-    cmp r9, USER_LENGTH
-    jne stop
-    cmp byte ptr [rsp + 8], 0       # A new turn: the timer starts again
-    je 1f
-    mov al, 0x30
-    out 0x43, al
-    mov al, TURN & 0xff
-    out 0x40, al
-    mov al, TURN >> 8
-    out 0x40, al
-1:  imul eax, ecx, TREE
-    add rsi, rax                    # The root of its tables
-    shl ecx, 10
-    add ecx, offset registers
-
-    push rbx
-    push rbp
-    push r12
-    push r13
-    push r14
-    push r15
-    mov qword ptr [kernel_stack], rsp
-    mov qword ptr [task + 4], rsp   # Where an exception in the program pushes
-    mov qword ptr [frame], rdi
-    mov qword ptr [saved], rcx
-    mov byte ptr [in_program], 1
-    mov eax, 7
-    xor edx, edx
-    xrstor [rcx]
-    mov ecx, 0xc0000100             # Where `fs` begins
-    mov eax, dword ptr [rdi + at_base]
-    mov edx, dword ptr [rdi + at_base + 4]
-    wrmsr
-    mov cr3, rsi
-
-    push USER_DATA
-    push qword ptr [rdi + at_rsp]
-    mov rax, qword ptr [rdi + at_flags]
-    and eax, 0xcd5                  # Only what arithmetic sets, and the direction
-    or eax, 0x202                   # and it can be interrupted
-    push rax
-    push USER_CODE
-    push qword ptr [rdi + at_rip]
-    mov rax, qword ptr [rdi + at_rax]
-    mov rbx, qword ptr [rdi + at_rbx]
-    mov rcx, qword ptr [rdi + at_rcx]
-    mov rdx, qword ptr [rdi + at_rdx]
-    mov rsi, qword ptr [rdi + at_rsi]
-    mov rbp, qword ptr [rdi + at_rbp]
-    mov r8, qword ptr [rdi + at_r8]
-    mov r9, qword ptr [rdi + at_r9]
-    mov r10, qword ptr [rdi + at_r10]
-    mov r11, qword ptr [rdi + at_r11]
-    mov r12, qword ptr [rdi + at_r12]
-    mov r13, qword ptr [rdi + at_r13]
-    mov r14, qword ptr [rdi + at_r14]
-    mov r15, qword ptr [rdi + at_r15]
-    mov rdi, qword ptr [rdi + at_rdi]
-    iretq
-
-# --- The ways back ---
-
-# SYSCALL comes here, with the program's stack, its next address in rcx and its flags in r11.
-system_call:
-    cmp byte ptr [in_program], 0
-    je from_runtime
-    mov qword ptr [program_stack], rsp
-    mov rsp, qword ptr [frame]
-    mov qword ptr [rsp + at_rdi], rdi
-    mov rdi, rsp
-    mov rsp, qword ptr [kernel_stack]
-    mov qword ptr [rdi + at_rax], rax
-    mov qword ptr [rdi + at_rip], rcx
-    mov qword ptr [rdi + at_flags], r11
-    mov rax, qword ptr [program_stack]
-    mov qword ptr [rdi + at_rsp], rax
-    mov qword ptr [rdi + at_cause], 256
-    mov qword ptr [rdi + at_code], 0
-    mov qword ptr [rdi + at_address], 0
-    jmp leave
-
-# Each exception pushes an error code or a zero, and its number. So does each interrupt.
-.balign 16
-traps:
-.set number, 0
-.rept 48
-    .balign 16
-    .if (number == 8) || (number >= 10 && number <= 14) || (number == 17) || (number == 21) || (number == 29) || (number == 30)
-    .else
-    push 0
-    .endif
-    push number
-    jmp trap
-    .set number, number + 1
-.endr
-.balign 16
-
-trap:
-    test byte ptr [rsp + 24], 3     # The code segment that it interrupted
-    jz in_kernel
-    push rdi
-    mov rdi, qword ptr [frame]
-    mov qword ptr [rdi + at_rax], rax
-    pop qword ptr [rdi + at_rdi]
-    pop qword ptr [rdi + at_cause]
-    pop qword ptr [rdi + at_code]
-    pop qword ptr [rdi + at_rip]
-    pop rax
-    pop qword ptr [rdi + at_flags]
-    pop qword ptr [rdi + at_rsp]
-    pop rax
-    mov rax, cr2
-    mov qword ptr [rdi + at_address], rax
-
-leave:
-    mov qword ptr [rdi + at_rbx], rbx
-    mov qword ptr [rdi + at_rcx], rcx
-    mov qword ptr [rdi + at_rdx], rdx
-    mov qword ptr [rdi + at_rsi], rsi
-    mov qword ptr [rdi + at_rbp], rbp
-    mov qword ptr [rdi + at_r8], r8
-    mov qword ptr [rdi + at_r9], r9
-    mov qword ptr [rdi + at_r10], r10
-    mov qword ptr [rdi + at_r11], r11
-    mov qword ptr [rdi + at_r12], r12
-    mov qword ptr [rdi + at_r13], r13
-    mov qword ptr [rdi + at_r14], r14
-    mov qword ptr [rdi + at_r15], r15
-    mov eax, 7
-    xor edx, edx
-    mov rcx, qword ptr [saved]
-    xsave [rcx]
-    mov eax, offset kernel_root
-    mov cr3, rax
-    mov byte ptr [in_program], 0
-    xor eax, eax                    # The next program sees nothing in these
-    mov ds, eax
-    mov es, eax
-    mov fs, eax
-    mov gs, eax
-    fninit                          # The kernel's own modes for floats
-    ldmxcsr dword ptr [default_modes]
-    vzeroupper
-    cld
-    mov rsp, qword ptr [kernel_stack]
-    pop r15
-    pop r14
-    pop r13
-    pop r12
-    pop rbp
-    pop rbx
-    ret
+# --- What `gate.S` leaves to this file ---
 
 # The timer, while the kernel rests: it goes on, without interrupts.
+.globl in_kernel
 in_kernel:
     cmp dword ptr [rsp], 32         # Or 39, where a controller reports an interrupt that has gone again
     jb fault
@@ -702,6 +534,7 @@ poor:
 # --- What Rattle's runtime expects of libc and Linux ---
 
 # It makes a few system calls of its own as it starts, from kernel mode.
+.globl from_runtime
 from_runtime:
     cmp eax, 97                     # getrlimit: the stack below
     jne 1f
@@ -790,9 +623,6 @@ fault_text:
 poor_text:
     .ascii "kernel: too little memory\n"
 .set poor_length, . - poor_text
-.balign 8
-default_modes:
-    .long 0x1f80
 
 .section .data, "aw", @progbits
 .balign 16
@@ -816,16 +646,9 @@ gates_pointer:
     .quad gates
 .section .bss, "aw", @nobits
 .balign 4096
-kernel_root: .skip 4096
 kernel_pointers: .skip 4096
-registers: .skip (PROGRAMS * 2 + 1) * 1024 # XSAVE's area for each program, one that never changes, and one more for each program
 arena: .skip 16 * 4096
 gates: .skip 48 * 16
-task: .skip 104
-kernel_stack: .skip 8
-program_stack: .skip 8
-frame: .skip 8
-saved: .skip 8
 offered: .skip 8
 done: .skip 8
 saved_rdi: .skip 8
@@ -837,9 +660,8 @@ keys: .skip 4
 start_info: .skip 4
 disk: .skip 4
 queue_length: .skip 4
-in_program: .skip 1
-resting: .skip 1
 given: .skip 1
+resting: .skip 1
 
 # The programs' tables name these four pages by their addresses, so the linker puts them at fixed ones.
 .section .directories, "aw", @nobits

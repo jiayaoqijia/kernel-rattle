@@ -3,7 +3,7 @@ load("@rules_cc//cc:cc_library.bzl", "cc_library")
 # These options also reach the kernel's own link: no libc, no start files, and our addresses.
 cc_library(
     name = "stub",
-    srcs = ["stub.S"],
+    srcs = ["gate.S", "stub.S"],
     additional_linker_inputs = ["kernel.ld"],
     alwayslink = True,
     linkstatic = True,
